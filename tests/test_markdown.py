@@ -24,7 +24,7 @@ def test_note_roles_bundles_and_editor_locks(tmp_path: Path) -> None:
     assert markdown.note_role("wiki/topic.md", ("wiki",)) == ("wiki", False)
     assert markdown.note_role("wiki/topic/index.md", ("wiki",)) == ("wiki", True)
 
-    # Universal bundle rule: any subdir with `index.md` compiles ONLY `index.md`, ignoring sibling files/dirs and dotfiles.
+    # Bundle subdirs with index.md compile only index.md, ignoring siblings and dotfiles.
     store = Store(tmp_path)
     store.write("actions/2026-11-15_ship/index.md", b"# Ship\n")
     store.write("actions/2026-11-15_ship/notes.md", b"# Sibling ignored\n")
@@ -142,7 +142,7 @@ def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_ht
 
 
 def test_compile_note_empty_body_isolation_setext_h1_and_unicode_sanitization() -> None:
-    # P0 regression: compiling a rich note then an empty-body note MUST NEVER leak headings/links/tasks!
+    # Empty-body compile must not retain parser state from a prior note.
     rich = markdown.compile_note(
         "concepts/rich.md",
         b"---\ntype: guide\nstatus: stable\n---\n# Rich\n\nSee [ev](demo:1).\n\n- [ ] Task\n",
@@ -158,7 +158,7 @@ def test_compile_note_empty_body_isolation_setext_h1_and_unicode_sanitization() 
     assert "links" not in empty
     assert "tasks" not in empty
 
-    # P1 regression: Setext H1 (`===`) is NOT falsely flagged as a git merge conflict marker!
+    # Setext H1 (===) must not trigger git merge-conflict detection.
     setext_h1 = "Main Title {#main}\n==========\n\nBody under H1.\n\n## Sub\n\nSub body.\n"
     c_h1 = markdown.compile_note("concepts/h1.md", setext_h1.encode(), brain_name="b")
     assert c_h1["title"] == "Main Title"
@@ -168,7 +168,7 @@ def test_compile_note_empty_body_isolation_setext_h1_and_unicode_sanitization() 
         in markdown.compile_note_section("concepts/h1.md", setext_h1.encode(), "main", brain_name="b")["text"]
     )
 
-    # P1 regression: post-parse recursive Unicode sanitization strips YAML-escaped Cf / Unicode Tags / ANSI!
+    # Strip invisible/control chars even when YAML-escaped or HTML-encoded.
     evil_yaml = (
         b"---\n"
         b'title: "Safe\\u202eTitle"\n'
@@ -407,7 +407,6 @@ def test_parse_link_variants_and_rejections() -> None:
     with pytest.raises(Error, match="fragment-only link"):
         refs.parse_link("projects/web.md", "#only-frag", "my-brain", relative_base=False)
 
-    # Query-param shorthand `?key=value` on note, `bf://`, cross-brain, and non-URL `source:id` links.
     q_note = refs.parse_link("projects/web.md", "bf:///projects/fmind-dev.md?rel=related-to#sec", "my-brain")
     assert q_note == {
         "to": "projects/fmind-dev.md",
@@ -545,7 +544,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     from bf import engine
     from bf.storage import Store
 
-    # Inline HTML, images with alt text, HTML block, footnote with code/HTML/tab indentation, invalid attr_list key!
     md_rich = (
         b"---\ntype: guide\nstatus: stable\n---\n\n"
         b"# Rich\n\n"
@@ -560,7 +558,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     assert "code in fn" in comp["text"]
     assert "Indented tab line" in comp["text"]
 
-    # `is_authored_note` distinguishes bundle `index.md` from sibling attachments and non-note paths!
     root = tmp_path / "md-bundle"
     engine.init_brain(root, name="md-bundle")
     st = Store(root)
@@ -570,8 +567,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     assert markdown.is_authored_note(st, "actions/task1/outputs/sub.md") is False
     assert markdown.is_authored_note(st, "AGENTS.md") is False
 
-    # Edge cases: empty image alt, empty footnote, double blank line before continuation, heading inside blockquote,
-    # bad `#foo.md` heading anchor, invalid attr name, bad created/url/frontmatter links, and unreadable bundle `index.md`!
     md_edge = (
         b"# Main\n\n> ## Quoted Heading\n\n"
         b"![](https://example.com/noalt.png)\n\n"
@@ -593,7 +588,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
         with pytest.raises(Error, match=err_re):
             markdown.compile_note("concepts/bad.md", bad_md, brain_name="b")
 
-    # Symlinked `index.md` inside bundle dir skipped or rejected cleanly!
     (root / "concepts" / "symbun").mkdir(parents=True)
     (root / "concepts" / "symbun" / "index.md").symlink_to(root / "AGENTS.md")
     sk: list[str] = []
@@ -602,15 +596,14 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     with pytest.raises(Error, match="symlinks"):
         markdown.authored_notes(st)
 
-    # BF-01 & BF-06: invisible Unicode frontmatter key rejected, and pathological HTML runs parse in linear time!
     import time as _t
 
     with pytest.raises(Error, match="unsafe control or invisible"):
         markdown.compile_note("concepts/badkey.md", b"---\ni\xe2\x80\x8bd: spoof\n---\n# T\n", brain_name="b")
+    # Guard against ReDoS on pathological HTML, attr blocks, and redaction.
     t0 = _t.monotonic()
     evil_html = ("# ReDoS\n\n" + ("<!-- " * 4000) + "\n\n<div>\na" + ("<" * 10000) + "\n</div>\n").encode()
     assert markdown.compile_note("concepts/redos.md", evil_html, brain_name="b")["title"] == "ReDoS"
-    # BF-R2-04 & BF-R2-03: linear-time `_ATTR_HEAD` on unclosed `{` + spaces AND `_KV_KEY` on repeated keywords!
     evil_attr = b"# AttrReDoS\n\n[a](concepts/b.md){" + (b" " * 5000) + b"x\n"
     assert markdown.compile_note("concepts/attr_redos.md", evil_attr, brain_name="b")["title"] == "AttrReDoS"
     from bf import models as _models
@@ -620,8 +613,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     assert red_kv == "[REDACTED] [REDACTED]"
     assert _t.monotonic() - t0 < 0.5
 
-    # Regressions: inline-code `[ ]` is NOT a task, loose-list `{: k=v}` attaches cleanly,
-    # links inside headings attribute to that heading's section, and multi-blank footnotes run in O(N).
     reg_md = (
         b"---\ntype: guide\nstatus: stable\n---\n\n"
         b"# Top {#top}\n\n"
@@ -632,6 +623,7 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
         b"See footnote[^big].\n\n"
         b"[^big]: Lead\n" + (b"\n" * 4000) + b"    Continued after blanks\n"
     )
+    # Footnote blank-line lookahead must stay O(N).
     t_fn = _t.monotonic()
     reg_comp = markdown.compile_note("concepts/reg.md", reg_md, brain_name="b")
     assert _t.monotonic() - t_fn < 0.5

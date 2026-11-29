@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480" role="img" aria-labelledby="title desc">
 <title id="title">The Brain Framework loop</title>
-<desc id="desc">Five steps run in a loop: gather, normalize, connect, act and learn. Loops and sensors gather evidence from your tools into a brain folder on your computer. bf.yaml declares notes, search, concurrency and loops; memories, projects, concepts and actions form a knowledge graph. Agents such as Claude Code, Codex, GitHub Copilot and Antigravity read that context via the bf CLI and FTS5 cache, act through the same CLIs, APIs, MCP servers and browsers, then write outcomes back to the brain.</desc>
+<desc id="desc">Five steps run in a loop: perceive, normalize, connect, act, and learn. Sensors and continuous daemons perceive signals from your tools into a brain folder on your computer. bf.yaml declares notes, search, concurrency, and loops; memories, projects, concepts, and actions form a knowledge graph. Coding harnesses (Claude Code, Codex, GitHub Copilot, Antigravity, Gemini CLI, OpenCode) plus routines and custom agents read that context via the bf CLI and FTS5 cache, act through your CLIs, APIs, MCP servers, and browsers, then write outcomes back to the brain.</desc>
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#174EA6"/></marker>
 <style>
 text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helvetica, Arial, sans-serif; fill: #202124; }
 .code { font-family: "Google Sans Code", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
-.label { font-size: 12px; font-weight: 700; letter-spacing: 1.2px; fill: #595D62; }
+.label { font-size: 13px; font-weight: 600; fill: #595D62; }
 .chip { fill: #F1F3F4; }
 .chip-text { font-size: 14px; }
 .muted { font-size: 12.5px; fill: #595D62; }
@@ -18,10 +18,10 @@ text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helve
 .edge { stroke: #4285F4; stroke-width: 1.5; }
 </style>
 </defs>
-<rect x="1" y="1" width="958" height="478" rx="16" fill="#FFFFFF" stroke="#DADCE0"/>
+<rect x="1" y="1" width="958" height="478" rx="16" fill="#FFFFFF" stroke="#9AA0A6"/>
 
 <!-- Tools -->
-<text class="label" x="144" y="44" text-anchor="middle">YOUR TOOLS</text>
+<text class="label" x="144" y="44" text-anchor="middle">Your tools</text>
 <g text-anchor="middle">
 <rect class="chip" x="32" y="64" width="224" height="34" rx="17"/><text class="chip-text" x="144" y="86">Mail · Calendar · Meetings</text>
 <rect class="chip" x="32" y="106" width="224" height="34" rx="17"/><text class="chip-text" x="144" y="128">Docs · Drive · Chat</text>
@@ -33,19 +33,20 @@ text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helve
 <rect class="chip" x="32" y="358" width="224" height="34" rx="17"/><text class="chip-text" x="144" y="380">Agent sessions · Local files</text>
 </g>
 
-<!-- 1 Gather -->
+<!-- 1 Perceive -->
 <circle class="step" cx="288" cy="186" r="11"/><text class="step-text" x="288" y="190.5" text-anchor="middle">1</text>
-<text class="verb" x="288" y="216" text-anchor="middle">gather</text>
+<text class="verb" x="288" y="216" text-anchor="middle">perceive</text>
 <line class="flow" x1="262" y1="230" x2="314" y2="230" marker-end="url(#arrow)"/>
-<text class="muted" x="288" y="254" text-anchor="middle">sensors</text>
+<text class="muted" x="288" y="252" text-anchor="middle">sensors</text>
+<text class="muted" x="288" y="269" text-anchor="middle">daemons</text>
 
 <!-- Brain -->
-<text class="label" x="480" y="44" text-anchor="middle">YOUR BRAIN · A FOLDER YOU OWN</text>
+<text class="label" x="480" y="44" text-anchor="middle">Your brain · a folder you own</text>
 <rect x="320" y="60" width="320" height="336" rx="14" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
 <rect x="340" y="78" width="280" height="56" rx="10" fill="#FEEFC3" stroke="#E37400"/>
 <text class="code" x="480" y="101" text-anchor="middle" style="font-size:15px;font-weight:700">bf.yaml</text>
 <text class="muted" x="480" y="122" text-anchor="middle">notes · search · concurrency · loops</text>
-<rect x="353" y="70" width="76" height="16" fill="#FFFFFF"/><text class="verb" x="357" y="82.5">normalize</text>
+<rect x="353" y="70" width="88" height="16" fill="#FFFFFF"/><text class="verb" x="357" y="82.5">normalize</text>
 <circle class="step" cx="340" cy="78" r="11"/><text class="step-text" x="340" y="82.5" text-anchor="middle">2</text>
 <g text-anchor="middle">
 <rect x="340" y="148" width="134" height="54" rx="10" fill="#D2E3FC"/><text class="code folder" x="407" y="170">memories/</text><text class="muted" x="407" y="190">evidence records</text>
@@ -83,20 +84,21 @@ text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helve
 <text class="verb" x="672" y="292" text-anchor="middle">learn</text>
 <text class="muted" x="672" y="308" text-anchor="middle">write back</text>
 
-<!-- Agents -->
-<text class="label" x="816" y="44" text-anchor="middle">YOUR AGENTS</text>
+<!-- Routines & Agents -->
+<text class="label" x="816" y="44" text-anchor="middle">Routines &amp; agents</text>
 <g text-anchor="middle">
-<rect class="chip" x="704" y="106" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="128">Claude Code</text>
-<rect class="chip" x="704" y="148" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="170">Codex</text>
-<rect class="chip" x="704" y="190" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="212">GitHub Copilot</text>
-<rect class="chip" x="704" y="232" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="254">Antigravity</text>
-<rect class="chip" x="704" y="274" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="296">Your own agent</text>
+<rect class="chip" x="704" y="92" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="114">Claude Code</text>
+<rect class="chip" x="704" y="134" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="156">Codex</text>
+<rect class="chip" x="704" y="176" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="198">GitHub Copilot</text>
+<rect class="chip" x="704" y="218" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="240">Antigravity</text>
+<rect class="chip" x="704" y="260" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="282">Gemini CLI · OpenCode</text>
+<rect class="chip" x="704" y="302" width="224" height="34" rx="17"/><text class="chip-text" x="816" y="324">Routines · Custom agents</text>
 </g>
-<text class="muted" x="816" y="66" text-anchor="middle">bf CLI · FTS5 · skills · rg / jq</text>
+<text class="muted" x="816" y="66" text-anchor="middle">bf CLI · watch · skills · rg / jq</text>
 
 <!-- 4 Act -->
-<path class="flow" d="M816 312 V440 H144 V400" marker-end="url(#arrow)"/>
-<rect x="250" y="428" width="460" height="24" fill="#FFFFFF"/>
-<circle class="step" cx="266" cy="440" r="11"/><text class="step-text" x="266" y="444.5" text-anchor="middle">4</text>
-<text x="286" y="445" style="font-size:14px"><tspan class="verb" style="font-size:14px">act</tspan> through the same CLIs, APIs, MCP servers and browsers</text>
+<path class="flow" d="M816 340 V440 H144 V400" marker-end="url(#arrow)"/>
+<rect x="239" y="428" width="482" height="24" fill="#FFFFFF"/>
+<circle class="step" cx="262" cy="440" r="11"/><text class="step-text" x="262" y="444.5" text-anchor="middle">4</text>
+<text x="282" y="445" style="font-size:14px"><tspan class="verb" style="font-size:14px">act</tspan> via routines and agents using your CLIs, APIs, MCP, and browsers</text>
 </svg>

@@ -15,7 +15,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="Regenerate; the default checks without changing files.")
     args = parser.parse_args()
-    # Generate everything before replacing a file; an invalid model must not leave a partial update.
+    # Generate all schemas before writing to avoid partial updates.
     schemas = {kind: document(kind) for kind in get_args(Kind)}
     documents = {ROOT / "docs" / f"{kind}.schema.json": schema for kind, schema in schemas.items()}
     store = Store(ROOT)

@@ -1,64 +1,90 @@
 ---
 icon: lucide/house
-description: YAML for config, JSONL for records, Markdown for humans, and a disposable offset-indexed SQLite FTS5 cache for ranked offline retrieval alongside rg, jq, and DuckDB.
+description: Turn a plain Git folder into a living second brain for humans and AI coding agents, with offline search, staleness checks, and continuous loops for always-on agents.
 ---
 
 # Overview
 
-**Brain Framework (`bf`)** turns a plain Git folder of Markdown notes, schema-validated JSONL records, and shell or Python loops into a fast, offline knowledge brain for humans and AI coding agents. Start in 2 minutes with [Getting started](getting-started.md).
+**Brain Framework (`bf`)** turns one plain Git folder into a living second brain that you own forever. Combine plain Markdown memory that humans and coding agents can search offline with continuous loops that keep sensors, listeners, and always-on agents running around the clock.
 
-It stays intentionally simple: three formats (**YAML for config**, **Markdown for humans**, **JSONL for records**), a clean **3x3 layout**, a disposable SQLite FTS5 cache, three minimal runtime dependencies, and zero built-in LLMs. Flat JSONL stays canonical on disk so `bf query`, `rg`, `jq`, and DuckDB all work side by side.
+It stays intentionally lean: plain Markdown, YAML, and JSONL with three Python dependencies, zero built-in LLMs, and zero lock-in.
 
-![Brain Framework loop](assets/brain-loop.svg)
+```bash
+uv tool install brain-framework
+bf init ~/brain
+```
 
-## The 3x3 layout
+Follow [Getting started](getting-started.md) to link a decision to evidence and test automatic staleness checks in five minutes.
+
+<a href="assets/brain-loop.svg">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/brain-loop-mobile.svg" />
+    <img
+      src="assets/brain-loop.svg"
+      alt="Perceive, normalize, connect, act, and learn loop connecting your tools, your brain folder, and your routines and agents"
+      width="960"
+    />
+  </picture>
+</a>
+
+## How a brain works
+
+A brain keeps perception, memory, and action together inside one portable directory:
+
+- **Perceive**: Small scripts in `sensors/` collect records from your tools into flat JSONL files, while continuous daemons listen to live channels such as chat or webhooks.
+- **Remember**: Humans and agents curate Markdown notes linked to raw evidence. A read-only, disposable search cache answers queries offline in milliseconds and flags decisions whenever cited evidence changes.
+- **Act and learn**: Routines, event-driven agents, and interactive coding harnesses read that context, act through your existing CLIs or APIs, and write outcomes back to the brain.
+
+## The 3x3 layout {#the-3x3-layout}
+
+Everything centers on one `bf.yaml` file beside three note folders and three automation folders:
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config (notes, brains, search, concurrency, loops)
-├── concepts/       # Durable knowledge (<slug>.md or <slug>/index.md bundles)
+├── bf.yaml         # Declarative config for notes, search, and loops
+├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
-├── sensors/        # Deterministic collectors (stdout JSONL -> memories/)
-├── routines/       # Maintenance scripts and continuous daemons (when: daemon)
-├── agents/         # Coding-harness or LLM tasks
-├── schemas/        # Optional domain JSON Schemas (core record schema always enforced)
-├── evals/          # User-owned Python/pytest contract checks
-├── memories/       # Canonical JSONL (_notes.jsonl + <source>.jsonl; gitignored)
-├── logs/           # Private 0700 structured JSONL loop logs (gitignored)
-└── .bf/            # Private 0700 runtime: disposable cache/index.sqlite3, state/, locks/
+├── sensors/        # Scheduled scripts collecting records from your tools
+├── routines/       # Maintenance jobs and always-on stream daemons
+└── agents/         # Event-driven or scheduled coding-harness tasks
 ```
 
-## Architecture
+Runtime and supporting folders (`memories/`, `logs/`, `.bf/`, optional `schemas/` and `evals/`) stay cleanly separated from your notes. See [Brain layout](reference.md#brain-layout) for every path and permission detail.
 
-1. **Notes (`concepts/`, `projects/`, `actions/`)**: YAML 1.2 frontmatter plus CommonMark Markdown, supporting flat `<slug>.md` files and `<slug>/index.md` folder bundles. Add `#id` heading anchors, checklist tasks, and typed links (`[Ticket](jira:WEB-1){rel=cites}`).
-2. **Loops (`sensors/`, `routines/`, `agents/`)**: Plain shell, Python, or executable scripts declared in `bf.yaml`. Loops read `BF_*` env, per-loop `env_from:` secrets, and matched JSONL events on `stdin`; emit data or events on `stdout`; and log structured JSONL on `stderr`.
-3. **Records (`memories/_notes.jsonl`, `memories/<source>.jsonl`, `logs/<loop>.jsonl`)**: Always validated against bundled `bf` and `record` schemas, with optional `schemas/<source>.json` files for stricter domain checks. Read-only retrieval commands never mutate disk.
+## Memory and continuous loops
 
-## How `bf` compares
+Memory and loops share the same folder and `bf.yaml`, and either side works on its own:
 
-| Approach                        | Storage & ownership                           | Agent interface & retrieval                                 | Automation & trust boundary                                      |
-| ------------------------------- | --------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------- |
-| **Brain Framework (`bf`)**      | Plain Git Markdown + canonical JSONL          | Read-only CLI, offset-indexed BM25 FTS5, `rg`/`jq`/DuckDB   | Explicit `loops:` with per-loop `env_from:`, pools, `bf watch`   |
-| **Plain Markdown / Obsidian**   | Local Markdown files (human-first)            | Filename/grep search; no record schemas or staleness review | Manual upkeep or UI plugins; no structured sensor ingestion      |
-| **Hosted / MCP memory servers** | Opaque or remote DB with auto-extracted facts | Always-on MCP tool schemas + model-mediated recall          | Extra service/API keys; inferred facts harder to audit in Git    |
-| **Generic vector RAG**          | Chunked embeddings in a vector index          | Semantic similarity over opaque chunks                      | Requires embedding models/pipelines; weak provenance & backlinks |
+| Pillar               | Goal                                                                       | Commands                                                                |
+| :------------------- | :------------------------------------------------------------------------- | :---------------------------------------------------------------------- |
+| **Memory**           | Write Markdown notes, verify links, search offline, and flag stale facts   | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema` |
+| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `emit`, `events`, `pause`, `resume`, `state`  |
 
-## Start small, automate when ready
+## How it compares
 
-Adopt `bf` in two tiers without changing your folder layout:
+| Approach                       | Storage and ownership                | Search and agent interface                             | Automation and trust                                            |
+| :----------------------------- | :----------------------------------- | :----------------------------------------------------- | :-------------------------------------------------------------- |
+| **Brain Framework**            | Plain Git Markdown + flat JSONL      | Read-only CLI, ranked offline search, `rg`/`jq`/DuckDB | Continuous `bf watch` loops with per-loop secret allowlists     |
+| **Plain Markdown / Obsidian**  | Local Markdown files                 | Filename or grep search; no staleness checks           | Manual upkeep or UI plugins; no structured feeds                |
+| **Hosted / MCP memory**        | Opaque or remote database            | Always-on MCP schemas and model-mediated recall        | Extra services and API keys; hard to audit in Git               |
+| **Generic vector RAG**         | Chunked embeddings in a vector index | Similarity over opaque chunks                          | Needs embedding pipelines; weak provenance and backlinks        |
+| **Monolithic agent platforms** | App-owned database or plugin state   | Bundled LLM runtime and platform-specific SDKs         | Broad host or token permissions; hard to swap harnesses or edit |
 
-| Tier              | Goal                                                                   | Commands                                                                |
-| ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| **1. Core**       | Author Markdown notes, validate links, and search offline              | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema` |
-| **2. Automation** | Ingest tool feeds, trigger loops or agents, and supervise continuously | `ingest`, `run`, `watch`, `emit`, `events`, `pause`, `resume`, `state`  |
+## When not to use
+
+- You want turnkey SaaS connectors, built-in LLM synthesis, or an MCP server instead of running your own CLI scripts and coding harness.
+- You need semantic vector search, multimodal blob storage, or multi-user concurrent web editing across millions of records.
+- You run primarily on native Windows without WSL (Brain Framework targets Linux and macOS POSIX confinement).
 
 ## Guides
 
-| Guide                                 | What you will learn                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| [Getting started](getting-started.md) | Create a brain, ingest records, write a linked decision, compile with `bf build`, and search with `bf query`. |
-| [Authoring](authoring.md)             | Structure flat notes and `index.md` bundles, heading `#id` anchors, universal refs, and optional schemas.     |
-| [Retrieval](retrieval.md)             | Orient with `bf status` and `bf review`, read sections with `bf read`, and search with `bf query` or DuckDB.  |
-| [Operations](operations.md)           | Configure explicit `loops:`, `env_from:` allowlists, pools, `debounce:`, `bf watch`, and security limits.     |
-| [Reference](reference.md)             | Look up every CLI command, exit code, `BF_*` variable, `bf.yaml` config, and bundled JSON Schema.             |
+| Guide                                 | What you will learn                                                                                              |
+| :------------------------------------ | :--------------------------------------------------------------------------------------------------------------- |
+| [Getting started](getting-started.md) | Create a brain, link a decision to evidence, catch stale notes with `bf review`, and connect your coding agent.  |
+| [Authoring](authoring.md)             | Organize notes and folder bundles, use frontmatter and `#anchor` links, and add optional domain schemas.         |
+| [Retrieval](retrieval.md)             | Orient with `bf status` and `bf review`, search ranked notes and backlinks, and query JSONL with `jq` or DuckDB. |
+| [Loops](loops.md)                     | Write small sensor scripts, trigger routines and always-on agents from schedules, events, or live daemons.       |
+| [Operations](operations.md)           | Supervise loops 24/7 with `bf watch`, control live runs, upgrade versions, and recover stuck state or caches.    |
+| [Security](security.md)               | Review fail-closed trust boundaries, per-loop secret allowlists, filesystem confinement, and hard limits.        |
+| [Reference](reference.md)             | Look up every CLI command, exit code, folder path, loop variable, security limit, and published JSON Schema.     |

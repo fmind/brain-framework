@@ -1,0 +1,26 @@
+[
+  {
+    "id": "WEB-1",
+    "title": "Accessibility review for new website",
+    "text": "Keyboard navigation check is still in review before public launch.",
+    "type": "issue",
+    "status": "in_review",
+    "priority": "p1",
+    "tags": ["launch", "accessibility"],
+    "created": "2026-09-23T09:00:00Z",
+    "updated": "2026-09-26T12:00:00Z",
+    "links": ["projects/website.md"]
+  },
+  {
+    "id": "WEB-2",
+    "title": "Publish single-page product brief",
+    "text": "Single-page product brief approved by product and engineering.",
+    "type": "issue",
+    "status": "done",
+    "priority": "p2",
+    "tags": ["launch"],
+    "created": "2026-09-21T10:00:00Z",
+    "updated": "2026-09-25T10:00:00Z",
+    "links": ["projects/website.md#decision"]
+  }
+]

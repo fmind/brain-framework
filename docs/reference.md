@@ -1,71 +1,109 @@
 ---
 icon: lucide/book-open
-description: Complete contract lookup for bf CLI commands, exit codes, 3x3 brain layout, bf.yaml v19, and published JSON Schemas.
+description: Fast contract lookup for bf CLI commands, exit codes, brain layout, loop environment variables, security limits, bf.yaml v20, and published JSON Schemas.
 ---
 
 # Reference
 
-Complete contract lookup for Brain Framework (`bf`), 3x3 brain layout, `bf.yaml` (`version: 19`), JSONL records (`memories/`, `logs/`), disposable `.bf/cache/index.sqlite3`, optional domain JSON Schemas, and exit codes.
+Contract lookup for Brain Framework (`bf`), `bf.yaml` (`version: 20`), CLI commands, exit codes, runtime layout, and published JSON Schemas. Run `bf <command> --help` for full option descriptions on any command.
 
-## CLI commands
+- **Brain discovery**: `--brain PATH` -> `BF_BRAIN` -> nearest enclosing `bf.yaml` -> `~/brain` (zero global config; `--brain` works before or after any subcommand except `init` and `schema`).
+- **Output streams**: Commands write one compact UTF-8 JSON object containing `"ok"` to `stdout` (except `--version`, `--help`, `schema`, `--format text|jsonl|raw`, `status --watch`, and live `watch`) and single-line `bf: ...` diagnostics to `stderr`.
 
-Every command writes one compact UTF-8 JSON object with `"ok"` to `stdout` (except `bf --version`, `--help`, `bf schema`, `bf read --format raw`, `--format jsonl`, `--format text`, `bf status --watch`, and live `bf watch`) and single-line `bf: ...` diagnostics to `stderr`. `--brain PATH` may appear before or after any subcommand except `bf init` and `bf schema`.
+## CLI commands {#cli-commands}
 
-**Strictly read-only commands (never mutate disk):**
+### Read-only commands (never mutate disk)
 
-- `bf --version`: print the installed package version.
-- `bf status [--loops] [--check] [--watch [SECONDS]] [--format json|text] [--brain PATH]`: inspect `"inside_brain"`, compact `counts` (`notes`, `memories`, `sources`, `loops`), top-level `events_seq`, optional `pending_timers` and `paused` loops, `index_stale`, failing/crashed/lagging/degraded/overdue `attention` loops, structured `orphans` (`{states, dirs, logs}`), `unbuilt_notes`, optional `scale_warnings`, and optional `loops` (`--loops`, including `pool`, `paused`, `paused_until`, `event_seq`, `events_missed`, `dead_lettered`, `runs`, `failures`). Exits `0` whenever readable; pass `--check` to exit `1` when `"ok": false`, `--format text` for a single-shot failure-first overview table, or `--watch [SECONDS]` (default `2`, range `0.5..3600`, incompatible with `--check` and `--format json`) for a strictly read-only live-refreshing table.
-- `bf events [--since SEQ | --timers] [--kind KIND] [--source NAME] [-n/--limit N | --all] [--format json|jsonl|text] [--brain PATH]`: inspect recent events in `.bf/state/events.jsonl` or pending delayed `--timers` in `.bf/state/timers.jsonl` (`--limit` `1..5000`, default `20`; `--since SEQ` paginates forward for `seq > SEQ`, including `0`; without `--since`, returns the newest matching tail).
-- `bf review [-n/--limit N | --all] [--format json|jsonl|text] [--brain PATH]`: report `stale` notes (`newer_evidence`, `due`, `future_updated`) and `total_tasks_open` (`--limit` `1..5000`, default `20`).
-- `bf read TARGET [--format json|raw] [--max-bytes N] [--brain PATH]`: resolve a note, `#anchor` heading section, `source:id` record, entity/alias (including `<alias>#anchor`), bundle attachment under `notes:`, or declared cross-brain `bf://<host>/<ref>`.
-- `bf query [QUERY] [--kind note|memory] [-s/--scope PATH] [--type TYPE] [--status STATUS] [--tag TAG] [--since ISO] [--links-to TARGET] [--exclude SOURCE]... [--all-sources] [-n/--limit N | --all] [--format json|jsonl|text] [--brain PATH]`: ranked BM25 FTS5 + structured/backlink query over `.bf/cache/index.sqlite3` with read-only JSONL fallback (`--limit` `1..5000`, default `20`).
-- `bf check [--notes] [-n/--limit N | --all] [--strict] [--format json|text] [--brain PATH]`: strictly read-only validation of `bf.yaml`, `.env`, optional `schemas/*.json`, compiled-note sync, `memories/*.jsonl`, enabled `loops:` (including explicit `run:` script paths), links, `#anchor` headings, and referenced cross-brain targets (`--notes` skips per-line memory JSONL validation; `--limit` `1..5000`, default `50`).
-- `bf schema [bf|record]`: print one or both bundled Draft 2020-12 JSON Schemas (no brain required).
+| Command                  | Purpose                                                                         | Key flags                                                                                                                                                         |
+| :----------------------- | :------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bf --version`           | Print installed package version                                                 |                                                                                                                                                                   |
+| `bf status`              | Health overview, counts, unbuilt notes, orphans, and attention loops            | `--loops`, `--check`, `--watch [SECONDS]`, `--format json\|text`                                                                                                  |
+| `bf review`              | Stale notes (`newer_evidence`, `due`, `future_updated`) and open task count     | `-n/--limit N` (20), `--all`, `--format json\|jsonl\|text`                                                                                                        |
+| `bf query [QUERY]`       | Ranked BM25 search, structured filters, and backlinks                           | `--kind`, `-s/--scope`, `--type`, `--status`, `--tag`, `--since`, `--links-to`, `--exclude`, `--all-sources`, `-n/--limit`, `--all`, `--format json\|jsonl\|text` |
+| `bf read TARGET`         | Read a note, `#anchor` section, `source:id`, alias, bundle file, or `bf://` URI | `--format json\|raw`, `--max-bytes N`                                                                                                                             |
+| `bf check`               | Validate `bf.yaml`, `.env`, schemas, note sync, `memories/`, loops, and links   | `--only config\|loops\|notes\|memories`, `-n/--limit N` (50), `--all`, `--strict`, `--format json\|text`                                                          |
+| `bf events`              | Inspect `.bf/state/events.jsonl` or pending delayed timers                      | `--since SEQ`, `--timers`, `--kind`, `--source`, `-n/--limit N` (20), `--all`, `--format json\|jsonl\|text`                                                       |
+| `bf state show LOOP`     | Inspect one loop's `.bf/state/<loop>.json` checkpoint in O(1) (safe mid-run)    | `--brain PATH`                                                                                                                                                    |
+| `bf schema [bf\|record]` | Print bundled Draft 2020-12 JSON Schemas (no brain required)                    |                                                                                                                                                                   |
 
-**Explicit write commands:**
+### Write and execution commands
 
-- `bf init PATH [--name NAME] [--description TEXT]`: scaffold a `version: 19` brain with 3x3 folders (`concepts/`, `projects/`, `actions/`, `sensors/`, `routines/`, `agents/`, `memories/`, `logs/`), idiomatic starter note schemas (`schemas/{concepts,projects,actions}.json`), `evals/smoke.py`, compiled `memories/_notes.jsonl`, and `.bf/cache/index.sqlite3`.
-- `bf build [--dry-run] [--brain PATH]`: incrementally compile authored Markdown notes across configured `notes:` folders into `memories/_notes.jsonl` (`kind: "note"`) and sync `.bf/cache/index.sqlite3`, reusing unchanged notes and preserving prior output on partial failure.
-- `bf ingest SOURCE [--input FILE] [--mode upsert|snapshot] [--schema NAME] [--allow-removal] [--dry-run] [--brain PATH]`: validate records against bundled `record` + optional `schemas/<schema|source>.json`, write `memories/<source>.jsonl`, sync `.bf/cache/index.sqlite3`, and emit `records.ingested` (including bounded `added_refs`/`updated_refs`).
-- `bf run [LOOP ...] [--all | --due] [--dry-run] [--brain PATH] [-- EXTRA_ARGS...]`: execute named/glob, `--all`, or `--due` cycle loops under per-loop `.bf/locks/loop-<name>.lock` files (honoring named concurrency pools and promoting due delayed timers on `--due`).
-- `bf pause [LOOP ...] [--all] [--for DURATION] [--dry-run] [--brain PATH]`: pause named/glob loops (cycle or daemon) or `--all` indefinitely (or auto-resume after `--for DURATION`) without editing `bf.yaml`.
-- `bf resume [LOOP ...] [--all] [--dry-run] [--brain PATH]`: resume paused named/glob loops or `--all`.
-- `bf state [--brain PATH] reset [LOOP ...] [--all] [--dry-run] [--brain PATH]`: reset `.bf/state/<loop>.json` cursors (anchored to current `event_seq`) for named/glob loops or `--all`.
-- `bf state [--brain PATH] prune [--dry-run] [--brain PATH]`: remove orphaned `.bf/state/<loop>.json`, `.bf/state/<loop>/`, unlocked `.bf/locks/loop-*.lock`, and `logs/<loop>.jsonl` for loops removed from `bf.yaml`.
-- `bf emit KIND [--source NAME] [--data JSON|-] [--in DURATION | --at ISO] [--dedupe] [--dry-run] [--brain PATH]`: validate and append a custom event to `.bf/state/events.jsonl` (or schedule a delayed event in `.bf/state/timers.jsonl` with `--in`/`--at`; `--data -` reads JSON from non-TTY stdin).
-- `bf watch [--format auto|live|text|jsonl] [--brain PATH]`: supervisor for daemon loops, delayed timer promotion, note rebuilds, and pool-bounded concurrent cycle loops (`auto` renders a zero-`termios` failure-first `live` table on non-dumb TTYs and `jsonl` when piped or `TERM=dumb`; `text` streams scrolling event lines).
-
-Brain selection resolves `--brain PATH` -> `BF_BRAIN` -> nearest enclosing `bf.yaml` -> `~/brain` (zero global config).
+| Command                     | Purpose                                                                                      | Key flags                                                                                  |
+| :-------------------------- | :------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| `bf init PATH`              | Scaffold a `version: 20` brain, starter note schemas, `evals/smoke.py`, and cache            | `--name NAME`, `--description TEXT`                                                        |
+| `bf build`                  | Incrementally compile Markdown notes into `memories/_notes.jsonl` and sync cache             | `--dry-run`                                                                                |
+| `bf ingest SOURCE`          | Validate and atomically write `memories/<source>.jsonl`, sync cache, emit `records.ingested` | `--input FILE`, `--mode upsert\|snapshot`, `--schema NAME`, `--allow-removal`, `--dry-run` |
+| `bf run [LOOP ...]`         | Execute named/glob, `--all`, or `--due` cycle loops under per-loop locks                     | `--all`, `--due`, `--dry-run`, `-- EXTRA_ARGS...`                                          |
+| `bf watch`                  | Supervise daemons, delayed timers, note rebuilds, and pooled cycle loops                     | `--format auto\|live\|text\|jsonl`                                                         |
+| `bf pause [LOOP ...]`       | Mute cycle or daemon loops without editing `bf.yaml`                                         | `--all`, `--for DURATION`, `--dry-run`                                                     |
+| `bf resume [LOOP ...]`      | Unmute paused loops                                                                          | `--all`, `--dry-run`                                                                       |
+| `bf emit KIND`              | Append a custom event or schedule a delayed timer                                            | `--source NAME`, `--data JSON\|-`, `--in DURATION`, `--at ISO`, `--dedupe`, `--dry-run`    |
+| `bf state reset [LOOP ...]` | Reset loop state to idle anchored at current `event_seq`                                     | `--all`, `--dry-run`                                                                       |
+| `bf state prune`            | Delete orphaned `.bf/state/`, unlocked locks, and `logs/` for removed loops                  | `--dry-run`                                                                                |
 
 ## Exit codes
 
-- `0`: success (`ok: true`, or readable `bf status` without `--check`).
-- `1`: validation failure, `bf status --check` with attention/problems, failed loop, missing/corrupt files, schema violation, or lock contention.
-- `2`: invalid CLI flags, conflicting selectors, running a `when: daemon` loop via `bf run`, TTY stdin on `bf ingest`/`bf emit --data -`, undeclared cross-brain `bf://` host, or malformed argument syntax.
-- `130` / `143`: interrupted by `SIGINT` (`130`) or `SIGTERM` (`143`).
+| Code          | Meaning                                                                                                                                                               |
+| :------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`           | Success (`"ok": true`, or readable `bf status` without `--check`)                                                                                                     |
+| `1`           | Validation failure, `bf status --check` attention, failed loop, missing/corrupt files, schema error, or lock contention                                               |
+| `2`           | Invalid flags, conflicting selectors, running a `mode: daemon` loop via `bf run`, TTY stdin on `ingest`/`emit --data -`, undeclared `bf://` host, or malformed syntax |
+| `130` / `143` | Interrupted by `SIGINT` (`130`) or `SIGTERM` (`143`)                                                                                                                  |
 
-## Brain layout
+## Brain layout {#brain-layout}
 
-- **Notes (`notes:`):** `concepts/`, `projects/`, `actions/` (flat `<slug>.md` or `<slug>/index.md` bundles).
-- **Loops (`loops:`):** `sensors/`, `routines/`, `agents/` (folder convention resolves script path only; declare `ingest:` explicitly on cycle loops that ingest `stdout` records—forbidden with `emit:` or `when: daemon`—and override `timeout:` from its `5m` default when needed).
-- **Records (three JSONL streams across `memories/` and `logs/`):** `memories/_notes.jsonl`, `memories/<source>.jsonl` (plus `<source>.forgotten`), and private `logs/<loop>.jsonl` (`0700` dir, `0600` files).
-- **Supporting & runtime:** optional `schemas/` (`<source>.json`), `evals/` (user Python/pytest evals), reserved `clients/` & `prompts/` (convention-only), optional gitignored `0600` `.env`, and private `0700` `.bf/` (`cache/index.sqlite3`, `state/<loop>.json`, `state/<loop>/`, `state/events.jsonl`, `state/timers.jsonl`, `watch.lock`, `write.lock`, `logs.lock`, `corpus.lock`, `locks/loop-*.lock`).
+| Path                                 | Purpose                                                                                                                                                                                                                              | Notes                                                                                                          |
+| :----------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| `bf.yaml`                            | Declarative config (`version: 20`)                                                                                                                                                                                                   | Tracked in Git; `1 MiB` limit                                                                                  |
+| `concepts/`, `projects/`, `actions/` | Authored Markdown notes (`<slug>.md` or `<slug>/index.md` bundles)                                                                                                                                                                   | Configured by `notes:`; tracked in Git                                                                         |
+| `sensors/`, `routines/`, `agents/`   | Loop scripts (`<dir>/<name>{,.sh,.py}` zero-arg convention)                                                                                                                                                                          | Tracked in Git                                                                                                 |
+| `schemas/`                           | Optional per-source domain JSON Schemas (`<source>.json`)                                                                                                                                                                            | `schemas/record.json` is reserved and rejected                                                                 |
+| `evals/`                             | User-owned Python/`pytest` retrieval and contract checks                                                                                                                                                                             | Tracked in Git                                                                                                 |
+| `clients/`, `prompts/`               | Convention-only supporting scripts and prompt templates                                                                                                                                                                              | Tracked in Git                                                                                                 |
+| `memories/`                          | Canonical JSONL (`_notes.jsonl`, `<source>.jsonl`, `<source>.forgotten`)                                                                                                                                                             | Gitignored (`*.forgotten` trackable); created `0700` with `0600` JSONL writes; queryable with `rg`/`jq`/DuckDB |
+| `logs/`                              | Redacted JSONL loop logs (`<loop>.jsonl`)                                                                                                                                                                                            | Private `0700` dir, `0600` files; gitignored; excluded from search/links                                       |
+| `.env`                               | Optional local secret source for `env_from:`                                                                                                                                                                                         | Private `0600` file; gitignored; `64 KiB` limit                                                                |
+| `.bf/`                               | Private `0700` runtime (`cache/index.sqlite3`, `state/<loop>.json`, `state/<loop>/`, `state/events.jsonl`, `state/timers.jsonl`, `watch.lock`, `write.lock`, `logs.lock`, `corpus.lock`, `locks/loop-*.lock`, `locks/source-*.lock`) | Gitignored; only `.bf/cache/` is disposable                                                                    |
 
-## Loop environment, placeholders, and event predicates
+## Authoring and retrieval contracts {#authoring-rules}
 
-| Env var            | Placeholder   | Value                                                                  |
-| ------------------ | ------------- | ---------------------------------------------------------------------- |
-| `BF_BRAIN`         | `{{brain}}`   | Absolute brain root path                                               |
-| `BF_LOOP`          | `{{loop}}`    | Loop name from `bf.yaml`                                               |
-| `BF_STATE`         | `{{state}}`   | Private loop state directory (`<brain>/.bf/state/<loop>`)              |
-| `BF_START`         | `{{start}}`   | Inclusive UTC window start ISO timestamp                               |
-| `BF_END`           | `{{end}}`     | Exclusive UTC window end ISO timestamp                                 |
-| `BF_TRIGGER`       | `{{trigger}}` | Trigger kind (`manual`, `schedule`, `event`, or `daemon`)              |
-| `BF_RUN`           | `{{run}}`     | Unique run identifier (`<loop>-<epoch>-<hex>`)                         |
-| `BF_EVENTS_MISSED` | —             | Set only when compacted events were skipped while the loop was lagging |
+- **YAML 1.2 frontmatter**: Anchors and aliases are rejected; `on`, `off`, and `no` remain strings. Dates accept calendar `YYYY-MM-DD` or ISO 8601 timestamps with timezone. Computed keys (`id`, `ref`, `source`, `kind`, `text`, `headings`, `tasks`, `sha256`, `ingested_at`) are rejected in frontmatter.
+- **Headings, tasks, and links**: Both ATX and Setext headings use one exact CommonMark AST line map (blockquotes are ignored). Checklist items (`- [ ]`, `- [x]`) populate `tasks[]` (`{text, done, section, meta}`) and ignore inline code spans. Links normalize to `{to, kind, anchor, meta}` across `note`, `record`, `brain`, and `url`.
+- **Link confinement**: Same-brain authored notes may reference tracked non-private brain files outside `logs/`, `memories/`, and dotfiles; `bf read`, ingested records, and cross-brain `bf://<host>/...` links stay confined to configured `notes:` folders. Record IDs forbid `#`, non-URL `?`, and whitespace; schemes with `://` other than `https`, `http`, or `bf` are rejected.
+- **`bf read` envelopes**: Returns `{"ok": true, "brain", "kind", "ref", "path", ...}` with `record` (`kind: "note"|"memory"`), `anchor`/`heading`/`text` (`kind: "section"`), or `text` (`kind: "file"` for bundle attachments under `notes:`). `--max-bytes` shrinks heavy fields inside `record` without dropping the `record` key (and warns on `stderr` with `--format raw`).
+- **Operational JSON envelopes**: `bf check` returns `"scope"` (`"all"`, `"config"`, `"loops"`, `"notes"`, or `"memories"`) with `null` in skipped `counts`; `bf status --loops` returns per-loop `"mode"` (`"cycle"` or `"daemon"`), optional `"ingest_mode"` (`"upsert"` or `"snapshot"`), and ordered `"reasons"` (`failed`, `crashed`, `events_missed`, `degraded`, `overdue`; omitted when healthy, paused, or disabled); `bf emit` returns `"mode": "event"` (with `"event"`) or `"mode": "timer"` (with `"timer"`).
+- **Read-only search cache**: `.bf/cache/index.sqlite3` is an offset-indexed stdlib SQLite FTS5 cache (`unicode61` accent-folded, `2.5x` note boost, hydrated via `os.pread`). Read commands open it strictly `mode=ro` (refusing WAL headers, sidecars, and triggers/views) with automatic per-source JSONL fallback.
 
-- **`where:` operators** (dot-path keys evaluated in pure Python against event objects): exact scalar (`data.direct: true`), `{in: [...]}`, `{exists: true|false}`, and `{prefix: "..."}`.
-- **Built-in events** (`.bf/state/events.jsonl`): `notes.built` (`bf build`), `records.ingested` (`bf ingest`, including bounded `added_refs`/`updated_refs`), `loop.succeeded`, and `loop.failed`.
+## Loop environment, placeholders, and event predicates {#loop-environment-placeholders-and-event-predicates}
+
+| Env var            | Placeholder   | Value                                                     |
+| :----------------- | :------------ | :-------------------------------------------------------- |
+| `BF_BRAIN`         | `{{brain}}`   | Absolute brain root path                                  |
+| `BF_LOOP`          | `{{loop}}`    | Loop name from `bf.yaml`                                  |
+| `BF_STATE`         | `{{state}}`   | Loop state directory (`<brain>/.bf/state/<loop>`)         |
+| `BF_START`         | `{{start}}`   | Inclusive UTC window start ISO timestamp                  |
+| `BF_END`           | `{{end}}`     | Exclusive UTC window end ISO timestamp                    |
+| `BF_TRIGGER`       | `{{trigger}}` | Trigger kind (`manual`, `schedule`, `event`, `daemon`)    |
+| `BF_RUN`           | `{{run}}`     | Unique run ID (`<loop>-<epoch>-<hex>`)                    |
+| `BF_EVENTS_MISSED` | None          | Set only when compacted events were skipped while lagging |
+
+| Event feature              | Contract                                                                                                                                                                                                                                                                                                                                                                                     |
+| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `where:` operators         | Dot-path keys evaluated in pure Python: exact scalar (`data.direct: true`), `{in: [...]}`, `{exists: true\|false}`, `{prefix: "..."}`                                                                                                                                                                                                                                                        |
+| Built-in events            | `notes.built` (`bf build`), `records.ingested` (`bf ingest`, with bounded `added_refs`/`updated_refs`), `loop.succeeded`, `loop.failed`                                                                                                                                                                                                                                                      |
+| Event bus                  | `.bf/state/events.jsonl` (`0600`, compacted at `10,000` lines / `16 MiB`); new or reset loops anchor at current `event_seq`                                                                                                                                                                                                                                                                  |
+| Retries and dead-lettering | Event triggers retry 3 times on short backoff before dead-lettering (`dead_lettered`) without blocking schedules                                                                                                                                                                                                                                                                             |
+| Loop guards                | Self-sourced `loop.succeeded`/`loop.failed` are suppressed unless `source:` names the loop; `bf watch` caps runaway event loops at `10`/min                                                                                                                                                                                                                                                  |
+| Loop execution defaults    | Default `mode:` is `cycle` and `timeout:` is `5m`; `window:` defaults to `backfill: 1d`, `overlap: 0s`; `ingest:` is explicit and mutually exclusive with `emit:` and `mode: daemon` (which also forbids `when:`, `window:`, `timeout:`, `pool:`); `debounce:` supports `1s..1h` (max wait `4x`); durations require units (`30s`, `5m`, `1h`, `7d`, `1w`; `0`/`0s` valid only on `overlap:`) |
+| Ingestion guards           | `bf ingest` honors `memories/<source>.forgotten` (bare `<id>` or `<source>:<id>` per line, ignoring `#` comments), holds watermarks when `incomplete` is set (`degraded` in `bf status`), and blocks emptying a source or dropping `>50%` of `10+` records without `--allow-removal`                                                                                                         |
+
+## Security and runtime rules {#security-and-runtime-rules}
+
+- **Environment precedence**: Minimal host allowlist (shell, `LANG`/`LC_ALL` pinned to `C.UTF-8`, TLS CA/proxy vars, `XDG_*` dirs) < `bf.yaml` `env:` < `loops.<name>.env:` < `loops.<name>.env_from:` (host < `0600` `.env`) < protected `BF_*`.
+- **Blocked environment prefixes** (rejected in `bf.yaml` `env:`, `env_from:`, and `.env`): `BF_*`, `LD_*`, `DYLD_*`, `PYTHON*`, `GIT_*`, `XDG_*`, `NPM_CONFIG_*`, `OPENSSL_*`.
+- **Blocked environment keys**: shell and locale (`PATH`, `HOME`, `SHELL`, `LANG`, `LC_ALL`, `ENV`, `FPATH`, `IFS`, `BASH_ENV`, `BASHOPTS`, `SHELLOPTS`, `PS4`, `PROMPT_COMMAND`, `ZDOTDIR`), TLS and proxies (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `CURL_HOME`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, plus lowercase variants), runtimes (`NODE_OPTIONS`, `NODE_PATH`, `PERL5OPT`, `PERL5LIB`, `PERLLIB`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `CLASSPATH`), and loader or askpass (`SSH_ASKPASS`, `SUDO_ASKPASS`, `GCONV_PATH`, `GLIBC_TUNABLES`).
+- **Process and filesystem isolation**: Loops run via literal `argv` (`shell=False`) in isolated process groups (`python -P -E -m bf` for internal subcommands). Managed files open through `O_NOFOLLOW` descriptors (symlinks rejected), and private directories enforce `geteuid()` ownership.
+- **Status watch bounds**: `bf status --watch [SECONDS]` defaults to `2` (range `0.5..3600`, incompatible with `--check` and `--format json`); `bf watch --format auto` uses a zero-`termios` live table on non-dumb TTYs and `jsonl` when piped or `TERM=dumb`.
 
 ## `bf.yaml` schema {#bf-yaml-schema}
 
@@ -73,7 +111,7 @@ Published at [`bf.schema.json`](bf.schema.json):
 
 ```yaml
 # yaml-language-server: $schema=https://fmind.github.io/brain-framework/bf.schema.json
-version: 19
+version: 20
 name: my-brain
 description: Short description for humans and AI agents.
 notes: [concepts, projects, actions]
@@ -89,5 +127,5 @@ loops: {}
 
 ## Published JSON Schemas
 
-- [`bf.schema.json`](bf.schema.json): `bf.yaml` (`Config`: `notes`, `brains`, `search.exclude`, `concurrency`, `env`, composable `loops` with per-loop `env_from`, `pool`, flat/windowed `when`, `debounce`, `window`, `ingest`, and `emit`).
-- [`record.schema.json`](record.schema.json): `memories/_notes.jsonl` & `memories/<source>.jsonl` (`Record`: uniform `kind: "note"|"memory"`, universal `ref`, `ingested_at`, frontmatter/attributes, `headings`, `links`, `tasks`, `text`, `sha256`).
+- [`bf.schema.json`](bf.schema.json): `bf.yaml` configuration schema (`notes`, `brains`, `search.exclude`, `concurrency`, `env`, and `loops`).
+- [`record.schema.json`](record.schema.json): Canonical record schema for `memories/_notes.jsonl` and `memories/<source>.jsonl`.

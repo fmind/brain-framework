@@ -1,4 +1,4 @@
-# Disposable index/locks/cursors/events, local secrets, compiled/ingested JSONL records, and runtime logs stay out of Git.
+# Keep disposable caches, secrets, compiled records, and logs out of Git.
 /.bf/
 /.env
 /logs/

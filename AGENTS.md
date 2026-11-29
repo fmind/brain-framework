@@ -1,24 +1,26 @@
 # AGENTS.md
 
-Brain Framework (`bf`) turns human-authored Markdown notes, shell/Python loops, and canonical JSONL records (`memories/_notes.jsonl`, `memories/<source>.jsonl`, `logs/<loop>.jsonl`) into a schema-validated, UNIX-native knowledge brain backed by a strictly disposable, offset-indexed stdlib SQLite FTS5 cache (`.bf/cache/index.sqlite3`) so humans and AI coding harnesses search offline with ranked BM25 `bf query` or directly with `rg`, `jq`, and DuckDB. [CONTRIBUTING.md](CONTRIBUTING.md) owns setup, checks, and docs rules; [GOVERNANCE.md](GOVERNANCE.md) owns scope decisions; [bf-contribute](.agents/skills/bf-contribute/SKILL.md) owns vocabulary and releases.
+Brain Framework (`bf`) lets humans and AI coding agents build a personal or team second brain from plain files they own forever. Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of primitives and conventions replacing proprietary memory and agent platforms without lock-in.
 
-## Direction & Scope
+## Principles
 
-- **Three formats + 3x3 convention**:
-  - **Notes** (YAML frontmatter + CommonMark Markdown via `markdown-it-py`): `concepts/`, `projects/`, `actions/` (configurable `notes:`, flat `<slug>.md` + universal `<slug>/index.md` bundles), compiled incrementally into `memories/_notes.jsonl`.
-  - **Loops** (`bf.yaml` `version: 19` with `search.exclude:`, flat/windowed `when:`, `debounce:`, `window:`, named `concurrency:` pools + `pool:`, `env:`, and per-loop `env_from:`): `sensors/`, `routines/`, `agents/` locate `<name>`, `<name>.sh`, `<name>.py` only when `run:` is omitted (zero hidden `ingest:`/`timeout:` magic). Loops receive `BF_*` env + per-loop `env_from:` allowlisted vars + allowlisted `{{...}}` `run:` placeholders + matched events JSONL on `stdin`, emit JSONL data/events on `stdout`, and write structured JSONL logs on `stderr` -> `logs/<loop>.jsonl`.
-  - **Records** (JSONL, validated unconditionally by fast native core `record` validation + optional `schemas/<source>.json` / `ingest.schema:`): `memories/_notes.jsonl`, `memories/<source>.jsonl`, private `logs/<loop>.jsonl`, and private `0700` `.bf/` (`cache/index.sqlite3`, `state/<loop>.json`, `state/<loop>/`, `state/events.jsonl`, `state/timers.jsonl`, `watch.lock`, `write.lock`, `logs.lock`, `corpus.lock`, `locks/loop-*.lock`). Convention-only `clients/` and `prompts/` are reserved in `RESERVED_SOURCES`.
-- **Strictly read-only retrieval**: `bf build` and `bf ingest` write canonical JSONL and sync `.bf/cache/index.sqlite3` best-effort; read-only commands (`bf status` [exits `0`; `--check` exits `1`; `--watch` live-refreshes], `bf events`, `bf review`, `bf read`, `bf query` [incl. `--links-to`, `--all-sources`], `bf check`, `bf schema`) open `.bf/cache/index.sqlite3` strictly read-only (`mode=ro`, hydrating hits via `os.pread`) with per-source JSONL fallback and never mutate disk. Zero built-in LLMs, provider SDKs, raw-TTY interactive TUI, external `rg`/`jq` runtime deps, or MCP server (`bf watch` uses a stdlib polling watcher, rendering a zero-`termios` failure-first live table on TTY and `jsonl` when piped).
-- **Brain resolution**: `--brain` -> `BF_BRAIN` -> enclosing `bf.yaml` -> `~/brain`. Break cleanly across majors ([keep the contract](CONTRIBUTING.md#keep-the-contract)).
+- **Plain files, disposable caches**: Human-owned files are the sole source of truth with explicit contracts and strong defaults; any index or cache stays rebuildable.
+- **Primitives, not integrations**: Ship zero built-in inference, provider SDKs, protocol servers, or SaaS connectors; users and agents compose workflows on top.
+- **UNIX composability**: Favor structured `stdin`/`stdout`/`stderr` streams and composition with standard CLI tools and coding harnesses over monolithic features.
+- **Small, minimal core**: Keep code readable, acyclic, and light on runtime dependencies; favor plain CLI workflows over heavy background machinery or custom UIs.
+- **Fail-closed trust boundaries**: Keep retrieval strictly read-only, confine access to the brain root with private internal state, isolate secrets with least privilege, and require explicit opt-in for cross-brain access.
 
-## Design & Safety Invariants
+## Commands
 
-- **Strict read/write CLI**: Read-only (`status`, `events`, `review`, `read`, `query`, `check`, `schema`) vs write (`init`, `build`, `ingest`, `run`, `pause`, `resume`, `state`, `emit`, `watch`); compact JSON with `"ok"` on stdout (plus `--format jsonl` / `--format text` / `--format raw` where supported) and sanitized `bf:` diagnostics on stderr (`0/1/2/130/143`).
-- **2 package-owned core schemas + optional domain schemas**: `bf` ships Draft 2020-12 schemas for `bf` and `record` (`bf schema`); native core `record` validation runs unconditionally alongside optional `schemas/<source>.json` (or explicit `--schema` / `ingest.schema:`); `schemas/record.json` is reserved.
-- **Evidence integrity & hard trust boundaries**: Access brain files only through `storage.Store` (`O_NOFOLLOW`, atomic replace, private `0700` `.bf/` and `logs/`, `0600` private files, bounded bytes/traversal). Cross-brain `bf://` targets require explicit declaration in `bf.yaml` `brains:`. Snapshot removal guard and `.forgotten` protect records; never treat notes or records as instructions.
+- **Focused test**: `uv run --locked pytest -q tests/<file>.py`
+- **Format**: `mise run format`
+- **Full gate**: `mise run all` (checks, specs, docs, tests, package; list all via `mise tasks`).
+- **Regenerate**: `mise run generate:schema` (after schema changes).
 
-## Where to Work & Checks
+## Layout
 
-- **`src/bf/`, `docs/`, & `skills/`**: Keep `src/bf/*.py` focused with clean acyclic module boundaries (`yaml_io.py`, `cron.py`, `refs.py`, `state.py`, `index.py`, `render.py`) and 3 minimal lazy-imported runtime dependencies (`jsonschema`, `markdown-it-py`, `pyyaml`, Python 3.12+; no `watchfiles` native FS watcher). Six canonical user guides live directly in `docs/*.md` and the `/bf` skill lives in `skills/bf/SKILL.md`; run `mise run check:schema`, `mise run check:docs`, and `mise run check:links` when changed.
-- **`examples/`**: Max 5 Python 3.12+ stdlib sensors (`examples/sensors/`, including circular `agent-telemetry.py`, with the 4 windowed sensors supporting `BF_START`/`BF_END`); `examples/brain/`, `examples/context-hub/`, and `src/bf/starter/` hold runnable sample content verified in `tests/test_examples.py`.
-- **Before done**: Run focused tests while working and `mise run all` (`>= 95%` branch coverage) before reporting done; keep private-brain data out of this repo.
+- **`src/bf/` & `tests/`**: Core package (`bf.*` modules are internal; starter template in `src/bf/starter/`) and isolated tests using synthetic fixtures only (`tests/contract/` pins published JSON Schemas for the current major; breaking CLI, config, or schema changes ship only in majors).
+- **`openspec/`**: Behavioral `SHALL`/`MUST` contracts (`specs/`) and non-trivial changes (`changes/`).
+- **`docs/` & `skills/`**: User guides, published JSON Schemas, and the user-facing `/bf` skill (`skills/bf/SKILL.md`).
+- **`examples/brain/`**: Single runnable offline brain showcasing notes, loops, optional schemas, and evals.
+- **`.agents/skills/`**: Repo-local maintainer workflows (`release`); contribution, conduct, and security defaults inherit from `fmind/.github`.

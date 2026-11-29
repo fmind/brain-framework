@@ -157,16 +157,9 @@
       "allOf": [
         { "if": { "required": ["emit"], "type": "object" }, "then": { "not": { "required": ["ingest"] } } },
         {
-          "if": { "properties": { "when": { "const": "daemon" } }, "required": ["when"], "type": "object" },
+          "if": { "properties": { "mode": { "const": "daemon" } }, "required": ["mode"], "type": "object" },
           "then": {
-            "not": {
-              "anyOf": [
-                { "required": ["window"] },
-                { "required": ["ingest"] },
-                { "required": ["timeout"] },
-                { "required": ["pool"] }
-              ]
-            }
+            "properties": { "ingest": false, "pool": false, "timeout": false, "when": false, "window": false }
           }
         }
       ],
@@ -206,6 +199,12 @@
           "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
           "description": "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?})."
         },
+        "mode": {
+          "default": "cycle",
+          "description": "Loop execution mode: 'cycle' (run to completion) or 'daemon' (long-running under bf watch).",
+          "enum": ["cycle", "daemon"],
+          "type": "string"
+        },
         "pool": {
           "description": "Named concurrency pool declared under bf.yaml concurrency: (default: 'default').",
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
@@ -221,7 +220,6 @@
         },
         "when": {
           "anyOf": [
-            { "const": "daemon" },
             {
               "anyOf": [
                 { "maxLength": 32, "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$", "type": "string" },
@@ -254,7 +252,7 @@
               "type": "array"
             }
           ],
-          "description": "When the loop runs: 'daemon', duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?}, {event, debounce?}, list, or omit for manual."
+          "description": "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?}, {event, debounce?}, list, or omit for manual."
         },
         "window": { "$ref": "#/$defs/Window" }
       },
@@ -445,7 +443,7 @@
       "minLength": 1,
       "type": "string"
     },
-    "version": { "const": 19, "description": "Brain configuration format version.", "type": "integer" }
+    "version": { "const": 20, "description": "Brain configuration format version.", "type": "integer" }
   },
   "required": ["version", "name"],
   "title": "Config",

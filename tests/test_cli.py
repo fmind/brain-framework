@@ -1,4 +1,4 @@
-"""Tests for the bf v19 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
+"""Tests for the bf v20 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import __version__, cli, engine, index, state
+from bf import __version__, cli, events, index, verify
 from bf import main as bf_main
 from bf.models import FORMAT, MAX_BATCH, NOTES_FILE
 from bf.storage import Store
@@ -22,7 +22,6 @@ from bf.storage import Store
 def test_cli_commands_and_exit_codes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `bf init .` derives the brain name from `.resolve().name`!
     dot_dir = tmp_path / "dot-brain"
     dot_dir.mkdir()
     monkeypatch.chdir(dot_dir)
@@ -36,7 +35,6 @@ def test_cli_commands_and_exit_codes(
     init_reply = json.loads(capsys.readouterr().out)
     assert init_reply == {"ok": True, "brain": "cli-demo", "path": str(target.resolve())}
 
-    # Optional domain schemas: ingest works WITHOUT `schemas/<source>.json` (core schema still enforced)!
     stdin_payload = b'[{"id":"m-1","title":"Stdin item","text":"hello"}]\n'
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_payload), encoding="utf-8"))
     assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 0
@@ -48,7 +46,6 @@ def test_cli_commands_and_exit_codes(
         False,
     )
 
-    # Explicit `--schema NAME` enforces `schemas/<NAME>.json` (and fails closed when absent).
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_payload), encoding="utf-8"))
     assert cli.run(["ingest", "notes-feed", "--schema", "missing", "--brain", str(target)]) == 1
     assert "explicitly requested schema not found" in capsys.readouterr().err
@@ -58,7 +55,6 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["ingest", "notes-feed", "--schema", "shared", "--brain", str(target)]) == 1
     assert "missing required 'owner'" in capsys.readouterr().err
 
-    # Ingest from explicit `--input FILE` with `--dry-run`.
     batch_file = tmp_path / "batch.json"
     batch_file.write_text('[{"id":"m-2","title":"File item","owner":"alice"}]\n')
     assert (
@@ -80,11 +76,9 @@ def test_cli_commands_and_exit_codes(
     dry_reply = json.loads(capsys.readouterr().out)
     assert (dry_reply["added"], dry_reply["dry_run"]) == (1, True)
 
-    # Missing `--input` file -> exit 1 with sanitized stderr.
     assert cli.run(["ingest", "notes-feed", "--input", str(tmp_path / "missing.json"), "--brain", str(target)]) == 1
     assert "bf: cannot read input file" in capsys.readouterr().err
 
-    # Interactive TTY stdin without `--input` -> exit 2.
     class _TtyStdin(io.StringIO):
         def isatty(self) -> bool:
             return True
@@ -93,12 +87,10 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 2
     assert "stdin is a terminal" in capsys.readouterr().err
 
-    # Oversized stdin -> exit 1.
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"x" * (MAX_BATCH + 1)), encoding="utf-8"))
     assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 1
     assert "exceeds" in capsys.readouterr().err
 
-    # Removed commands & flags -> exit 2.
     for removed_cmd in (
         ["new", "concept", "x"],
         ["action", "Audit"],
@@ -110,6 +102,7 @@ def test_cli_commands_and_exit_codes(
         ["query", "--jq", ".", "--brain", str(target)],
         ["query", "--sql", "SELECT 1", "--brain", str(target)],
         ["read", "concepts/welcome.md", "--raw", "--brain", str(target)],
+        ["check", "--notes", "--brain", str(target)],
         ["status", "--all", "--brain", str(target)],
         ["watch", "--format", "tui", "--brain", str(target)],
         ["run", "--prune", "--brain", str(target)],
@@ -118,7 +111,6 @@ def test_cli_commands_and_exit_codes(
         assert cli.run(removed_cmd) == 2, removed_cmd
         capsys.readouterr()
 
-    # Universal bundle `<slug>/index.md` builds cleanly (`--dry-run` + real build) and ignores sibling attachments!
     act_dir = target / "actions" / "audit-cli"
     (act_dir / "inputs").mkdir(parents=True)
     (act_dir / "inputs" / "raw.md").write_text("# Ignored attachment\n")
@@ -132,7 +124,6 @@ def test_cli_commands_and_exit_codes(
     b_real = json.loads(capsys.readouterr().out)
     assert (b_real["ok"], b_real["dry_run"], b_real["notes"]) == (True, False, 2)
 
-    # Pre- and post-subcommand `--brain`, conflicts, empty `--brain`, and `--brain` on `init`.
     assert cli.run(["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions"]) == 0
     assert "{rel=...}" in json.loads(capsys.readouterr().out)["text"]
     assert cli.run(["read", "concepts/welcome.md", "--format", "raw", "--brain", str(target)]) == 0
@@ -156,13 +147,11 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["--brain", str(target), "init", str(tmp_path / "b2")]) == 2
     assert "does not accept --brain" in capsys.readouterr().err
 
-    # `read` requires TARGET and rejects `#fragment` on records (exit 2).
     assert cli.run(["read", "--brain", str(target)]) == 2
     capsys.readouterr()
     assert cli.run(["read", "notes-feed:m-1#.title", "--brain", str(target)]) == 2
     capsys.readouterr()
 
-    # `query` supports FTS5 BM25, structured filters, `--format json|jsonl|text`, and `--` for dash-prefixed queries.
     assert cli.run(["query", "Conventions", "-s", "concepts", "-n", "5", "--brain", str(target)]) == 0
     q_fts = json.loads(capsys.readouterr().out)
     assert q_fts["engine"] == "fts5"
@@ -180,7 +169,6 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["review", "--brain", str(target), "--", "extra"]) == 2
     capsys.readouterr()
 
-    # Configure loops to exercise `run` (exact, glob, `--all`, `--due`, `--dry-run`, guards).
     (target / "bf.yaml").write_text(
         f"version: {FORMAT}\nname: cli-demo\nloops:\n  check-a:\n    run: [bf, check]\n  check-b:\n    run: [bf, check]\n"
     )
@@ -218,7 +206,6 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["status", "--check", "--brain", str(target)]) == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
-    # `emit` supports `--dedupe` (reporting `deduped: bool`) and `--dry-run`, rejecting non-object `--data` or missing id!
     assert (
         cli.run(
             [
@@ -285,10 +272,10 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["emit", "custom.ping", "--data", "[1,2]", "--brain", str(target)]) == 2
     capsys.readouterr()
 
-    # `watch` delegates to `watch.serve` and returns `exit_code`.
     called_watch: list[tuple[Path, str]] = []
 
-    def fake_watch_serve(store: Store, *, fmt: str = "auto") -> dict[str, object]:
+    def fake_watch_serve(store: Store, *, fmt: str = "auto", color: bool | None = None) -> dict[str, object]:
+        del color
         called_watch.append((store.root, fmt))
         return {"ok": True, "brain": "cli-demo", "exit_code": 0 if len(called_watch) == 1 else 143}
 
@@ -302,7 +289,6 @@ def test_cli_commands_and_exit_codes(
     assert rv_ok["ok"] is True
     assert rv_ok["brain"] == "cli-demo"
 
-    # Broken note makes `build` and `check` exit 1; corrupt memory JSONL (without index) makes `review` exit 1.
     (target / "concepts" / "broken.md").write_text("---\nid: forbidden\n---\n# Bad\n")
     assert cli.run(["build", "--brain", str(target)]) == 1
     assert json.loads(capsys.readouterr().out)["problems"]
@@ -314,7 +300,6 @@ def test_cli_commands_and_exit_codes(
     assert json.loads(capsys.readouterr().out)["ok"] is False
     (target / "memories" / "corrupt.jsonl").unlink()
 
-    # Invalid flag, abbreviated subcommand flag, or reserved source -> exit 2.
     assert cli.run(["--unknown-flag"]) == 2
     assert "bf: invalid input:" in capsys.readouterr().err
     assert cli.run(["query", "--sc", "concepts", "--brain", str(target)]) == 2
@@ -323,9 +308,45 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["ingest", "concepts", "--brain", str(target)]) == 2
     assert "reserved" in capsys.readouterr().err
 
-    # KeyboardInterrupt -> exit 130.
-    monkeypatch.setattr(engine, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr(verify, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
     assert cli.run(["review", "--brain", str(target)]) == 130
+
+
+class _StdinBuf:
+    def __init__(self, payload: bytes, tty: bool = False) -> None:
+        self._payload, self._tty = payload, tty
+
+    @property
+    def buffer(self) -> io.BytesIO:
+        return io.BytesIO(self._payload)
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+def _assert_sigterm_waiter(b: Path) -> None:
+    (b / "routines" / "waiter.py").write_text(
+        "import pathlib, time\npathlib.Path('routines/waiter.up').write_text('1')\ntime.sleep(10)\n"
+    )
+    (b / "bf.yaml").write_text(
+        f"version: {FORMAT}\nname: f20\nloops:\n  waiter:\n    run: [{sys.executable!r}, routines/waiter.py]\n"
+    )
+    with subprocess.Popen(  # noqa: S603
+        [sys.executable, "-m", "bf", "run", "waiter", "--brain", str(b)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as sig_proc:
+        try:
+            dl = time.monotonic() + 5.0
+            while time.monotonic() < dl and not (b / "routines" / "waiter.up").exists():
+                time.sleep(0.02)
+            assert (b / "routines" / "waiter.up").exists()
+            sig_proc.send_signal(signal.SIGTERM)
+            assert sig_proc.wait(timeout=5) == 143
+        finally:
+            if sig_proc.poll() is None:
+                sig_proc.kill()
+                sig_proc.wait(timeout=2)
 
 
 def test_cli_schema_state_formats_and_sigterm_exit_143(
@@ -364,8 +385,8 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["init", str(tmp_path / "bad-desc"), "--description", "x" * 1025]) == 2
     capsys.readouterr()
 
-    b = tmp_path / "f19"
-    assert cli.run(["init", str(b), "--name", "f19"]) == 0
+    b = tmp_path / "f20"
+    assert cli.run(["init", str(b), "--name", "f20"]) == 0
     capsys.readouterr()
     (b / "concepts" / "topic-a.md").write_text("---\ntype: architecture\nstatus: draft\n---\n\n# Topic A\n")
     (b / "projects" / "bundle-proj").mkdir(parents=True)
@@ -378,7 +399,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["build", "--brain", str(b)]) == 0
     capsys.readouterr()
 
-    # Unified `bf read` returns `"ok": True` + compiled record or `--format raw`.
     assert cli.run(["read", "concepts/topic-a.md", "--brain", str(b)]) == 0
     rd_rec = json.loads(capsys.readouterr().out)
     assert (rd_rec["ok"], rd_rec["kind"], rd_rec["record"]["ref"]) == (True, "note", "concepts/topic-a.md")
@@ -395,7 +415,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["read", "concepts/topic-a.md", "--max-bytes", "140", "--brain", str(b)]) == 2
     assert "too small" in capsys.readouterr().err
 
-    # `bf query --kind note --format jsonl` returns compact summary rows and warns on truncation & stale index/unbuilt!
     assert cli.run(["query", "--kind", "note", "-n", "1", "--format", "jsonl", "--brain", str(b)]) == 0
     q_trunc = capsys.readouterr()
     assert len(q_trunc.out.splitlines()) == 1
@@ -413,9 +432,16 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["check", "--all", "--strict", "--brain", str(b)]) == 0
     chk = json.loads(capsys.readouterr().out)
     assert chk["ok"] is True
+    assert chk["scope"] == "all"
     assert chk["counts"]["notes"] == 4
-    assert cli.run(["check", "--notes", "--format", "text", "--brain", str(b)]) == 0
-    assert "[OK]" in capsys.readouterr().out
+    assert cli.run(["check", "--only", "notes", "--format", "text", "--brain", str(b)]) == 0
+    chk_notes_txt = capsys.readouterr().out
+    assert "Check (notes):" in chk_notes_txt
+    assert "[OK]" in chk_notes_txt
+    assert cli.run(["check", "--only", "config", "--brain", str(b)]) == 0
+    assert json.loads(capsys.readouterr().out)["scope"] == "config"
+    assert cli.run(["check", "--only", "invalid", "--brain", str(b)]) == 2
+    capsys.readouterr()
     assert cli.run(["review", "--format", "text", "--brain", str(b)]) == 0
     rev_txt = capsys.readouterr().out
     assert "STALE" in rev_txt
@@ -423,7 +449,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["check", "-n", "10", "--all", "--brain", str(b)]) == 2
     capsys.readouterr()
 
-    # Unbuilt note fails strictly read-only `bf check` without writing `memories/_notes.jsonl`.
     (b / "concepts" / "unbuilt.md").write_text("---\ntype: guide\nstatus: stable\n---\n# Unbuilt\n")
     before_jsonl = (b / NOTES_FILE).read_bytes()
     assert cli.run(["check", "--brain", str(b)]) == 1
@@ -435,7 +460,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["build", "--brain", str(b)]) == 0
     capsys.readouterr()
 
-    # Unbuilt folder hint on `bf status` (text) and `bf query --format jsonl` stderr:
     (b / "actions" / "fresh.md").write_text("---\ntype: action\nstatus: open\ncreated: 2026-11-22\n---\n# Fresh\n")
     assert cli.run(["status", "--format", "text", "--brain", str(b)]) == 0
     assert "unbuilt notes: actions" in capsys.readouterr().out
@@ -451,18 +475,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["emit", "ok.ev", "--source", "BAD_SRC", "--brain", str(b)]) == 2
     capsys.readouterr()
 
-    # `bf emit --data -` (stdin JSON).
-    class _StdinBuf:
-        def __init__(self, payload: bytes, tty: bool = False) -> None:
-            self._payload, self._tty = payload, tty
-
-        @property
-        def buffer(self) -> io.BytesIO:
-            return io.BytesIO(self._payload)
-
-        def isatty(self) -> bool:
-            return self._tty
-
     monkeypatch.setattr(sys, "stdin", _StdinBuf(b'{"id":"e-in","ok":true}\n'))
     assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 0
     assert json.loads(capsys.readouterr().out)["event"]["data"]["id"] == "e-in"
@@ -476,8 +488,7 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 2
     capsys.readouterr()
 
-    # `bf status` exits 0 when readable (reporting `ok: false`); `bf status --check` exits 1 when attention is non-empty!
-    (b / "bf.yaml").write_text(f'version: {FORMAT}\nname: f19\nloops:\n  miss:\n    run: ["false"]\n')
+    (b / "bf.yaml").write_text(f'version: {FORMAT}\nname: f20\nloops:\n  miss:\n    run: ["false"]\n')
     (b / ".bf" / "state").mkdir(parents=True, mode=0o700, exist_ok=True)
     (b / ".bf" / "state" / "miss.json").write_text('{"name":"miss","status":"failed","consecutive_failures":2}\n')
     (b / ".bf" / "state" / "miss.json").chmod(0o600)
@@ -488,7 +499,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["status", "--check", "--loops", "--brain", str(b)]) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
 
-    # `bf review --format jsonl` emits sanitized stderr diagnostic on broken JSONL while keeping stdout pure.
     (b / "memories" / "badsrc.jsonl").write_text('{"links":[{"to":"x"}]}\n{broken\n')
     (b / ".bf" / "cache" / index.INDEX_NAME).unlink(missing_ok=True)
     assert cli.run(["review", "--format", "jsonl", "--brain", str(b)]) == 1
@@ -497,7 +507,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert "badsrc.jsonl" in cap.err
     (b / "memories" / "badsrc.jsonl").unlink()
 
-    # `bf state prune` and `bf state reset` (including `--brain` before action, `--dry-run`, orphan dirs/locks/logs, and cursor anchoring):
     (b / ".bf" / "state" / "orphan-loop.json").write_text('{"name":"orphan-loop","status":"failed"}\n')
     (b / ".bf" / "state" / "orphan-loop.json").chmod(0o600)
     (b / ".bf" / "state" / "orphan-dir").mkdir(mode=0o700)
@@ -528,12 +537,11 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["state", "reset", "miss", "--brain", str(b)]) == 0
     reset_ok = json.loads(capsys.readouterr().out)
     assert (reset_ok["dry_run"], reset_ok["reset"]) == (False, ["miss"])
-    # Reset anchors `event_seq` to current `latest_event_seq()` instead of deleting to 0!
+    # Reset anchors event_seq to latest instead of 0 so old events are not replayed.
     reset_doc = json.loads((b / ".bf" / "state" / "miss.json").read_text())
     assert reset_doc["status"] == "idle"
     assert reset_doc["event_seq"] == reset_ok["event_seq"]
 
-    # CLI `query --links-to` and `query --all-sources` flags round-trip cleanly:
     (b / "concepts" / "linker.md").write_text(
         "---\ntype: guide\nstatus: stable\n---\n# Linker\n\nSee [Topic A](topic-a.md).\n"
     )
@@ -550,29 +558,7 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["state", "reset", "no-such", "--brain", str(b)]) == 2
     capsys.readouterr()
 
-    # `bf run` handles SIGTERM cleanly and exits `143`!
-    (b / "routines" / "waiter.py").write_text(
-        "import pathlib, time\npathlib.Path('routines/waiter.up').write_text('1')\ntime.sleep(10)\n"
-    )
-    (b / "bf.yaml").write_text(
-        f"version: {FORMAT}\nname: f19\nloops:\n  waiter:\n    run: [{sys.executable!r}, routines/waiter.py]\n"
-    )
-    with subprocess.Popen(  # noqa: S603
-        [sys.executable, "-m", "bf", "run", "waiter", "--brain", str(b)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as sig_proc:
-        try:
-            dl = time.monotonic() + 5.0
-            while time.monotonic() < dl and not (b / "routines" / "waiter.up").exists():
-                time.sleep(0.02)
-            assert (b / "routines" / "waiter.up").exists()
-            sig_proc.send_signal(signal.SIGTERM)
-            assert sig_proc.wait(timeout=5) == 143
-        finally:
-            if sig_proc.poll() is None:
-                sig_proc.kill()
-                sig_proc.wait(timeout=2)
+    _assert_sigterm_waiter(b)
 
     with pytest.raises(SystemExit) as help_exc:
         cli.run(["read", "--help"])
@@ -581,7 +567,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert "raw UTF-8 text" in help_txt
     assert "Maximum UTF-8 response size" in help_txt
 
-    # Closed stdin (`sys.stdin = None`, `.closed`, raising `ValueError` on `isatty()`, or missing `.buffer`) fails fast with exit 2!
     closed_io = io.StringIO("")
     closed_io.close()
 
@@ -604,7 +589,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
         assert cli.run(["emit", "closed.ev", "--data", "-", "--brain", str(b)]) == 2
         assert "stdin is closed" in capsys.readouterr().err
 
-    # Best-effort SQLite cache failure during `bf build` and `bf ingest` surfaces `index_warning` on stdout & stderr!
     with monkeypatch.context() as mp_w:
         mp_w.setattr(index, "sync_all", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly")))
         mp_w.setattr(index, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly")))
@@ -619,7 +603,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
         assert "inaccessible file or directory" in json.loads(cap_iw.out)["index_warning"]
         assert "bf: warning: inaccessible file or directory" in cap_iw.err
 
-    # Empty-string flags and empty `bf init ""` fail fast with exit 2 instead of silently dropping filters/schemas!
     for empty_argv in (
         ["init", ""],
         ["init", "   "],
@@ -637,7 +620,6 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
         assert cli.run(empty_argv) == 2
         capsys.readouterr()
 
-    # `bf --help` groups commands into Core and Automation tiers; `bf state` missing action includes `--help` hint.
     with pytest.raises(SystemExit) as root_help:
         cli.run(["--help"])
     assert root_help.value.code == 0
@@ -655,17 +637,21 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert "latest_event_seq" not in st_help_txt
     assert "event_seq" in st_help_txt
 
-    # `bf emit --in|--at`, `bf events`, and `bf pause`/`bf resume` CLI round-trips and error exits!
     assert (
         cli.run(
             ["emit", "wake.check", "--in", "30m", "--data", '{"id":"wk-1"}', "--dedupe", "--dry-run", "--brain", str(b)]
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["scheduled"] is True
+    assert json.loads(capsys.readouterr().out)["mode"] == "timer"
     assert cli.run(["emit", "wake.check", "--in", "30m", "--data", '{"id":"wk-1"}', "--dedupe", "--brain", str(b)]) == 0
     tmr_out = json.loads(capsys.readouterr().out)
-    assert (tmr_out["scheduled"], tmr_out["deduped"]) == (True, False)
+    assert (tmr_out["mode"], tmr_out["deduped"]) == ("timer", False)
+    assert "scheduled" not in tmr_out
+    assert cli.run(["emit", "wake.check", "--data", '{"id":"ev-1"}', "--brain", str(b)]) == 0
+    ev_out = json.loads(capsys.readouterr().out)
+    assert ev_out["mode"] == "event"
+    assert "scheduled" not in ev_out
     assert (
         cli.run(["emit", "wake.check", "--at", "2026-12-01T09:00:00Z", "--data", '{"id":"wk-2"}', "--brain", str(b)])
         == 0
@@ -685,7 +671,7 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert cli.run(["events", "--timers", "--format", "text", "--brain", str(b)]) == 0
     assert "wake.check" in capsys.readouterr().out
     assert cli.run(["events", "--format", "text", "--brain", str(b)]) == 0
-    assert "Events: f19" in capsys.readouterr().out
+    assert "Events: f20" in capsys.readouterr().out
     assert cli.run(["events", "--format", "jsonl", "-n", "1", "--brain", str(b)]) == 0
     capsys.readouterr()
     assert cli.run(["events", "--since", "0", "-n", "1", "--brain", str(b)]) == 0
@@ -705,12 +691,12 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
         capsys.readouterr()
     assert (
         cli.run(
-            ["emit", "loop.big", "--data", '{"x":"' + ("a" * (state.MAX_EVENT_LINE + 16)) + '"}', "--brain", str(b)]
+            ["emit", "loop.big", "--data", '{"x":"' + ("a" * (events.MAX_EVENT_LINE + 16)) + '"}', "--brain", str(b)]
         )
         == 1
     )
     assert "exceeds" in capsys.readouterr().err
-    monkeypatch.setattr(sys, "stdin", _StdinBuf(b"x" * (state.MAX_EVENT_LINE + 16)))
+    monkeypatch.setattr(sys, "stdin", _StdinBuf(b"x" * (events.MAX_EVENT_LINE + 16)))
     assert cli.run(["emit", "loop.big", "--data", "-", "--brain", str(b)]) == 1
     assert "exceeds" in capsys.readouterr().err
 
@@ -755,7 +741,6 @@ def test_python_m_bf_entrypoint_and_version(
     assert exc.value.code == 0
     capsys.readouterr()
 
-    # `--brain` before `run` with `--` passthrough and non-regular `--input` FIFO rejection.
     (b / "bf.yaml").write_text(f"version: {FORMAT}\nname: entry\nloops:\n  echo-p:\n    run: [echo, base]\n")
     assert cli.run(["--brain", str(b), "run", "echo-p", "--dry-run", "--", "--flag"]) == 0
     dry_p = json.loads(capsys.readouterr().out)
@@ -792,6 +777,9 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
             ["pause", "a", "--for", "0s", "--brain", target_brain],
             ["resume", "--brain", target_brain],
             ["state", "reset", "--brain", target_brain],
+            ["state", "show", "", "--brain", target_brain],
+            ["state", "show", "BAD_NAME", "--brain", target_brain],
+            ["state", "show", "../bf", "--brain", target_brain],
             ["run", "--brain", target_brain],
             ["events", "--since", "-1", "--brain", target_brain],
             ["events", "--kind", "BAD", "--brain", target_brain],
@@ -816,7 +804,6 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
             assert cli.run(argv) == 2, argv
             capsys.readouterr()
 
-    # Broken `bf.yaml` status preserves `inside_brain: True` and folds secondary `events.jsonl` errors into `problems`.
     assert cli.run(["status", "--brain", str(broken)]) == 0
     st_broken = json.loads(capsys.readouterr().out)
     assert st_broken["ok"] is False
@@ -826,7 +813,7 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     (broken / ".bf" / "state").mkdir(parents=True, mode=0o700)
     (broken / ".bf").chmod(0o700)
     (broken / ".bf" / "state").chmod(0o700)
-    ev_bad = broken / ".bf" / "state" / state.EVENTS_FILE
+    ev_bad = broken / ".bf" / "state" / events.EVENTS_FILE
     ev_bad.write_text("{}\n")
     ev_bad.chmod(0o644)
     try:
@@ -838,7 +825,6 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     finally:
         ev_bad.chmod(0o600)
 
-    # `bf query --format jsonl` surfaces `excluded by bf.yaml:` and stale index hints on stderr; `bf status --format text` surfaces unbuilt hint.
     qb = tmp_path / "qhint"
     assert cli.run(["init", str(qb)]) == 0
     capsys.readouterr()
@@ -855,7 +841,6 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     assert cli.run(["read", "#only-fragment", "--brain", str(qb)]) == 2
     capsys.readouterr()
 
-    # `bf status --watch [SECONDS]` and `bf watch --format live` dispatch with exact interval/format arguments!
     from bf import status as status_mod
     from bf import watch as watch_mod
 
@@ -865,8 +850,8 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
         seen_calls.append(("status", (st.root.name, interval, isinstance(color, bool))))
         return 0
 
-    def _fake_serve(st: Store, *, fmt: str = "auto") -> dict[str, int]:
-        seen_calls.append(("watch", (st.root.name, fmt)))
+    def _fake_serve(st: Store, *, fmt: str = "auto", color: bool | None = None) -> dict[str, int]:
+        seen_calls.append(("watch", (st.root.name, fmt, isinstance(color, bool))))
         return {"exit_code": 0}
 
     with monkeypatch.context() as mp_w:
@@ -878,5 +863,63 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     assert seen_calls == [
         ("status", ("qhint", 2.0, True)),
         ("status", ("qhint", 1.5, True)),
-        ("watch", ("qhint", "live")),
+        ("watch", ("qhint", "live", True)),
     ]
+
+    with monkeypatch.context() as mp_c:
+        mp_c.delenv("NO_COLOR", raising=False)
+        mp_c.setenv("FORCE_COLOR", "1")
+        assert cli.run(["status", "--format", "text", "--brain", str(qb)]) == 0
+        colored_out = capsys.readouterr().out
+        assert "\033[1;32mHEALTHY\033[0m" in colored_out
+        for argv in (
+            ["--no-color", "status", "--format", "text", "--brain", str(qb)],
+            ["status", "--no-color", "--format", "text", "--brain", str(qb)],
+        ):
+            assert cli.run(argv) == 0
+            assert "\033[" not in capsys.readouterr().out
+
+
+def test_cli_state_show_read_only_and_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`bf state show LOOP` supports `--brain` before/after `show`, never mutates disk, and maps exit codes 0/1/2."""
+    b = tmp_path / "show-cli"
+    b.mkdir()
+    (b / "bf.yaml").write_text(
+        f"version: {FORMAT}\n"
+        "name: show-cli\n"
+        "loops:\n"
+        "  alpha:\n"
+        f"    run: [{sys.executable!r}, -c, 'import json; print(json.dumps({{\"cursor\": 7}}))']\n"
+    )
+    mtime_before = b.stat().st_mtime_ns
+
+    for argv in (["state", "show", "alpha", "--brain", str(b)], ["state", "--brain", str(b), "show", "alpha"]):
+        assert cli.run(argv) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert (out["ok"], out["brain"], out["loop"], out["exists"]) == (True, "show-cli", "alpha", False)
+        assert out["state"]["status"] == "idle"
+        assert out["state"]["updated"] == ""
+        assert out["state"]["event_seq"] == 0
+    assert not (b / ".bf").exists()
+    assert b.stat().st_mtime_ns == mtime_before
+
+    assert cli.run(["state", "show", "unknown-loop", "--brain", str(b)]) == 2
+    assert "unknown loop" in capsys.readouterr().err
+    assert not (b / ".bf").exists()
+
+    assert cli.run(["run", "alpha", "--brain", str(b)]) == 0
+    capsys.readouterr()
+    st_file = b / ".bf" / "state" / "alpha.json"
+    st_mtime = st_file.stat().st_mtime_ns
+    assert cli.run(["state", "show", "alpha", "--brain", str(b)]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["exists"] is True
+    assert shown["state"]["status"] == "ok"
+    assert shown["state"]["last_run"] == {"cursor": 7}
+    assert shown["state"]["last_success"] != ""
+    assert st_file.stat().st_mtime_ns == st_mtime
+
+    st_file.write_text("[]\n")
+    st_file.chmod(0o600)
+    assert cli.run(["state", "show", "alpha", "--brain", str(b)]) == 1
+    assert "expected a JSON object" in capsys.readouterr().err

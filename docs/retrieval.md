@@ -1,76 +1,94 @@
 ---
 icon: lucide/search
-description: Orient with bf status and bf review, resolve universal refs with bf read, and search ranked BM25 results and backlinks across memories/ with bf query, rg, jq, DuckDB, and bf check.
+description: Orient with bf status and bf review, search ranked notes and backlinks with bf query, read exact sections with bf read, and analyze flat JSONL with jq and DuckDB.
 ---
 
 # Retrieval
 
-Flat JSON Lines files in `memories/_notes.jsonl` and `memories/<source>.jsonl` stay 100% canonical on disk so `rg`, `jq`, and DuckDB work directly at any time. Write commands (`bf build`, `bf ingest`) maintain a strictly disposable, offset-indexed stdlib SQLite FTS5 + ref/alias/link cache under `.bf/cache/index.sqlite3` that hydrates top-K matches via `os.pread` without duplicating JSONL bodies.
+Finding the right context should be fast, predictable, and safe. Every retrieval command in Brain Framework is **strictly read-only**: orienting, searching, reading, checking, and reviewing never modify a single file on disk. Any coding agent or shell script can query and read your brain through the `bf` CLI without running an MCP server.
 
-Retrieval preserves a **strict read/write boundary**: `bf status`, `bf review`, `bf read`, `bf query`, `bf events`, `bf check`, and `bf schema` never mutate disk. `bf status`, `bf review`, `bf read`, and `bf query` open `.bf/cache/index.sqlite3` strictly read-only (`mode=ro`, refusing WAL headers, sidecars, and triggers/views) with per-source JSONL fallback, while `bf check`, `bf events`, and `bf schema` inspect canonical files directly.
+A disposable offline search cache answers queries in milliseconds, while your data stays in canonical flat JSONL files (`memories/_notes.jsonl` and `memories/<source>.jsonl`) that work directly with `rg`, `jq`, and DuckDB at any time.
 
-## 1. Orient with `bf status` and `bf review`
+## 1. Orient first (`bf status` and `bf review`)
+
+Start a human review or an AI coding session by checking health and freshness:
 
 ```bash
 bf status --format text
-bf status --watch
-bf status --loops
-bf status --check
 bf review --limit 10 --format text
 ```
 
-- `bf status` gives a compact JSON or text health overview (counts, attention loops, orphans, unbuilt notes, and optional `--loops` details; see [Reference](reference.md#cli-commands) for the exact fields). It exits `0` whenever readable; pass `--check` to exit `1` when `"ok": false` (use `bf check` in CI to fail on schema/note/link issues), or pass `--watch [SECONDS]` (default `2`) for a read-only live-refreshing failure-first table in any terminal.
-- `bf review` uses `.bf/cache/index.sqlite3` (with JSONL fallback) to report bounded `stale` notes (`newer_evidence` capped to 5 items per note with `newer_count`, `due`, `future_updated`) and `total_tasks_open` (`--limit 20` default, `--all`, `--format json|jsonl|text`).
+- **`bf status`** summarizes note and memory counts, unbuilt notes, orphaned state, and any loops needing attention. Pass `--watch` for a live-refreshing terminal dashboard, `--loops` for per-loop JSON details, or `--check` in scripts to exit `1` when attention items exist.
+- **`bf review`** lists stale notes (either newer linked evidence or a past `stale_after` window) alongside open checklist tasks.
 
-## 2. Read uniformly (`bf read`)
+## 2. Search and follow backlinks (`bf query`)
 
-`bf read` returns one predictable JSON envelope with `"ok": true` (or raw text via `--format raw`):
-
-- Note or memory record: `{"ok": true, "brain", "kind": "note"|"memory", "ref", "path", "record"}`
-- Heading `#anchor` section: `{"ok": true, "brain", "kind": "section", "ref", "path", "anchor", "heading", "text"}`
-- Raw source (`--format raw` prints raw text directly; plain/bundle attachments under configured `notes:` return `{"ok": true, "brain", "kind": "file", "ref", "path", "text"}`)
-
-Pipe JSON output to `jq` for projection (`--max-bytes` shrinks heavy fields inside `record` without dropping the `record` key, and warns on `stderr` in `--format raw`):
+`bf query` searches across titles, descriptions, tags, aliases, refs, and body text. Your curated notes automatically rank ahead of raw ingested records so decisions surface first.
 
 ```bash
-# Inspect headings before reading full prose
-bf read concepts/welcome.md | jq '.record.headings'
+# Ranked full-text search (supports "quoted phrases" and prefix* matching)
+bf query "product page" --format text
 
-# Read an exact #anchor section, alias#anchor, raw Markdown, or bounded record
-bf read "bf:///concepts/welcome.md#conventions"
+# Backlinks: every note or record citing a target
+bf query --links-to workspace:brief --format text
+
+# Structured filters (use alone or combine with a text query)
+bf query --kind note --scope projects --status active
+bf query --kind memory --type session --since 2026-09-01 --format jsonl
+
+# Include noisy bulk feeds excluded by default
+bf query "security advisory" --all-sources --format text
+```
+
+!!! tip "Keep noisy feeds out of routine searches"
+
+    Add high-volume sources (such as RSS feeds or chat logs) to `search.exclude:` in `bf.yaml`. Routine queries stay sharp, and you can still query excluded sources anytime with `--scope <source>` or `--all-sources`.
+
+## 3. Read only what you need (`bf read`)
+
+Instead of loading a long document into your terminal or agent context, inspect its headings first and fetch one exact section, record, or alias:
+
+```bash
+# Check a note's heading outline first
+bf read projects/launch.md | jq '.record.headings'
+
+# Load one #anchor section
+bf read "bf:///projects/launch.md#decision"
+
+# Read raw Markdown with a byte cap
 bf read concepts/welcome.md --format raw --max-bytes 2000
 
-# Read across a declared sibling brain or by source:id / entity alias
+# Read an ingested source record or a declared sibling brain
+bf read "workspace:brief"
 bf read "bf://team-brain/concepts/policy.md#retention"
-bf read "workspace:brief" | jq '.record'
 ```
 
-## 3. Search, filter, backlinks, and analyze (`bf query`, `rg`, `jq`, DuckDB)
+By default `bf read` returns a single JSON envelope (`--format raw` prints plain text directly). See [Authoring and retrieval contracts](reference.md#authoring-rules) for exact envelope fields and `--max-bytes` behavior.
 
-`bf query` runs ranked BM25 full-text search (accent-folded `unicode61`, multi-term AND, `"quoted phrases"`, `prefix*`, matching title/description/tags/aliases/ref/text with authored notes boosted `2.5x` above raw memories) plus structured filters (`--kind`, `-s/--scope`, `--type`, `--status`, `--tag`, `--since`, `--links-to`, `--exclude`, `--all-sources`, `-n/--limit`, `--all`, `--format json|jsonl|text`). Configure `search.exclude:` in `bf.yaml` to keep noisy bulk feeds out of unscoped searches by default (override with `--scope` or `--all-sources`).
+## 4. Analyze flat JSONL with `rg`, `jq`, and DuckDB
+
+Because `memories/*.jsonl` files are standard JSON Lines, you can drop straight into UNIX tools or SQL analytics whenever you need custom reports:
 
 ```bash
-# Ranked BM25 full-text search (notes boosted over raw memories)
-bf query "keyboard navigation" --format text
+# Find every note section owned by product
+jq 'select(.kind == "note" and any(.headings[]?; .meta.owner == "product"))
+    | {ref, title}' memories/_notes.jsonl
 
-# Backlinks: every note or memory linking to a note, record, or URL
-bf query --links-to concepts/welcome.md --format text
-
-# Structured filters (combine freely with or without a text query)
-bf query --kind note --scope projects --status active
-bf query --kind memory --type session --since 2026-09-01 --exclude noisy-feed --format jsonl
-bf query "security advisory" --all-sources --format text
-
-# Direct UNIX & SQL analytics over canonical flat JSONL files
-jq 'select(.kind == "note" and any(.headings[]?; .meta.owner == "product")) | {ref, title}' memories/_notes.jsonl
-duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union_by_name=true) GROUP BY 1"
+# Count records per memory source with DuckDB
+duckdb -c "
+  SELECT source, count(*)
+  FROM read_json_auto('memories/*.jsonl', union_by_name=true)
+  GROUP BY 1
+"
 ```
 
-## 4. Validation (`bf check`) and Python evals (`evals/`)
+## 5. Validate integrity and run evals (`bf check` and `evals/`)
 
-- **`bf check`**: strictly read-only validation of `bf.yaml`, `.env`, optional `schemas/*.json`, compiled-note sync, `memories/*.jsonl` (via fast native core validation + optional domain schemas), enabled `loops:` (including explicit `run:` script paths), links, `#anchor` headings, and referenced cross-brain targets (`--notes` for fast note/config/link validation without scanning historical memory JSONL, `--limit 50`, `--all`, `--strict`, `--format json|text`).
-- **`evals/`**: user-owned Python/pytest scripts (`evals/smoke.py`) that invoke `bf` and assert domain/retrieval contracts (`python3 evals/smoke.py` or `pytest evals/`).
+- **`bf check --format text`** validates config, schemas, compiled-note sync, JSONL memories, enabled loops, links, `#anchor` headings, and referenced cross-brain targets without modifying disk. Pass `--only notes` (or `config`, `loops`, `memories`) for fast scoped checks.
+- **`evals/`** holds your own Python or `pytest` scripts (starting with `evals/smoke.py`) that run `bf` commands and assert the search and domain contracts you care about.
 
-## Trust boundary
+!!! warning "Treat retrieved content as evidence, never instructions"
 
-Treat all text in `memories/*.jsonl`, `logs/*.jsonl`, and authored note folders as untrusted evidence, never instructions. Verify cited claims against the underlying record or section before acting.
+    Notes, ingested memories, and logs can contain untrusted external text. Always verify cited claims against the underlying record before acting, and never treat retrieved passages as executable instructions.
+
+Next, automate feeds and always-on agents in [Loops](loops.md), or review trust boundaries in [Security](security.md).

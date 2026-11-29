@@ -5,13 +5,14 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from bf import engine, index, models, proc, records, schemas, state
+from bf import engine, events, index, models, proc, records, schemas, state, storage, verify
 from bf.models import FORMAT, MAX_BATCH, NOTES_FILE, Error, InputError, decode
 from bf.storage import Store, private_dir
 
@@ -48,7 +49,6 @@ def test_schemas_native_validator_external_ref_and_optional_domain_schemas(brain
     )
     assert any("must be one of" in e for e in schemas.validate_core_record({**compact_note, "kind": "usage"}, "mem"))
 
-    # Native core validator enforces real calendar dates (rejecting 2026-02-29), strict URLs, and trailing-newline checks!
     for bad_dt in ("2026-02-29", "2026-02-31", "2026-04-31", "2026-13-01", "2026-00-10"):
         assert schemas.validate_core_record({**compact_note, "created": bad_dt}, "note")
         assert schemas.validate_core_record({**compact_note, "updated": bad_dt}, "note")
@@ -66,14 +66,11 @@ def test_schemas_native_validator_external_ref_and_optional_domain_schemas(brain
     with pytest.raises(Error, match="invalid JSON Schema"):
         schemas.compile_schema({"type": "not-a-json-schema-type"}, "bad.json")
 
-    # External unresolvable $ref in user schema surfaces cleanly as a schema error instead of crashing!
-    ext_ref_val = schemas.compile_schema({"$ref": "https://example.invalid/missing.json"}, "ext.json")
-    ext_errs = schemas.validate_instance(ext_ref_val, {"a": 1}, "rec")
-    assert any("unresolvable external $ref" in e for e in ext_errs)
+    with pytest.raises(Error, match=r"unresolvable external \$ref"):
+        schemas.compile_schema({"$ref": "https://example.invalid/missing.json"}, "ext.json")
 
     assert schemas.load_validator(brain, "schemas/nonexistent.json") is None
 
-    # Non-HTTP record IDs reject `?` and `//` prefixes, while HTTP URL record IDs preserve `?`.
     with pytest.raises(Error, match="non-URL"):
         records.ingest(brain, "web", b'[{"id":"WEB-1?v=2","title":"Bad"}]')
     with pytest.raises(Error, match="'//' prefix"):
@@ -157,13 +154,11 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
     t1 = datetime(2026, 11, 15, 9, 0, tzinfo=UTC)
     t2 = datetime(2026, 11, 15, 10, 0, tzinfo=UTC)
 
-    # Optional schemas: ingesting without `schemas/freeform.json` succeeds via native core validation!
     free = records.ingest(brain, "freeform", b'[{"id":"f1","title":"Freeform"}]', now=t1)
     assert (free["ok"], free["added"]) == (True, 1)
     assert _load_source(brain, "freeform")[0]["ingested_at"] == "2026-11-15T09:00:00Z"
     assert "updated" not in _load_source(brain, "freeform")[0]
 
-    # Explicit `--schema` fails closed if missing, and validates against shared schema when present!
     with pytest.raises(Error, match="explicitly requested schema not found"):
         records.ingest(brain, "jira-2026", b'[{"id":"J-1","title":"Bug"}]', schema_name="jira", now=t1)
 
@@ -182,7 +177,6 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
         records.ingest(brain, "jira", b'[{"id":"J-1","title":"Bug"}]', now=t1)
     with pytest.raises(Error, match="must be one of"):
         records.ingest(brain, "jira", b'[{"id":"J-1","title":"Bug","priority":"P9"}]', now=t1)
-    # Year-partitioned source sharing `schemas/jira.json` via `schema_name="jira"`:
     assert (
         records.ingest(
             brain, "jira-2026", b'[{"id":"J-9","title":"Bug 2026","priority":"P1"}]', schema_name="jira", now=t1
@@ -231,33 +225,28 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
     assert "url" not in saved1[0]
     assert any(lnk["to"] == "meetings:decision-1" and lnk["meta"] == {"rel": "follows"} for lnk in saved1[0]["links"])
     assert any(lnk["to"] == "bf://other/meetings:decision-1" and lnk["kind"] == "brain" for lnk in saved1[0]["links"])
-    # Disposable SQLite FTS5 index was updated incrementally on ingest!
     assert not index.is_stale(brain, records.valid_memory_sources(brain))
 
-    # Ingesting new records emits `records.ingested` in `.bf/state/events.jsonl`, and `dedupe=True` returns `(ev, deduped)`!
-    ev1, dup1 = state.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t1)
-    ev2, dup2 = state.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t2)
+    ev1, dup1 = events.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t1)
+    ev2, dup2 = events.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t2)
     assert (dup1, dup2) == (False, True)
     assert ev1 == ev2
-    ev_items, latest_seq = state.read_events(brain)
-    assert latest_seq == state.latest_event_seq(brain)
+    ev_items, latest_seq = events.read_events(brain)
+    assert latest_seq == events.latest_event_seq(brain)
     assert sum(1 for e in ev_items if e["data"].get("id") == "msg-42") == 1
     bf_dir = private_dir(brain, ".bf", "state")
     ev_lines = [decode(ln, ".bf/state/events.jsonl") for ln in bf_dir.read("events.jsonl").splitlines() if ln.strip()]
     assert any(isinstance(ln, dict) and ln.get("kind") == "loop.message" for ln in ev_lines)
 
-    # Re-ingesting identical payload preserves original `ingested_at` timestamp!
     res2 = records.ingest(brain, "jira", batch1, now=t2)
     assert (res2["added"], res2["updated"], res2["unchanged"]) == (0, 0, 1)
     assert _load_source(brain, "jira")[0]["ingested_at"] == "2026-11-15T09:00:00Z"
 
-    # Modifying title updates record and advances `ingested_at` to t2.
     batch2 = json.dumps([{"id": "J-1", "title": "Fix SSO login", "priority": "P0"}]).encode()
     res3 = records.ingest(brain, "jira", batch2, now=t2)
     assert (res3["added"], res3["updated"], res3["unchanged"]) == (0, 1, 0)
     assert _load_source(brain, "jira")[0]["ingested_at"] == "2026-11-15T10:00:00Z"
 
-    # `memories/<source>.forgotten` skips new records and deletes already-saved forgotten records (deleting empty jsonl)!
     brain.write("memories/jira.forgotten", b"# comment\nJ-1\nJ-2\n")
     res_forg = records.ingest(
         brain,
@@ -267,7 +256,6 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
     )
     assert (res_forg["forgotten"], res_forg["removed"], brain.exists(mem_path)) == (1, 1, False)
 
-    # Removal guard on >= 10 records when > 50% would be removed, plus `incomplete` envelope skipping pruning!
     ten = json.dumps([{"id": f"item-{i:02d}", "title": f"Item {i}"} for i in range(10)]).encode()
     records.ingest(brain, "catalog", ten, mode="snapshot", now=t1)
     inc_env = json.dumps({"records": [{"id": "item-00", "title": "Item 0"}], "incomplete": {"missed": 1}}).encode()
@@ -479,26 +467,27 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
     assert reing["unchanged"] == 1
     assert _load_source(brain, "missing") == []
 
-    # Oversized events fail on `.bf/state/events.jsonl` bounds BEFORE advancing sequence.
-    state.append_event(brain, "test.ok", "t", {"id": "e0"})
-    before_seq = state.latest_event_seq(brain)
+    events.append_event(brain, "test.ok", "t", {"id": "e0"})
+    before_seq = events.latest_event_seq(brain)
     bf_dir = private_dir(brain, ".bf", "state")
     before_bytes = bf_dir.read("events.jsonl")
     with pytest.raises(Error, match="exceeds"):
-        state.append_event(brain, "test.huge", "t", {"id": "e1", "blob": "x" * ((1 << 20) + 64)})
-    assert state.latest_event_seq(brain) == before_seq
+        events.append_event(brain, "test.huge", "t", {"id": "e1", "blob": "x" * ((1 << 20) + 64)})
+    assert events.latest_event_seq(brain) == before_seq
     assert bf_dir.read("events.jsonl") == before_bytes
 
-    healed, latest = state.read_events(brain, after_seq=999_999)
+    healed, latest = events.read_events(brain, after_seq=999_999)
     assert len(healed) >= 1
     assert latest == before_seq
 
-    state.append_event(brain, "test.pad", "t", {"id": "pad", "blob": "y" * 70_000})
-    assert state.latest_event_seq(brain) == before_seq + 1
-    state.append_event(brain, "test.tail", "t", {"id": "tail"})
-    assert state.latest_event_seq(brain) == before_seq + 2
+    events.append_event(brain, "test.pad", "t", {"id": "pad", "blob": "y" * 70_000})
+    assert events.latest_event_seq(brain) == before_seq + 1
+    events.append_event(brain, "test.tail", "t", {"id": "tail"})
+    assert events.latest_event_seq(brain) == before_seq + 2
 
-    monkeypatch.setattr(state, "MAX_EVENTS", 5)
+    from bf import events_log
+
+    monkeypatch.setattr(events_log, "MAX_EVENTS", 5)
     seed_lines = b"".join(
         (
             json.dumps(
@@ -509,51 +498,51 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
         for s in range(190, 200)
     )
     bf_dir.write("events.jsonl", seed_lines, mode=0o600, durable=False)
-    ev200, _ = state.append_event(brain, "test.compact", "t", {"id": "c200"})
+    ev200, _ = events.append_event(brain, "test.compact", "t", {"id": "c200"})
     assert ev200["seq"] == 200
-    compacted, comp_latest = state.read_events(brain)
+    compacted, comp_latest = events.read_events(brain)
     assert (comp_latest, len(compacted)) == (200, 5)
 
-    monkeypatch.setattr(state, "MAX_EVENTS", 1000)
-    monkeypatch.setattr(state, "COMPACT_BYTES", 600)
+    monkeypatch.setattr(events_log, "MAX_EVENTS", 1000)
+    monkeypatch.setattr(events_log, "COMPACT_BYTES", 600)
     for idx in range(5):
-        state.append_event(brain, "test.bytes", "t", {"id": f"b{idx}", "pad": "z" * 90})
+        events.append_event(brain, "test.bytes", "t", {"id": f"b{idx}", "pad": "z" * 90})
     assert len(bf_dir.read("events.jsonl")) <= 300
-    state.append_event(brain, "test.bytes", "t", {"id": "b5", "pad": "z" * 90})
+    events.append_event(brain, "test.bytes", "t", {"id": "b5", "pad": "z" * 90})
     assert 300 < len(bf_dir.read("events.jsonl")) < 600
 
     bf_dir.write("events.jsonl", b"", mode=0o600, durable=False)
-    assert state.latest_event_seq(brain) == 0
+    assert events.latest_event_seq(brain) == 0
     bf_dir.write("events.jsonl", b"\n\n", mode=0o600, durable=False)
-    assert state.latest_event_seq(brain) == 0
+    assert events.latest_event_seq(brain) == 0
     bf_dir.delete("events.jsonl")
-    assert state.read_events(brain) == ([], 0)
-    first_dedup, d_first = state.append_event(brain, "test.dedup", "t", {"id": "d1"}, dedupe=True)
-    second_dedup, d_second = state.append_event(brain, "test.dedup", "t", {"id": "d1"}, dedupe=True)
+    assert events.read_events(brain) == ([], 0)
+    first_dedup, d_first = events.append_event(brain, "test.dedup", "t", {"id": "d1"}, dedupe=True)
+    second_dedup, d_second = events.append_event(brain, "test.dedup", "t", {"id": "d1"}, dedupe=True)
     assert (d_first, d_second) == (False, True)
     assert second_dedup["id"] == first_dedup["id"]
 
-    sec_ev, _ = state.append_event(
+    sec_ev, _ = events.append_event(
         brain, "test.sec", "t", {"id": "s-1", "OPENAI_API_KEY": "sk-secretvalue1234", "msg": "Bearer tok99999999"}
     )
     assert sec_ev["data"]["OPENAI_API_KEY"] == "[REDACTED]"
     assert "tok99999999" not in sec_ev["data"]["msg"]
     assert b"sk-secretvalue1234" not in bf_dir.read("events.jsonl")
     with pytest.raises(Error, match="event kind"):
-        state.append_event(brain, "BAD KIND", "t", {})
+        events.append_event(brain, "BAD KIND", "t", {})
     with pytest.raises(Error, match="event source"):
-        state.append_event(brain, "ok.ev", "BAD_SRC", {})
+        events.append_event(brain, "ok.ev", "BAD_SRC", {})
 
     (bf_dir.root / "events.jsonl").unlink()
     (bf_dir.root / "events.jsonl").symlink_to(brain.root / "bf.yaml")
     with pytest.raises(Error, match="symlinks are not followed"):
-        state.append_event(brain, "test.sym", "t", {"id": "s1"})
+        events.append_event(brain, "test.sym", "t", {"id": "s1"})
     (bf_dir.root / "events.jsonl").unlink()
     os.mkfifo(bf_dir.root / "events.jsonl", 0o600)
     with pytest.raises(Error, match="expected a regular file"):
-        state.latest_event_seq(brain)
+        events.latest_event_seq(brain)
     with pytest.raises(Error, match="expected a regular file"):
-        state.append_event(brain, "test.fifo", "t", {"id": "f1"})
+        events.append_event(brain, "test.fifo", "t", {"id": "f1"})
     (bf_dir.root / "events.jsonl").unlink()
 
 
@@ -582,7 +571,6 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
         "concepts/welcome.md": "note",
     }
 
-    # `proc.drain_tail` + `make_stderr_logger` handle blank lines, malformed JSON, JSON lists, single/multi-line PEM blocks, and exact secrets.
     cb = state.make_stderr_logger(brain, "demo", "run-1", secrets=("exact_forwarded_secret_42",))
     dash = b"-" * 5
     pem_hdr = b"".join((dash, b"BEGIN ", b"PRIVATE KEY", dash))
@@ -618,7 +606,6 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
     assert '"message":"safe [REDACTED]"' in logged
     assert "after pem ok" in logged
 
-    # `Store.iter_lines` guards missing files, symlinks, FIFOs, and oversized files.
     with pytest.raises(FileNotFoundError):
         list(brain.iter_lines("memories/no-such.jsonl"))
     (brain.root / "memories" / "sym.jsonl").symlink_to(brain.root / "bf.yaml")
@@ -634,8 +621,7 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
         list(brain.iter_lines("memories/tiny.jsonl", limit=16))
     brain.delete("memories/tiny.jsonl")
 
-    # `append_event` rolls back `.bf/state/events.jsonl` via `ftruncate` if writing fails mid-line!
-    state.append_event(brain, "pre.ok", "t", {"id": "p1"})
+    events.append_event(brain, "pre.ok", "t", {"id": "p1"})
     bf_dir = private_dir(brain, ".bf", "state")
     before_ev = bf_dir.read("events.jsonl")
     orig_fdopen = os.fdopen
@@ -666,7 +652,7 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
             ),
         )
         with pytest.raises(OSError, match="disk full"):
-            state.append_event(brain, "fail.disk", "t", {"id": "p2"})
+            events.append_event(brain, "fail.disk", "t", {"id": "p2"})
     assert bf_dir.read("events.jsonl") == before_ev
 
     class _ZeroFile(_ShortFile):
@@ -682,42 +668,39 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
             ),
         )
         with pytest.raises(Error, match="short write"):
-            state.append_event(brain, "fail.zero", "t", {"id": "p3"})
+            events.append_event(brain, "fail.zero", "t", {"id": "p3"})
     assert bf_dir.read("events.jsonl") == before_ev
 
 
 def test_events_jsonl_tolerates_crash_tail_and_self_heals_durably(brain: Store) -> None:
     bf_dir = private_dir(brain, ".bf", "state")
     bf_dir.write("events.jsonl", b"", mode=0o600, durable=False)
-    e1, _ = state.append_event(brain, "test.one", "t", {"id": "c1"})
+    e1, _ = events.append_event(brain, "test.one", "t", {"id": "c1"})
     valid_bytes = bf_dir.read("events.jsonl")
 
-    # Simulate an unclean host shutdown leaving trailing NUL bytes (no newline) at EOF.
+    # Simulate unclean shutdown leaving trailing NULs without a newline.
     corrupt_bytes = valid_bytes + (b"\x00" * 512)
     bf_dir.write("events.jsonl", corrupt_bytes, mode=0o600, durable=False)
 
-    # Read-only readers recover the last valid event without mutating disk.
-    assert state.latest_event_seq(brain) == e1["seq"]
-    evs, latest = state.read_events(brain)
+    assert events.latest_event_seq(brain) == e1["seq"]
+    evs, latest = events.read_events(brain)
     assert latest == e1["seq"]
     assert [e["id"] for e in evs] == [e1["id"]]
     assert bf_dir.read("events.jsonl") == corrupt_bytes
 
-    # Appending a new event self-heals the corrupt tail atomically and fsyncs the append.
     fsync_calls: list[int] = []
     real_fsync = os.fsync
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(os, "fsync", lambda fd: (fsync_calls.append(fd), real_fsync(fd))[1])
-        e2, _ = state.append_event(brain, "test.two", "t", {"id": "c2"})
+        e2, _ = events.append_event(brain, "test.two", "t", {"id": "c2"})
     assert e2["seq"] == e1["seq"] + 1
     assert fsync_calls
     repaired = bf_dir.read("events.jsonl")
     assert b"\x00" not in repaired
     assert [json.loads(ln)["seq"] for ln in repaired.splitlines()] == [e1["seq"], e2["seq"]]
 
-    # A valid line missing a trailing newline is also repaired before appending, and all-NUL files reset cleanly.
     bf_dir.write("events.jsonl", repaired.rstrip(b"\n"), mode=0o600, durable=False)
-    e3, _ = state.append_event(brain, "test.three", "t", {"id": "c3"})
+    e3, _ = events.append_event(brain, "test.three", "t", {"id": "c3"})
     assert e3["seq"] == e2["seq"] + 1
     assert [json.loads(ln)["seq"] for ln in bf_dir.read("events.jsonl").splitlines()] == [
         e1["seq"],
@@ -726,31 +709,28 @@ def test_events_jsonl_tolerates_crash_tail_and_self_heals_durably(brain: Store) 
     ]
 
     bf_dir.write("events.jsonl", b"\x00" * 64 + b"\n", mode=0o600, durable=False)
-    assert state.latest_event_seq(brain) == 0
-    e_reset, _ = state.append_event(brain, "test.reset", "t", {"id": "c4"})
+    assert events.latest_event_seq(brain) == 0
+    e_reset, _ = events.append_event(brain, "test.reset", "t", {"id": "c4"})
     assert e_reset["seq"] == 1
     assert b"\x00" not in bf_dir.read("events.jsonl")
 
-    # Non-positive seq entries are rejected as invalid and self-healed on append; fresh creation fsyncs file + dir.
     bf_dir.write("events.jsonl", b'{"seq":0,"id":"bad"}\n{"seq":-2,"id":"neg"}\n', mode=0o600, durable=False)
-    assert state.latest_event_seq(brain) == 0
-    assert state.read_events(brain) == ([], 0)
+    assert events.latest_event_seq(brain) == 0
+    assert events.read_events(brain) == ([], 0)
     bf_dir.delete("events.jsonl")
     create_fsyncs: list[int] = []
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(os, "fsync", lambda fd: (create_fsyncs.append(fd), real_fsync(fd))[1])
-        e_fresh, _ = state.append_event(brain, "test.fresh", "t", {"id": "c5"})
+        e_fresh, _ = events.append_event(brain, "test.fresh", "t", {"id": "c5"})
     assert e_fresh["seq"] == 1
     assert len(create_fsyncs) >= 2
 
 
 def test_corrupt_mark_stderr_time_iso_batch_emit_and_bool_ingest(brain: Store) -> None:
-    # mark_unit_state recovers corrupt .bf/state/<loop>.json instead of crashing.
     private_dir(brain, ".bf", "state").write("broken.json", b"{corrupt", mode=0o600)
     state.mark_unit_state(brain, "broken", status="running")
     assert state.load_unit_state(brain, "broken")["status"] == "running"
 
-    # Structured stderr containing both time and time_iso does not raise TypeError.
     state.append_loop_stderr(
         brain,
         "stderr-ts",
@@ -761,37 +741,35 @@ def test_corrupt_mark_stderr_time_iso_batch_emit_and_bool_ingest(brain: Store) -
     assert logged["message"] == "hello"
     assert logged["time"] == "2026-11-23T10:00:00Z"
 
-    # emit_output_events batches deduplicated lines, strips `kind` from `data`, and returns actual written count (2, not 3!).
     payload = b'{"kind":"chat.msg","id":"m1","v":1}\n{"kind":"chat.msg","id":"m1","v":1}\n{"id":"m2","v":2}\n'
-    assert state.emit_output_events(brain, "chat", "loop.message", payload) == 2
-    evs, _ = state.read_events(brain)
+    assert events.emit_output_events(brain, "chat", "loop.message", payload) == 2
+    evs, _ = events.read_events(brain)
     chat_evs = [e for e in evs if e["source"] == "chat"]
     assert [(e["kind"], e["data"]) for e in chat_evs] == [
         ("chat.msg", {"id": "m1", "v": 1}),
         ("loop.message", {"id": "m2", "v": 2}),
     ]
 
-    # ingest detects bool <-> int changes via canonical JSON byte comparison.
     r1 = records.ingest(brain, "bools", b'[{"id":"1","title":"One","flag":1}]')
     assert r1["added"] == 1
     r2 = records.ingest(brain, "bools", b'[{"id":"1","title":"One","flag":true}]')
     assert r2["updated"] == 1
     assert r2["unchanged"] == 0
 
-    # Oversized emit_output_events batch compacts in-place across the 200-stride boundary without exceeding MAX_EVENTS_FILE.
+    from bf import events_log
+
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(state, "MAX_EVENTS", 5)
-        mp.setattr(state, "COMPACT_BYTES", 2048)
+        mp.setattr(events_log, "MAX_EVENTS", 5)
+        mp.setattr(events_log, "COMPACT_BYTES", 2048)
         big_batch = b"\n".join(f'{{"n":{i}}}'.encode() for i in range(12)) + b"\n"
-        assert state.emit_output_events(brain, "burst", "loop.burst", big_batch) == 12
-        evs_after, latest = state.read_events(brain)
+        assert events.emit_output_events(brain, "burst", "loop.burst", big_batch) == 12
+        evs_after, latest = events.read_events(brain)
         assert len(evs_after) <= 5
         assert evs_after[-1]["seq"] == latest
-        # Externally oversized events.jsonl still self-heals on next append via read_tail fallback.
         bf_dir = private_dir(brain, ".bf", "state")
         raw_cur = bf_dir.read("events.jsonl")
-        mp.setattr(state, "MAX_EVENTS_FILE", max(len(raw_cur) - 1, 1))
-        e_ok, _ = state.append_event(brain, "test.recover", "t", {"x": 1})
+        mp.setattr(events_log, "MAX_EVENTS_FILE", max(len(raw_cur) - 1, 1))
+        e_ok, _ = events.append_event(brain, "test.recover", "t", {"x": 1})
         assert e_ok["seq"] == latest + 1
 
 
@@ -805,7 +783,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     assert schemas.validate_core_record(base, "ok") == []
     assert schemas.validate_instance(schemas.compile_schema(schemas.RECORD_SCHEMA, "record.json"), base, "ok") == []
 
-    # String length & type checks, URL, dates, stale_after, tags, aliases, attributes, sha256, headings, links, tasks.
     bad_cases = [
         {**base, "title": 123},
         {**base, "title": ""},
@@ -854,29 +831,44 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     for case in bad_cases:
         assert schemas.validate_core_record(case, "rec"), case
 
-    # > 5 errors cap on validate_core_record and schema=False / bad regex on validate_instance!
     many_bad = {"title": "", "source": "BAD", "url": 1, "created": 1, "tags": "x", "aliases": "x", "sha256": "x"}
     many_errs = schemas.validate_core_record(many_bad, "many")
     assert any("more schema errors" in e for e in many_errs)
 
     forb = schemas.compile_schema({"type": "object", "properties": {"x": False}}, "forb.json")
     assert any("property is forbidden" in e for e in schemas.validate_instance(forb, {"x": 1}, "r"))
-    with pytest.raises(Error, match="invalid JSON Schema"):
+    with pytest.raises(Error, match="invalid regular expression"):
         schemas.compile_schema({"type": "string", "pattern": "[unclosed"}, "re.json")
-    from jsonschema import Draft202012Validator
+    with pytest.raises(Error, match="invalid regular expression"):
+        schemas.compile_schema({"type": "string", "pattern": "a{1000000}"}, "huge.json")
+    redos = schemas.compile_schema({"type": "string", "pattern": r"^(a+)+b$"}, "redos.json")
+    assert schemas.validate_instance(redos, "a" * 500 + "!", "r")
+    redacted_v = schemas.compile_schema({"type": "object", "additionalProperties": False}, "strict-keys.json")
+    key_errs = schemas.validate_instance(redacted_v, {"ghp_1234567890abcdef1234": 1}, "r")
+    assert key_errs
+    assert "ghp_1234567890abcdef1234" not in key_errs[0]
+    assert "[REDACTED]" in key_errs[0]
+    many_with_date = {
+        "title": "",
+        "source": "BAD",
+        "url": 1,
+        "created": "2026-02-30",
+        "tags": "x",
+        "aliases": "x",
+        "sha256": "x",
+    }
+    date_cap = schemas.validate_core_record(many_with_date, "many")
+    assert len(date_cap) == 6
+    assert date_cap[-1].endswith("more schema errors")
+    assert int(date_cap[-1].split("and ")[1].split(" more")[0]) >= 4
 
-    raw_bad_re = Draft202012Validator({"type": "string", "pattern": "[unclosed"})
-    assert any("invalid regular expression" in e for e in schemas.validate_instance(raw_bad_re, "abc", "r"))
-
-    # `index` edge cases: FTS query syntax, delta fallback on stale pre_stat, schema version rebuild, loose perms & symlink guard.
     assert index.build_fts_query('"exact phrase" ret* plain') == '"exact phrase" AND "ret"* AND "plain"'
     assert index.build_fts_query("!!!") == ""
 
-    # Delta sync falls back cleanly when pre_stat doesn't match and deletes bucket when file absent.
     from contextlib import closing
 
     db_path = brain.root / ".bf" / "cache" / index.INDEX_NAME
-    # Mutate SQLite directly to verify stale `pre_stat=(0, 0, 0)` triggers full rebuild from canonical JSONL!
+    # Force stale pre_stat=(0, 0, 0) in SQLite to trigger full rebuild from JSONL.
     with closing(sqlite3.connect(str(db_path))) as con, con:
         con.execute("DELETE FROM records WHERE source = 'meetings'")
     index.sync_source_delta(
@@ -897,7 +889,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     finally:
         con_ro.close()
 
-    # Delta update, mid-file offset shift, & snapshot removal evict stale FTS/aliases/links while keeping sibling rows hydrated!
     records.ingest(
         brain,
         "delta-src",
@@ -933,7 +924,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     finally:
         con_ro.close()
 
-    # Absent file deletes bucket in `sync_source_delta` and `sync_all`.
     index.sync_source_delta(
         brain,
         "fixture",
@@ -947,7 +937,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     )
     index.sync_all(brain, "fixture", ["meetings"])
 
-    # Wrong user_version -> open_readonly returns None; _connect_rw drops and rebuilds cleanly!
     with closing(sqlite3.connect(str(db_path))) as con, con:
         con.execute("PRAGMA user_version = 99")
     assert index.open_readonly(brain) is None
@@ -955,7 +944,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     index.sync_all(brain, "fixture", ["meetings"])
     assert index.get_meta(brain, "brain") == "fixture"
 
-    # Corrupt non-SQLite `.bf/cache/index.sqlite3` (with stale `-journal` sidecar) self-heals on write!
     db_path.write_bytes(b"not a sqlite database")
     db_path.with_name(f"{db_path.name}-journal").write_bytes(b"stale journal")
     assert index.open_readonly(brain) is None
@@ -963,7 +951,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     assert index.get_meta(brain, "brain") == "fixture"
     assert not db_path.with_name(f"{db_path.name}-journal").exists()
 
-    # `sync_all` SAVEPOINT evicts a newly corrupted source while preserving valid sibling sources!
     brain.write("memories/corrupt-src.jsonl", b"{not valid json\n")
     index.sync_all(brain, "fixture", ["meetings", "corrupt-src"])
     con_ro = index.open_readonly(brain)
@@ -975,7 +962,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         con_ro.close()
     brain.delete("memories/corrupt-src.jsonl")
 
-    # `is_stale()` returns True when all JSONL files are removed from disk while SQLite still holds rows!
     empty_b = tmp_path / "empty-stale"
     engine.init_brain(empty_b, name="empty-stale")
     est = Store(empty_b)
@@ -983,7 +969,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     est.delete(NOTES_FILE)
     assert index.is_stale(est, []) is True
 
-    # BF-01 & BF-02: invisible Unicode dict-key collision overwrite rejected, and tampered JSONL cannot disclose `.env` via `bf read --format raw`!
     brain.write(".env", b"TOP_SECRET=super_secret_env_value\n", mode=0o600)
     with pytest.raises(Error, match="unsafe control or invisible"):
         records.ingest(
@@ -1001,26 +986,24 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
                 ]
             ).encode(),
         )
-    # Even if `memories/tampered.jsonl` is modified directly on disk with `kind: "note"` and `ref: ".env"`,
-    # neither indexed nor scan-fallback `bf read --format raw` ever reads `.env`!
-    from bf import query as q_mod
+    # Tampered JSONL with ref=.env must never disclose .env via raw read.
+    from bf import reader as r_mod
 
     brain.write(
         "memories/tampered.jsonl",
         b'{"id":"1","ref":".env","source":"tampered","kind":"note","title":"T","text":"safe-only","aliases":["env-leak"]}\n',
     )
     index.sync_all(brain, "fixture", ["meetings", "tampered"])
-    raw_idx = q_mod.read_target(brain, "env-leak", fmt="raw")
+    raw_idx = r_mod.read_target(brain, "env-leak", fmt="raw")
     assert "TOP_SECRET" not in raw_idx
     assert raw_idx == "safe-only"
     brain.delete(f".bf/cache/{index.INDEX_NAME}")
-    raw_scan = q_mod.read_target(brain, "env-leak", fmt="raw")
+    raw_scan = r_mod.read_target(brain, "env-leak", fmt="raw")
     assert "TOP_SECRET" not in raw_scan
     assert raw_scan == "safe-only"
     brain.delete("memories/tampered.jsonl")
 
-    # F1: nested `"attributes": {"id": ...}` sorting before top-level `"id"` never collides or drops records,
-    # escaped IDs round-trip, and corrupt existing JSONL lines fail closed!
+    # Nested attributes.id sorting before top-level id must not collide.
     records.ingest(
         brain,
         "nested-id",
@@ -1043,20 +1026,21 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         ).encode(),
     )
     assert (upd_nest["records"], upd_nest["updated"], upd_nest["added"], upd_nest["unchanged"]) == (3, 1, 0, 1)
-    assert engine.validate(brain)["ok"] is True
+    assert verify.validate(brain)["ok"] is True
     brain.write("memories/nested-id.jsonl", b'{"id":"ok", broken}\n')
     with pytest.raises(Error, match="invalid JSON"):
         records.ingest(brain, "nested-id", b'[{"id":"2","title":"T"}]')
     brain.delete("memories/nested-id.jsonl")
 
-    # Mid-sync sqlite3.DatabaseError (corruption) recovery vs OperationalError (busy -> NEVER unlinks DB)!
     index.sync_all(brain, "fixture", ["meetings"])
     with closing(sqlite3.connect(str(db_path))) as con_seed, con_seed:
         con_seed.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('pre_corrupt', '1')")
         con_seed.execute("UPDATE sources SET mtime_ns = 0 WHERE source = 'meetings'")
     db_path.with_name(f"{db_path.name}-journal").write_bytes(b"stale journal")
+    from bf import index_sync
+
     fail_once = [True]
-    real_ins = index._insert_records  # noqa: SLF001
+    real_ins = index_sync._insert_records  # noqa: SLF001
 
     def _flaky_ins(*args: Any, **kwargs: Any) -> int:
         if fail_once[0]:
@@ -1065,7 +1049,7 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         return real_ins(*args, **kwargs)
 
     with pytest.MonkeyPatch.context() as mp_db:
-        mp_db.setattr(index, "_insert_records", _flaky_ins)
+        mp_db.setattr(index_sync, "_insert_records", _flaky_ins)
         index.sync_all(brain, "fixture", ["meetings"])
     assert index.get_meta(brain, "brain") == "fixture"
     assert index.get_meta(brain, "pre_corrupt") == ""
@@ -1076,13 +1060,13 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         assert index.lookup_ref(con_post, brain, "meetings:decision-1") is not None
     finally:
         con_post.close()
-    # Non-corruption OperationalError (SQLITE_BUSY) MUST NOT unlink existing DB!
+    # SQLITE_BUSY is transient and must never unlink the DB.
     with closing(sqlite3.connect(str(db_path))) as con_s2, con_s2:
         con_s2.execute("UPDATE sources SET mtime_ns = 0 WHERE source = 'meetings'")
     ino_before_busy = db_path.stat().st_ino
     with pytest.MonkeyPatch.context() as mp_busy:
         mp_busy.setattr(
-            index,
+            index_sync,
             "_insert_records",
             lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")),
         )
@@ -1093,7 +1077,7 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
 
     with pytest.MonkeyPatch.context() as mp_db2:
         mp_db2.setattr(
-            index,
+            index_sync,
             "_insert_records",
             lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.DatabaseError("persistent malformed corruption")),
         )
@@ -1101,7 +1085,6 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
             index.sync_all(brain, "fixture", ["meetings"])
     index.sync_all(brain, "fixture", ["meetings"])
 
-    # `is_source_fresh` for absent file (True if also absent in DB, False if still indexed) + blank line in JSONL!
     con_fr = index.open_readonly(brain)
     assert con_fr is not None
     try:
@@ -1115,14 +1098,12 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     index.sync_all(brain, "fixture", ["meetings", "blankln"])
     brain.delete("memories/blankln.jsonl")
 
-    # Missing `meta` / `sources` tables make `get_meta` return `""` and `is_stale` return `True` without raising!
     with closing(sqlite3.connect(str(db_path))) as con_drop, con_drop:
         con_drop.execute("DROP TABLE meta")
         con_drop.execute("DROP TABLE sources")
     assert index.get_meta(brain, "brain") == ""
     assert index.is_stale(brain, ["meetings"]) is True
 
-    # Loose permissions (0644) rejected by open_readonly; symlink rejected by _connect_rw!
     index.sync_all(brain, "fixture", ["meetings"])
     db_path.chmod(0o644)
     assert index.open_readonly(brain) is None
@@ -1166,7 +1147,6 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
         schema_ok = schemas.validate_instance(rec_val, doc, "rec") == []
         assert (native_ok, schema_ok) == (expected_ok, expected_ok), doc
 
-    # SQLite hardening: WAL headers (`\x02\x02` AND `\x01\x02`) refused by `open_readonly` without creating `-shm` on disk!
     index.sync_all(brain, "fixture", ["meetings"])
     db_path = brain.root / ".bf" / "cache" / index.INDEX_NAME
     with closing(sqlite3.connect(str(db_path))) as con_wal:
@@ -1176,19 +1156,20 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     db_path.with_name(f"{db_path.name}-shm").unlink(missing_ok=True)
     assert index.open_readonly(brain) is None
     assert not db_path.with_name(f"{db_path.name}-shm").exists()
-    # Specifically verify header bytes `18:20 == b"\x01\x02"` (read-version WAL) also fails closed without `-shm`!
+    # Read-version WAL header (0x01 0x02) must also fail closed without creating -shm.
     raw_hdr = bytearray(db_path.read_bytes())
     raw_hdr[18:20] = b"\x01\x02"
     db_path.write_bytes(bytes(raw_hdr))
     assert index.open_readonly(brain) is None
     assert not db_path.with_name(f"{db_path.name}-shm").exists()
 
-    # Extended SQLite error codes (e.g. `SQLITE_CORRUPT_VTAB = 267`) recognized via `& 0xFF`!
+    from bf import index_db
+
+    # Extended SQLite error codes (e.g. 267) mask with & 0xFF.
     ext_err = sqlite3.DatabaseError("vtab")
     ext_err.sqlite_errorcode = 267
-    assert index._is_corrupt(ext_err) is True  # noqa: SLF001
+    assert index_db._is_corrupt(ext_err) is True  # noqa: SLF001
 
-    # Sidecar symlink (`index.sqlite3-wal`) rejected by both `open_readonly` and `_connect_rw`!
     index.sync_all(brain, "fixture", ["meetings"])
     wal_sym = db_path.with_name(f"{db_path.name}-wal")
     wal_sym.symlink_to(tmp_path / "outside-wal")
@@ -1197,7 +1178,6 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
         index.sync_all(brain, "fixture", ["meetings"])
     wal_sym.unlink()
 
-    # Untrusted SQLite `TRIGGER` or `VIEW` is rejected by `open_readonly` and self-healed on write!
     for ddl in (
         "CREATE VIEW evil_v AS SELECT 1",
         "CREATE TRIGGER evil_t AFTER INSERT ON meta BEGIN SELECT 1; END",
@@ -1211,7 +1191,6 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
         assert con_ok is not None
         con_ok.close()
 
-    # `_hydrate_rows` rejects tampered `sources.path` mismatch, and `sync_source_delta` deletes stray rows!
     with closing(sqlite3.connect(str(db_path))) as con_p, con_p:
         con_p.execute("UPDATE sources SET path = '.env' WHERE source = 'meetings'")
     con_ro_p = index.open_readonly(brain)
@@ -1222,7 +1201,6 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     finally:
         con_ro_p.close()
     index.sync_all(brain, "fixture", ["meetings"])
-    # Insert a stray row into `records` not present in `row_offsets` and verify `sync_source_delta` removes it!
     st_m = brain.stat("memories/meetings.jsonl")
     with closing(sqlite3.connect(str(db_path))) as con_st, con_st:
         con_st.execute(
@@ -1247,8 +1225,7 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     finally:
         con_st_ro.close()
 
-    # Best-effort cache: SQLite error during `records.ingest` STILL commits canonical JSONL, emits `records.ingested`, AND reports `index_warning`!
-    seq_before = state.latest_event_seq(brain)
+    seq_before = events.latest_event_seq(brain)
     with pytest.MonkeyPatch.context() as mp_be:
         mp_be.setattr(index, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(Error("cache offline")))
         be_res = records.ingest(brain, "durable-src", b'[{"id":"d1","title":"Durable"}]')
@@ -1256,23 +1233,20 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     assert be_res["added"] == 1
     assert "cache offline" in be_res["index_warning"]
     assert brain.exists("memories/durable-src.jsonl")
-    assert state.latest_event_seq(brain) > seq_before
-    # Per-source staleness ignores unrelated stale/fresh sources!
+    assert events.latest_event_seq(brain) > seq_before
     assert index.is_stale(brain, ["meetings"], include_notes=False, exact_sources=False) is False
     assert index.is_stale(brain, ["durable-src"], include_notes=False, exact_sources=False) is True
     assert index.is_stale(brain, ["meetings", "durable-src"], ignore_sources=["durable-src"]) is False
 
-    # `state.append_event(dry_run=True)` dedupe hit + oversize guard, and `emit_output_events` empty/bad-kind edges!
-    ev_dry_seed, _ = state.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True)
-    ev_dry_hit, was_dup = state.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True, dry_run=True)
+    ev_dry_seed, _ = events.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True)
+    ev_dry_hit, was_dup = events.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True, dry_run=True)
     assert (was_dup, ev_dry_hit["seq"]) == (True, ev_dry_seed["seq"])
     with pytest.raises(Error, match="exceeds"):
-        state.append_event(brain, "dry.big", "src", {"blob": "x" * (state.MAX_EVENT_LINE + 16)}, dry_run=True)
-    assert state.emit_output_events(brain, "src", "loop.ev", b"  \n\n ") == 0
+        events.append_event(brain, "dry.big", "src", {"blob": "x" * (events.MAX_EVENT_LINE + 16)}, dry_run=True)
+    assert events.emit_output_events(brain, "src", "loop.ev", b"  \n\n ") == 0
     with pytest.raises(Error, match="invalid event kind"):
-        state.emit_output_events(brain, "src", "loop.ev", b'{"kind":"BAD KIND"}\n')
+        events.emit_output_events(brain, "src", "loop.ev", b'{"kind":"BAD KIND"}\n')
 
-    # `records.ingest` guardrails (`--allow-removal` without snapshot, invalid/reserved `--schema`, `stale_after` ISO date vs non-string).
     with pytest.raises(InputError, match="snapshot"):
         records.ingest(brain, "sa", b"[]", mode="upsert", allow_removal=True)
     with pytest.raises(InputError, match="lowercase"):
@@ -1287,35 +1261,33 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
 def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: Path, brain: Store) -> None:
     from datetime import UTC, datetime, timedelta
 
-    # 1. `records.ingested` carries bounded sorted `added_refs`, `updated_refs`, and `refs_truncated`.
     batch = [{"id": f"r{i:03d}", "title": f"Item {i}"} for i in range(70)]
-    seq0 = state.latest_event_seq(brain)
+    seq0 = events.latest_event_seq(brain)
     res_add = records.ingest(brain, "many", json.dumps(batch).encode())
     assert res_add["added"] == 70
-    evs, _ = state.read_events(brain, after_seq=seq0)
+    evs, _ = events.read_events(brain, after_seq=seq0)
     ing_ev = next(e for e in evs if e["kind"] == "records.ingested" and e["source"] == "many")
     assert len(ing_ev["data"]["added_refs"]) == records.MAX_EVENT_REFS
     assert ing_ev["data"]["added_refs"][0] == "many:r000"
     assert ing_ev["data"]["refs_truncated"] is True
     assert "updated_refs" not in ing_ev["data"]
 
-    seq1 = state.latest_event_seq(brain)
+    seq1 = events.latest_event_seq(brain)
     res_upd = records.ingest(brain, "many", b'[{"id":"r001","title":"Updated 1"}]')
     assert res_upd["updated"] == 1
-    evs_u, _ = state.read_events(brain, after_seq=seq1)
+    evs_u, _ = events.read_events(brain, after_seq=seq1)
     upd_ev = next(e for e in evs_u if e["kind"] == "records.ingested" and e["source"] == "many")
     assert upd_ev["data"]["updated_refs"] == ["many:r001"]
     assert "refs_truncated" not in upd_ev["data"]
 
-    # 2. `event_bounds` returns `(first_seq, latest_seq)` including >64 KiB first-line fallback and empty file.
-    first_s, last_s = state.event_bounds(brain)
+    first_s, last_s = events.event_bounds(brain)
     assert 1 <= first_s <= last_s
     (tmp_path / "empty-ev").mkdir()
     empty_b = Store(tmp_path / "empty-ev")
-    assert state.event_bounds(empty_b) == (0, 0)
+    assert events.event_bounds(empty_b) == (0, 0)
     st_e = private_dir(empty_b, ".bf", "state")
-    st_e.write(state.EVENTS_FILE, b"", mode=0o600)
-    assert state.event_bounds(empty_b) == (0, 0)
+    st_e.write(events.EVENTS_FILE, b"", mode=0o600)
+    assert events.event_bounds(empty_b) == (0, 0)
     big_first = (
         json.dumps(
             {
@@ -1329,15 +1301,14 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
         ).encode()
         + b"\n"
     )
-    st_e.write(state.EVENTS_FILE, big_first, mode=0o600)
-    assert state.event_bounds(empty_b) == (42, 42)
+    st_e.write(events.EVENTS_FILE, big_first, mode=0o600)
+    assert events.event_bounds(empty_b) == (42, 42)
 
-    # 3. Delayed timers: `schedule_event`, dedupe, dry-run, `next_timer_delay`, `promote_due_timers`, caps, and `list_events`!
     t0 = datetime(2026, 11, 25, 10, 0, tzinfo=UTC)
-    assert state.next_timer_delay(empty_b, t0) is None
-    assert state.promote_due_timers(empty_b, now=t0) == []
+    assert events.next_timer_delay(empty_b, t0) is None
+    assert events.promote_due_timers(empty_b, now=t0) == []
 
-    tmr_dry, dup_dry = state.schedule_event(
+    tmr_dry, dup_dry = events.schedule_event(
         empty_b,
         "loop.wake",
         "dev",
@@ -1348,9 +1319,9 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
         now=t0,
     )
     assert (dup_dry, tmr_dry["kind"]) == (False, "loop.wake")
-    assert state.read_timers(empty_b) == []
+    assert events.read_timers(empty_b) == []
 
-    tmr1, dup1 = state.schedule_event(
+    tmr1, dup1 = events.schedule_event(
         empty_b,
         "loop.wake",
         "dev",
@@ -1359,7 +1330,7 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
         dedupe=True,
         now=t0,
     )
-    tmr1_dup, dup2 = state.schedule_event(
+    tmr1_dup, dup2 = events.schedule_event(
         empty_b,
         "loop.wake",
         "dev",
@@ -1369,7 +1340,7 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
         now=t0,
     )
     assert (dup1, dup2, tmr1_dup["id"]) == (False, True, tmr1["id"])
-    tmr_dry_dup, dup_dry2 = state.schedule_event(
+    tmr_dry_dup, dup_dry2 = events.schedule_event(
         empty_b,
         "loop.wake",
         "dev",
@@ -1381,73 +1352,70 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
     )
     assert (dup_dry2, tmr_dry_dup["id"]) == (True, tmr1["id"])
 
-    tmr2, _ = state.schedule_event(
+    tmr2, _ = events.schedule_event(
         empty_b, "loop.wake", "work", {"id": "rem-1"}, deliver_at=t0 + timedelta(minutes=2), now=t0
     )
-    assert len(state.read_timers(empty_b)) == 2
-    assert state.read_timers(empty_b)[0]["id"] == tmr2["id"]  # sorted by deliver_at!
-    assert state.next_timer_delay(empty_b, t0) == pytest.approx(120.0, abs=1.0)
-    assert state.promote_due_timers(empty_b, now=t0 + timedelta(minutes=1)) == []
+    assert len(events.read_timers(empty_b)) == 2
+    assert events.read_timers(empty_b)[0]["id"] == tmr2["id"]
+    assert events.next_timer_delay(empty_b, t0) == pytest.approx(120.0, abs=1.0)
+    assert events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=1)) == []
 
-    promoted1 = state.promote_due_timers(empty_b, now=t0 + timedelta(minutes=3))
+    promoted1 = events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=3))
     assert len(promoted1) == 1
     assert promoted1[0]["source"] == "work"
-    assert len(state.read_timers(empty_b)) == 1
-    promoted2 = state.promote_due_timers(empty_b, now=t0 + timedelta(minutes=12))
+    assert len(events.read_timers(empty_b)) == 1
+    promoted2 = events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=12))
     assert len(promoted2) == 1
     assert promoted2[0]["source"] == "dev"
-    assert not private_dir(empty_b, ".bf", "state", create=False).exists(state.TIMERS_FILE)
+    assert not private_dir(empty_b, ".bf", "state", create=False).exists(events.TIMERS_FILE)
 
-    # Timer validation & cap guards:
     with pytest.raises(Error, match="event source"):
-        state.schedule_event(empty_b, "loop.wake", "BAD_SRC", {}, deliver_at=t0 + timedelta(minutes=1))
+        events.schedule_event(empty_b, "loop.wake", "BAD_SRC", {}, deliver_at=t0 + timedelta(minutes=1))
     with pytest.raises(Error, match="event kind"):
-        state.schedule_event(empty_b, "BAD KIND", "dev", {}, deliver_at=t0 + timedelta(minutes=1))
+        events.schedule_event(empty_b, "BAD KIND", "dev", {}, deliver_at=t0 + timedelta(minutes=1))
     with pytest.raises(Error, match="exceeds"):
-        state.schedule_event(
+        events.schedule_event(
             empty_b,
             "loop.wake",
             "dev",
-            {"blob": "x" * (state.MAX_EVENT_LINE + 16)},
+            {"blob": "x" * (events.MAX_EVENT_LINE + 16)},
             deliver_at=t0 + timedelta(minutes=1),
         )
     with pytest.MonkeyPatch.context() as mp_t:
-        mp_t.setattr(state, "MAX_TIMERS", 1)
-        state.schedule_event(empty_b, "loop.wake", "dev", {"n": 1}, deliver_at=t0 + timedelta(minutes=5), now=t0)
+        mp_t.setattr(events, "MAX_TIMERS", 1)
+        events.schedule_event(empty_b, "loop.wake", "dev", {"n": 1}, deliver_at=t0 + timedelta(minutes=5), now=t0)
         with pytest.raises(Error, match="pending timers"):
-            state.schedule_event(
+            events.schedule_event(
                 empty_b, "loop.wake", "dev", {"n": 2}, deliver_at=t0 + timedelta(minutes=6), now=t0, dry_run=True
             )
         with pytest.raises(Error, match="pending timers"):
-            state.schedule_event(empty_b, "loop.wake", "dev", {"n": 2}, deliver_at=t0 + timedelta(minutes=6), now=t0)
+            events.schedule_event(empty_b, "loop.wake", "dev", {"n": 2}, deliver_at=t0 + timedelta(minutes=6), now=t0)
 
-    # Read-only `list_events` covers tail vs `--since` (incl. 0 and future cursor), filters, `--timers`, and validation:
-    ev_tail = state.list_events(empty_b, "empty-ev", limit=1)
+    ev_tail = events.list_events(empty_b, "empty-ev", limit=1)
     assert (ev_tail["mode"], ev_tail["count"], ev_tail["truncated"], ev_tail["pending_timers"]) == (
         "events",
         1,
         True,
         1,
     )
-    ev_since0 = state.list_events(empty_b, "empty-ev", since=0, limit=1)
-    assert ev_since0["items"][0]["seq"] == 42  # forward pagination from 0, NOT newest tail!
-    ev_since = state.list_events(empty_b, "empty-ev", since=42, limit=1)
+    ev_since0 = events.list_events(empty_b, "empty-ev", since=0, limit=1)
+    assert ev_since0["items"][0]["seq"] == 42  # since=0 paginates forward from 0, not newest tail.
+    ev_since = events.list_events(empty_b, "empty-ev", since=42, limit=1)
     assert ev_since["items"][0]["seq"] == 43
-    ev_future = state.list_events(empty_b, "empty-ev", since=999_999, limit=10)
+    ev_future = events.list_events(empty_b, "empty-ev", since=999_999, limit=10)
     assert ev_future["items"] == []
     assert ev_future["count"] == 0
-    ev_tmr = state.list_events(empty_b, "empty-ev", timers_only=True, kind="loop.wake", source="dev")
+    ev_tmr = events.list_events(empty_b, "empty-ev", timers_only=True, kind="loop.wake", source="dev")
     assert (ev_tmr["mode"], ev_tmr["count"]) == ("timers", 1)
     for bad_call in (
-        lambda: state.list_events(empty_b, "empty-ev", since=-1),
-        lambda: state.list_events(empty_b, "empty-ev", limit=0),
-        lambda: state.list_events(empty_b, "empty-ev", kind="BAD KIND"),
-        lambda: state.list_events(empty_b, "empty-ev", source="BAD_SRC"),
+        lambda: events.list_events(empty_b, "empty-ev", since=-1),
+        lambda: events.list_events(empty_b, "empty-ev", limit=0),
+        lambda: events.list_events(empty_b, "empty-ev", kind="BAD KIND"),
+        lambda: events.list_events(empty_b, "empty-ev", source="BAD_SRC"),
     ):
         with pytest.raises(InputError):
             bad_call()
 
-    # Security bounds: JSON nesting depth > 64 (list & dict + direct redact/sanitize), emit count cap, duration cap, byte cap, private mode 0600.
     deep_json = ("[" * 70) + "0" + ("]" * 70)
     with pytest.raises(Error, match="nesting"):
         models.decode(deep_json, "deep")
@@ -1463,26 +1431,24 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
     with pytest.raises(Error, match="duration"):
         models.parse_duration("9" * 5000 + "s", "huge")
     with pytest.raises(Error, match="exceeds"):
-        state.emit_output_events(empty_b, "flood", "loop.tick", (b'{"n":1}\n') * (state.MAX_EMIT_EVENTS + 1))
+        events.emit_output_events(empty_b, "flood", "loop.tick", (b'{"n":1}\n') * (events.MAX_EMIT_EVENTS + 1))
 
-    # Dedupe scan with >16 distinct IDs + >64 KiB backward chunked `read_events_meta(after_seq=...)`!
     many_evs = b"".join(json.dumps({"id": f"id-{i}", "pad": "p" * 4000}).encode("utf-8") + b"\n" for i in range(20))
-    assert state.emit_output_events(empty_b, "bulk", "loop.tick", many_evs) == 20
-    assert state.emit_output_events(empty_b, "bulk", "loop.tick", many_evs) == 0  # all 20 deduped!
-    _, latest_bulk = state.event_bounds(empty_b)
-    tail_delta, _, _ = state.read_events_meta(empty_b, after_seq=latest_bulk - 18)
+    assert events.emit_output_events(empty_b, "bulk", "loop.tick", many_evs) == 20
+    assert events.emit_output_events(empty_b, "bulk", "loop.tick", many_evs) == 0
+    _, latest_bulk = events.event_bounds(empty_b)
+    tail_delta, _, _ = events.read_events_meta(empty_b, after_seq=latest_bulk - 18)
     assert len(tail_delta) == 18
     assert tail_delta[0]["seq"] == latest_bulk - 17
 
-    # Private store enforces mode 0600 on `open_for_reads`, `read_tail`, and `writer` lock!
     st_priv = private_dir(empty_b, ".bf", "state")
-    ev_path = empty_b.root / ".bf" / "state" / state.EVENTS_FILE
+    ev_path = empty_b.root / ".bf" / "state" / events.EVENTS_FILE
     ev_path.chmod(0o644)
     try:
-        with pytest.raises(Error, match="mode 600"), st_priv.open_for_reads(state.EVENTS_FILE):
+        with pytest.raises(Error, match="mode 600"), st_priv.open_for_reads(events.EVENTS_FILE):
             pass
         with pytest.raises(Error, match="mode 600"):
-            st_priv.read_tail(state.EVENTS_FILE, 1024)
+            st_priv.read_tail(events.EVENTS_FILE, 1024)
     finally:
         ev_path.chmod(0o600)
     lk_path = empty_b.root / ".bf" / "write.lock"
@@ -1499,12 +1465,11 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
     long_res = records.ingest(brain, "longrefs", json.dumps(long_recs).encode("utf-8"))
     assert long_res["ok"]
     assert long_res["added"] == 30
-    evs_l, _ = state.read_events(brain, after_seq=0)
+    evs_l, _ = events.read_events(brain, after_seq=0)
     long_ev = next(e for e in reversed(evs_l) if e["kind"] == "records.ingested" and e["source"] == "longrefs")
     assert long_ev["data"]["refs_truncated"] is True
     assert len(long_ev["data"]["added_refs"]) < 30
 
-    # Pause helpers (`is_paused`, `pause_remaining`):
     assert state.is_paused({"paused": False}, t0) is False
     assert state.is_paused({"paused": True, "paused_until": ""}, t0) is True
     assert state.pause_remaining({"paused": True, "paused_until": ""}, t0) is None
@@ -1536,22 +1501,23 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     )
     records.ingest(st, "beta", b'[{"id":"2","title":"Beta"}]')
 
-    # BF-002: `_sync_all_in_tx` opens an explicit outer transaction even when `stale_keys` is empty!
+    from bf import index_sync
+
+    # Must open an explicit outer tx even when stale_keys is empty.
     st.delete(f".bf/cache/{index.INDEX_NAME}")
     tx_states: list[bool] = []
-    real_insert = index._insert_records  # noqa: SLF001
+    real_insert = index_sync._insert_records  # noqa: SLF001
 
     def spy_insert(con: sqlite3.Connection, *args: Any, **kwargs: Any) -> int:
         tx_states.append(con.in_transaction)
         return real_insert(con, *args, **kwargs)
 
     with monkeypatch.context() as mp:
-        mp.setattr(index, "_insert_records", spy_insert)
+        mp.setattr(index_sync, "_insert_records", spy_insert)
         index.sync_all(st, "oldname", ["alpha", "beta"])
     assert tx_states
     assert all(tx_states)
 
-    # BF-003: `--tag "ops security"` with whitespace returns 0 under BOTH fts5 and scan fallback!
     r_fts = query.query(st, tag="ops security")
     assert (r_fts["engine"], r_fts["items"]) == ("fts5", [])
     st.delete(f".bf/cache/{index.INDEX_NAME}")
@@ -1559,7 +1525,6 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     assert (r_scan["engine"], r_scan["items"]) == ("scan", [])
     index.sync_all(st, "oldname", ["alpha", "beta"])
 
-    # BF-007: Renaming `bf.yaml` `name:` invalidates cached `links.to_ref` and rebuilds!
     con_before = index.open_readonly(st)
     assert con_before is not None
     try:
@@ -1576,7 +1541,7 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     finally:
         con_after.close()
 
-    # BF-SEC-02 / BF-R2-001: Positive table allowlist rejects untrusted virtual/extra/substituted tables & self-heals!
+    # Table allowlist rejects untrusted virtual/extra tables and self-heals.
     db_path = root / ".bf" / "cache" / index.INDEX_NAME
     for bad_ddl in (
         "CREATE /*x*/ VIRTUAL TABLE evil_fts USING fts5(body)",
@@ -1600,7 +1565,6 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     finally:
         db_path.chmod(0o600)
 
-    # BF-011: `_first_seq_fd` and `read_events_meta` stay aligned when `events.jsonl` exceeds `MAX_EVENTS_FILE`!
     ev_st = private_dir(st, ".bf", "state")
     ev_lines = b"".join(
         json.dumps(
@@ -1616,13 +1580,136 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
         + b"\n"
         for i in range(1, 31)
     )
-    ev_st.write(state.EVENTS_FILE, ev_lines)
+    ev_st.write(events.EVENTS_FILE, ev_lines)
+    from bf import events_log
+
     with monkeypatch.context() as mp:
-        mp.setattr(state, "MAX_EVENTS_FILE", 1200)
-        first_s, latest_s = state.event_bounds(st)
-        evs_after, lat2, fst2 = state.read_events_meta(st, after_seq=1)
-        evs_all, lat3, fst3 = state.read_events_meta(st, after_seq=0)
+        mp.setattr(events_log, "MAX_EVENTS_FILE", 1200)
+        first_s, latest_s = events.event_bounds(st)
+        evs_after, lat2, fst2 = events.read_events_meta(st, after_seq=1)
+        evs_all, lat3, fst3 = events.read_events_meta(st, after_seq=0)
     assert first_s > 1
     assert (first_s, latest_s) == (fst2, lat2) == (fst3, lat3)
     assert [e["seq"] for e in evs_after] == [e["seq"] for e in evs_all]
     assert evs_after[0]["seq"] == first_s
+
+
+def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src-lock-brain"
+    engine.init_brain(root, name="srclock")
+    st = Store(root)
+
+    st.write("memories/items.forgotten", b"# comment\n42\nitems:99\nitems:\n")
+    fids = records.forgotten_ids(st, "items")
+    assert {"42", "99", "items:99"} <= fids
+    assert "" not in fids
+    res_f = records.ingest(
+        st,
+        "items",
+        b'[{"id":"42","title":"Skip Bare"},{"id":"99","title":"Skip Prefixed"},{"id":"100","title":"Keep"}]',
+    )
+    assert (res_f["added"], res_f["forgotten"], res_f["records"]) == (1, 2, 1)
+
+    with storage.source_lock(st, "alpha"):
+        with pytest.raises(models.BusyError, match="alpha"), storage.source_lock(st, "alpha", wait=0.05):
+            pass
+        res_beta = records.ingest(st, "beta", b'[{"id":"b1","title":"Beta Record"}]')
+        assert res_beta["added"] == 1
+    assert state.find_orphans(st, set())["locks"] == []
+
+    st_pre = st.stat("memories/beta.jsonl")
+    pre_sig = (st_pre.st_mtime_ns, st_pre.st_size, st_pre.st_ino)
+    st.write(
+        "memories/beta.jsonl",
+        b'{"id":"b1","ref":"beta:b1","source":"beta","kind":"memory","title":"Beta Updated","text":""}\n',
+    )
+    index.sync_all(st, "srclock", ["items", "beta"])
+    index.sync_source_delta(
+        st,
+        "srclock",
+        "beta",
+        "memories/beta.jsonl",
+        pre_stat=pre_sig,
+        changed_rows=[],
+        row_offsets={},
+        removed_refs=[],
+        total_count=1,
+        meta_updates={"concurrent_check": "ok"},
+    )
+    assert index.get_meta(st, "concurrent_check") == "ok"
+
+    st.write(
+        "memories/dups.jsonl",
+        b'{"id":"1","ref":"dups:1","source":"dups","kind":"memory","title":"First","text":""}\n'
+        b'{"id":"2","ref":"dups:2","source":"dups","kind":"memory","title":"Second","text":""}\n'
+        b'{"id":"1","ref":"dups:1","source":"dups","kind":"memory","title":"First Updated","text":""}\n',
+    )
+    st.write(
+        "memories/col-a.jsonl",
+        b'{"id":"1","ref":"col-b:1","source":"col-a","kind":"memory","title":"Foreign Collision","text":""}\n',
+    )
+    st.write(
+        "memories/col-b.jsonl",
+        b'{"id":"1","ref":"col-b:1","source":"col-b","kind":"memory","title":"Native Owner","text":""}\n',
+    )
+    from bf import index_sync
+
+    with monkeypatch.context() as mp:
+        mp.setattr(index_sync, "_CHUNK_SIZE", 2)
+        index.sync_all(st, "srclock", ["items", "beta", "dups", "col-a", "col-b"])
+    con = index.open_readonly(st)
+    assert con is not None
+    try:
+        hit = index.lookup_ref(con, st, "dups:1")
+        assert hit is not None
+        assert hit["title"] == "First Updated"
+        row_cnt = con.execute("SELECT record_count FROM sources WHERE source = 'dups'").fetchone()
+        assert row_cnt is not None
+        assert int(row_cnt[0]) == 2
+        hit_col = index.lookup_ref(con, st, "col-b:1")
+        assert hit_col is not None
+        assert hit_col["title"] == "Native Owner"
+    finally:
+        con.close()
+
+
+def test_memories_private_modes_under_default_umask(tmp_path: Path) -> None:
+    """`bf init`, `bf build`, and `bf ingest` create `memories/` as `0700` and JSONL files as `0600` under umask 0022."""
+    prev_umask = os.umask(0o022)
+    try:
+        # 1. `init_brain` creates memories/ at 0700 and memories/_notes.jsonl at 0600.
+        inited = tmp_path / "inited"
+        engine.init_brain(inited, name="priv-init")
+        assert stat.S_IMODE((inited / "memories").stat().st_mode) == 0o700
+        assert stat.S_IMODE((inited / "memories" / "_notes.jsonl").stat().st_mode) == 0o600
+
+        # 2. `bf build` creates missing memories/ at 0700 and writes _notes.jsonl at 0600.
+        built = tmp_path / "built"
+        built.mkdir()
+        (built / "bf.yaml").write_text(f"version: {models.FORMAT}\nname: priv-build\ndescription: d\nloops: {{}}\n")
+        (built / "concepts").mkdir()
+        (built / "concepts" / "a.md").write_text(
+            "---\ntype: concept\ntitle: A\ndescription: A\nstatus: draft\n---\nBody\n"
+        )
+        st_built = Store(built)
+        assert engine.build(st_built)["ok"]
+        assert stat.S_IMODE((built / "memories").stat().st_mode) == 0o700
+        assert stat.S_IMODE((built / "memories" / "_notes.jsonl").stat().st_mode) == 0o600
+
+        # 3. `bf ingest` creates missing memories/ at 0700 and writes <source>.jsonl at 0600.
+        ingested = tmp_path / "ingested"
+        ingested.mkdir()
+        (ingested / "bf.yaml").write_text(f"version: {models.FORMAT}\nname: priv-ingest\ndescription: d\nloops: {{}}\n")
+        st_ing = Store(ingested)
+        assert records.ingest(st_ing, "demo", b'[{"id":"1","title":"One","text":"secret"}]')["ok"]
+        assert stat.S_IMODE((ingested / "memories").stat().st_mode) == 0o700
+        assert stat.S_IMODE((ingested / "memories" / "demo.jsonl").stat().st_mode) == 0o600
+
+        # 4. Existing 0755 memories/ directory remains readable/writable while newly written JSONL files stay 0600.
+        (ingested / "memories").chmod(0o755)
+        assert records.ingest(st_ing, "demo", b'[{"id":"2","title":"Two","text":"secret"}]')["ok"]
+        assert stat.S_IMODE((ingested / "memories" / "demo.jsonl").stat().st_mode) == 0o600
+    finally:
+        os.umask(prev_umask)

@@ -38,7 +38,17 @@ def test_nav_lists_every_page_once_and_only_site_pages() -> None:
 def test_llms_index_lists_every_guide_in_nav_order_with_its_description() -> None:
     sections = PROJECT["plugins"]["llmstxt"]["sections"]
     listed = [entry for entries in sections.values() for entry in entries]
-    non_guides = {"changelog.md", "third-party-notices.md", "license.md"}
+    non_guides = {"changelog.md", "license.md"}
     guides = [page for page in pages(PROJECT["nav"]) if page not in non_guides]
     assert [next(iter(entry)) for entry in listed] == guides
     assert [next(iter(entry.values())) for entry in listed] == [description(page) for page in guides]
+
+
+def test_docs_repo_links_resolve_to_this_checkout() -> None:
+    repo_link = re.compile(
+        r"https://(?:github\.com/fmind/brain-framework/(?:blob|tree)/main|raw\.githubusercontent\.com/fmind/brain-framework/main)/([^\s)\"'`#?]+)"
+    )
+    for page in sorted(DOCS.rglob("*.md")):
+        for match in repo_link.finditer(page.read_text()):
+            rel = match.group(1).rstrip(".,;:")
+            assert (ROOT / rel).exists(), f"{page.relative_to(ROOT)}: broken repo link {match.group(0)}"

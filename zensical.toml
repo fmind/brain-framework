@@ -2,7 +2,7 @@
 [project]
 site_name = "Brain Framework"
 site_url = "https://fmind.github.io/brain-framework/"
-site_description = "🧠 Brain Framework: from information to informed actions."
+site_description = "Brain Framework: from information to informed actions."
 site_author = "Médéric Hurier"
 copyright = "Copyright &copy; 2026 Médéric Hurier (Fmind)."
 docs_dir = "docs"
@@ -10,32 +10,29 @@ docs_dir = "docs"
 site_dir = "site/brain-framework"
 strict = true
 extra_css = ["stylesheets/fmind.css", "stylesheets/extra.css"]
-extra_javascript = ["javascripts/accessibility.js"]
 repo_url = "https://github.com/fmind/brain-framework"
 repo_name = "fmind/brain-framework"
-# Relative to repo_url; Zensical appends each page's path under docs_dir for the edit and view actions.
+# Relative to repo_url; Zensical appends each page path.
 edit_uri = "edit/main/docs/"
-# Top-level entries render as header tabs; their groups render as sidebar sections.
-# Keep every entry a site page: external URLs carry no outbound marker, so the footer and header own them.
+# Site pages only: external URLs lack outbound markers, so header/footer own them.
 nav = [
   { "Overview" = "index.md" },
   { "Guides" = [
     { "Getting started" = "getting-started.md" },
     { "Authoring" = "authoring.md" },
     { "Retrieval" = "retrieval.md" },
+    { "Loops" = "loops.md" },
     { "Operations" = "operations.md" },
+    { "Security" = "security.md" },
   ] },
   { "Reference" = [
     { "Reference" = "reference.md" },
     { "Changelog" = "changelog.md" },
-  ] },
-  { "Privacy and legal" = [
-    { "Third-party notices" = "third-party-notices.md" },
     { "License" = "license.md" },
   ] },
 ]
 
-# Fail strict builds on every Markdown reference and footnote problem, not only broken links.
+# Fail strict builds on reference and footnote errors, not just broken links.
 [project.validation]
 invalid_links = true
 invalid_link_anchors = true
@@ -51,7 +48,7 @@ custom_dir = "overrides"
 language = "en"
 logo = "assets/brain-framework.svg"
 favicon = "assets/brain-framework.svg"
-# Keep fonts local: Google Fonts would contact a third party on every visit.
+# Keep fonts local (no third-party Google Fonts requests).
 font = false
 features = [
   "content.action.edit",
@@ -113,39 +110,44 @@ link = "https://pypi.org/project/brain-framework/"
 name = "Brain Framework on PyPI"
 
 [project.markdown_extensions]
+admonition = {}
 attr_list = {}
 footnotes = {}
 md_in_html = {}
+tables = {}
 toc.permalink = true
+pymdownx.details = {}
 pymdownx.highlight.line_spans = "__span"
 pymdownx.highlight.pygments_lang_class = true
-# Changelog and license pages include the repository files; a missing file fails the build.
+# Fail build if included repo files (changelog, license) are missing.
 pymdownx.snippets.check_paths = true
 pymdownx.snippets.restrict_base_path = true
 pymdownx.superfences = {}
 
 [project.plugins.redirects]
-# Preserve published URLs: legacy /docs/* paths redirect cleanly to the flattened top-level pages.
-redirect_maps = { "docs/index.md" = "index.md", "docs/getting-started.md" = "getting-started.md", "docs/authoring.md" = "authoring.md", "docs/retrieval.md" = "retrieval.md", "docs/operations.md" = "operations.md", "docs/reference.md" = "reference.md", "docs/agents.md" = "authoring.md", "docs/assist.md" = "retrieval.md", "docs/brain.md" = "authoring.md", "docs/channels.md" = "operations.md#ingest-sensor-records", "docs/checks.md" = "operations.md", "docs/commands.md" = "reference.md", "docs/concepts.md" = "index.md", "docs/configuration.md" = "reference.md", "docs/context-hub.md" = "getting-started.md", "docs/glossary.md" = "index.md", "docs/highlights.md" = "operations.md#ingest-sensor-records", "docs/jobs.md" = "operations.md#ingest-sensor-records", "docs/limits.md" = "operations.md#limits-and-safeguards", "docs/link-reference.md" = "reference.md", "docs/links.md" = "authoring.md#connect-notes-and-records", "docs/mcp.md" = "retrieval.md", "docs/pilot.md" = "getting-started.md", "docs/privacy.md" = "operations.md#privacy-and-security-boundaries", "docs/prompts.md" = "operations.md#ingest-sensor-records", "docs/routines.md" = "operations.md#ingest-sensor-records", "docs/schedule.md" = "operations.md#ingest-sensor-records", "docs/schema.md" = "reference.md#bf-yaml-schema", "docs/search.md" = "retrieval.md", "docs/sensors.md" = "operations.md#ingest-sensor-records", "docs/team.md" = "operations.md#privacy-and-security-boundaries", "docs/troubleshooting.md" = "operations.md", "docs/upgrades.md" = "getting-started.md#upgrade-and-pinned-runtimes" }
+# Redirect legacy /docs/* URLs to flattened top-level pages.
+redirect_maps = { "docs/index.md" = "index.md", "docs/getting-started.md" = "getting-started.md", "docs/authoring.md" = "authoring.md", "docs/retrieval.md" = "retrieval.md", "docs/operations.md" = "operations.md", "docs/reference.md" = "reference.md", "docs/agents.md" = "authoring.md", "docs/assist.md" = "retrieval.md", "docs/brain.md" = "authoring.md", "docs/channels.md" = "loops.md#ingest-sensor-records", "docs/checks.md" = "operations.md", "docs/commands.md" = "reference.md", "docs/concepts.md" = "index.md", "docs/configuration.md" = "reference.md", "docs/context-hub.md" = "getting-started.md", "docs/glossary.md" = "index.md", "docs/highlights.md" = "loops.md#ingest-sensor-records", "docs/jobs.md" = "loops.md#ingest-sensor-records", "docs/limits.md" = "security.md#limits-and-safeguards", "docs/link-reference.md" = "reference.md", "docs/links.md" = "authoring.md#connect-notes-and-records", "docs/mcp.md" = "retrieval.md", "docs/pilot.md" = "getting-started.md", "docs/privacy.md" = "security.md#privacy-and-security-boundaries", "docs/prompts.md" = "loops.md#ingest-sensor-records", "docs/routines.md" = "loops.md#ingest-sensor-records", "docs/schedule.md" = "loops.md#ingest-sensor-records", "docs/schema.md" = "reference.md#bf-yaml-schema", "docs/search.md" = "retrieval.md", "docs/sensors.md" = "loops.md#ingest-sensor-records", "docs/team.md" = "security.md#privacy-and-security-boundaries", "docs/troubleshooting.md" = "operations.md", "docs/upgrades.md" = "operations.md#upgrade-and-pinned-runtimes", "third-party-notices.md" = "license.md" }
 
-# Client-side and offline: the index ships with the site and queries never leave the browser.
+# Offline client-side search; queries never leave the browser.
 [project.plugins.search]
 # Publish llms.txt and llms-full.txt so agents can read the guides as Markdown.
 [project.plugins.llmstxt]
 full_output = "llms-full.txt"
-markdown_description = "Brain Framework (`bf`) keeps a local-first brain built on YAML for config, JSONL for records (`memories/_notes.jsonl` and `memories/<source>.jsonl`), Markdown for humans, and a strictly disposable offset-indexed stdlib SQLite FTS5 cache (`.bf/cache/index.sqlite3`) for ranked offline retrieval alongside rg, jq, and DuckDB. Release notes and upgrade steps are in the [changelog](https://raw.githubusercontent.com/fmind/brain-framework/main/CHANGELOG.md)."
+markdown_description = "Brain Framework (`bf`) turns a plain Git folder into a living second brain for humans and AI coding agents: Markdown notes, flat JSONL memories, ranked offline search, automatic staleness checks, and continuous loops for sensors, daemons, and always-on agents. Release notes and upgrade steps are in the [changelog](https://raw.githubusercontent.com/fmind/brain-framework/main/CHANGELOG.md)."
 
 [project.plugins.llmstxt.sections]
-# Descriptions repeat each page's front matter so agents can choose a page; tests/test_docs.py keeps them in sync.
+# Kept in sync with page front matter by tests/test_docs.py.
 Overview = [
-  { "index.md" = "YAML for config, JSONL for records, Markdown for humans, and a disposable offset-indexed SQLite FTS5 cache for ranked offline retrieval alongside rg, jq, and DuckDB." },
+  { "index.md" = "Turn a plain Git folder into a living second brain for humans and AI coding agents, with offline search, staleness checks, and continuous loops for always-on agents." },
 ]
 Guides = [
-  { "getting-started.md" = "Create a brain, ingest a record, write a Markdown decision with heading anchors and typed links, and search with BM25 bf query, bf read, and bf review." },
-  { "authoring.md" = "Write YAML-frontmatter Markdown with CommonMark attr_list metadata, connect notes and brains with universal refs and bf:// URLs, and add optional JSON Schemas in schemas/." },
-  { "retrieval.md" = "Orient with bf status and bf review, resolve universal refs with bf read, and search ranked BM25 results and backlinks across memories/ with bf query, rg, jq, DuckDB, and bf check." },
-  { "operations.md" = "Compose explicit, least-privilege loops with per-loop env_from allowlists, per-trigger windows, stdout/stderr JSONL streams, when triggers, and bf watch." },
+  { "getting-started.md" = "Install bf, initialize a brain, link a Markdown decision to a source record, catch stale evidence with bf review, and connect your AI coding agent." },
+  { "authoring.md" = "Organize notes in concepts, projects, and actions, add frontmatter and freshness timers, link evidence with anchors, and validate with bf build and bf check." },
+  { "retrieval.md" = "Orient with bf status and bf review, search ranked notes and backlinks with bf query, read exact sections with bf read, and analyze flat JSONL with jq and DuckDB." },
+  { "loops.md" = "Write small sensor scripts, trigger routines and always-on agents from schedules, events, or daemons, and coordinate concurrency pools in bf.yaml." },
+  { "operations.md" = "Supervise loops 24/7 with bf watch, pause or inspect live runs, forget records cleanly, upgrade versions, and recover stuck state or stale caches." },
+  { "security.md" = "Understand Brain Framework's fail-closed trust boundaries, per-loop secret allowlists, filesystem confinement, untrusted-evidence handling, and resource limits." },
 ]
 Reference = [
-  { "reference.md" = "Complete contract lookup for bf CLI commands, exit codes, 3x3 brain layout, bf.yaml v19, and published JSON Schemas." },
+  { "reference.md" = "Fast contract lookup for bf CLI commands, exit codes, brain layout, loop environment variables, security limits, bf.yaml v20, and published JSON Schemas." },
 ]

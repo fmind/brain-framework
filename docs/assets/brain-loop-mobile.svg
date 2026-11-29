@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="380" height="848" viewBox="0 0 380 848" role="img" aria-labelledby="title desc">
+<title id="title">The Brain Framework loop</title>
+<desc id="desc">Five steps run in a vertical loop: perceive, normalize, connect, act, and learn. Sensors and daemons perceive signals from your tools into a brain folder you own. bf.yaml normalizes notes, search, concurrency, and loops; memories, projects, concepts, and actions connect into a knowledge graph. Coding harnesses (Claude Code, Codex, GitHub Copilot, Antigravity, Gemini CLI, OpenCode) plus routines and custom agents query and read context, act via your CLIs, APIs, MCP servers, and browsers, and write outcomes back to the brain.</desc>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#174EA6"/></marker>
+<style>
+text { font-family: "Google Sans", "Google Sans Text", Roboto, "Segoe UI", Helvetica, Arial, sans-serif; fill: #202124; }
+.code { font-family: "Google Sans Code", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+.label { font-size: 14px; font-weight: 600; fill: #595D62; }
+.chip { fill: #F1F3F4; }
+.chip-text { font-size: 13px; }
+.muted { font-size: 12.5px; fill: #595D62; }
+.folder { font-size: 14px; font-weight: 700; fill: #174EA6; }
+.step { fill: #174EA6; }
+.step-text { font-size: 13px; font-weight: 700; fill: #FFFFFF; }
+.verb { font-size: 13.5px; font-weight: 700; fill: #174EA6; }
+.flow { fill: none; stroke: #174EA6; stroke-width: 2; }
+.edge { stroke: #4285F4; stroke-width: 1.5; }
+</style>
+</defs>
+<rect x="1" y="1" width="378" height="846" rx="16" fill="#FFFFFF" stroke="#9AA0A6"/>
+
+<!-- Band 1: Your tools -->
+<text class="label" x="176" y="34" text-anchor="middle">Your tools</text>
+<g text-anchor="middle">
+<rect class="chip" x="18" y="48" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="70">Mail &amp; Calendar</text>
+<rect class="chip" x="182" y="48" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="70">Docs &amp; Chat</text>
+<rect class="chip" x="18" y="90" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="112">GitHub &amp; Jira</text>
+<rect class="chip" x="182" y="90" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="112">Cloud &amp; Alerts</text>
+<rect class="chip" x="18" y="132" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="154">Feeds &amp; Releases</text>
+<rect class="chip" x="182" y="132" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="154">Agent sessions</text>
+</g>
+
+<!-- Step 1: Perceive -->
+<line class="flow" x1="176" y1="172" x2="176" y2="218" marker-end="url(#arrow)"/>
+<circle class="step" cx="88" cy="195" r="11"/><text class="step-text" x="88" y="199.5" text-anchor="middle">1</text>
+<text class="verb" x="104" y="199.5">perceive</text>
+<text class="muted" x="188" y="199.5">sensors &amp; daemons</text>
+
+<!-- Band 2: Your brain -->
+<text class="label" x="176" y="242" text-anchor="middle">Your brain (a folder you own)</text>
+<rect x="18" y="254" width="316" height="296" rx="14" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+<rect x="34" y="274" width="284" height="54" rx="10" fill="#FEEFC3" stroke="#E37400"/>
+<text class="code" x="176" y="297" text-anchor="middle" style="font-size:15px;font-weight:700">bf.yaml</text>
+<text class="muted" x="176" y="317" text-anchor="middle">notes, search, concurrency, loops</text>
+<rect x="47" y="266" width="84" height="16" fill="#FFFFFF"/><text class="verb" x="51" y="278.5">normalize</text>
+<circle class="step" cx="34" cy="274" r="11"/><text class="step-text" x="34" y="278.5" text-anchor="middle">2</text>
+
+<g text-anchor="middle">
+<rect x="34" y="340" width="136" height="52" rx="10" fill="#D2E3FC"/><text class="code folder" x="102" y="362">memories/</text><text class="muted" x="102" y="381">evidence records</text>
+<rect x="182" y="340" width="136" height="52" rx="10" fill="#D2E3FC"/><text class="code folder" x="250" y="362">projects/</text><text class="muted" x="250" y="381">goals &amp; decisions</text>
+<rect x="34" y="402" width="136" height="52" rx="10" fill="#D2E3FC"/><text class="code folder" x="102" y="424">concepts/</text><text class="muted" x="102" y="443">reusable lessons</text>
+<rect x="182" y="402" width="136" height="52" rx="10" fill="#D2E3FC"/><text class="code folder" x="250" y="424">actions/</text><text class="muted" x="250" y="443">work sessions</text>
+</g>
+
+<!-- Graph + Step 3: Connect -->
+<g>
+<line class="edge" x1="214" y1="490" x2="156" y2="474"/>
+<line class="edge" x1="214" y1="490" x2="162" y2="508"/>
+<line class="edge" x1="214" y1="490" x2="268" y2="472"/>
+<line class="edge" x1="214" y1="490" x2="264" y2="508"/>
+<line class="edge" x1="156" y1="474" x2="162" y2="508"/>
+<line class="edge" x1="268" y1="472" x2="300" y2="490"/>
+<line class="edge" x1="264" y1="508" x2="300" y2="490"/>
+<circle cx="214" cy="490" r="9" fill="#174EA6"/>
+<circle cx="156" cy="474" r="5.5" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+<circle cx="162" cy="508" r="5.5" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+<circle cx="268" cy="472" r="5.5" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+<circle cx="264" cy="508" r="5.5" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+<circle cx="300" cy="490" r="5.5" fill="#FFFFFF" stroke="#174EA6" stroke-width="2"/>
+</g>
+<circle class="step" cx="50" cy="490" r="11"/><text class="step-text" x="50" y="494.5" text-anchor="middle">3</text>
+<text class="verb" x="66" y="494.5">connect</text>
+<text class="muted" x="176" y="536" text-anchor="middle">knowledge graph, offline search, Git</text>
+
+<!-- Query / Read and Step 5: Learn -->
+<line class="flow" x1="120" y1="556" x2="120" y2="604" marker-end="url(#arrow)"/>
+<text class="muted" x="108" y="584" text-anchor="end">query &amp; read</text>
+
+<line class="flow" x1="214" y1="604" x2="214" y2="556" marker-end="url(#arrow)"/>
+<circle class="step" cx="236" cy="574" r="11"/><text class="step-text" x="236" y="578.5" text-anchor="middle">5</text>
+<text class="verb" x="252" y="578.5">learn</text>
+<text class="muted" x="226" y="596">write back</text>
+
+<!-- Band 3: Routines & agents -->
+<text class="label" x="176" y="628" text-anchor="middle">Routines &amp; agents</text>
+<text class="muted" x="176" y="646" text-anchor="middle">bf CLI, watch, skills, rg, jq</text>
+<g text-anchor="middle">
+<rect class="chip" x="18" y="658" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="680">Claude Code</text>
+<rect class="chip" x="182" y="658" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="680">Codex</text>
+<rect class="chip" x="18" y="700" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="722">GitHub Copilot</text>
+<rect class="chip" x="182" y="700" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="722">Antigravity</text>
+<rect class="chip" x="18" y="742" width="152" height="34" rx="17"/><text class="chip-text" x="94" y="764">Gemini CLI</text>
+<rect class="chip" x="182" y="742" width="152" height="34" rx="17"/><text class="chip-text" x="258" y="764">Custom agents</text>
+</g>
+
+<!-- Step 4: Act (return loop along right gutter back into Your tools) -->
+<path class="flow" d="M176 782 V796 H356 V107 H340" marker-end="url(#arrow)"/>
+<circle class="step" cx="34" cy="822" r="11"/><text class="step-text" x="34" y="826.5" text-anchor="middle">4</text>
+<text x="52" y="826.5" style="font-size:13px"><tspan class="verb" style="font-size:13px">act</tspan> via CLIs, APIs, MCP, and browsers</text>
+</svg>

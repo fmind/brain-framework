@@ -19,6 +19,8 @@ _CORE = (
     ("int", r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$", list("-+0123456789")),
     ("float", _FLOAT_RE, list("-+.0123456789")),
 )
+_MAX_DEPTH = 32
+_MAX_NODES = 20_000
 
 
 def _integer(loader: SafeConstructor, node: ScalarNode) -> int:
@@ -53,89 +55,90 @@ def _mapping(loader: SafeConstructor, node: MappingNode) -> dict[str, object]:
     return out
 
 
+def _attach_node(stack: list[list[Any]], node: Node) -> Node | None:
+    if not stack:
+        return node
+    frame = stack[-1]
+    if frame[0] == "seq":
+        frame[1].value.append(node)
+    elif frame[2] is None:
+        frame[2] = node
+    else:
+        frame[1].value.append((frame[2], node))
+        frame[2] = None
+    return None
+
+
+def _resolve_tag(loader: Any, ev: Any, node_cls: Any, value: Any) -> Any:
+    tag = ev.tag
+    return loader.resolve(node_cls, value, ev.implicit) if tag is None or tag == "!" else tag
+
+
+def _step_compose(loader: Any, ev: Any, stack: list[list[Any]], nodes: int) -> tuple[Node | None, int]:
+    import yaml
+    import yaml.composer
+
+    if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None):
+        raise _YamlLimitError("YAML anchors and aliases are not supported")
+    if isinstance(ev, yaml.ScalarEvent):
+        if (nodes := nodes + 1) > _MAX_NODES:
+            raise _YamlLimitError("YAML structure exceeds its limit")
+        tag = _resolve_tag(loader, ev, yaml.ScalarNode, ev.value)
+        return _attach_node(stack, yaml.ScalarNode(tag, ev.value, ev.start_mark, ev.end_mark, style=ev.style)), nodes
+    if isinstance(ev, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+        if (nodes := nodes + 1) > _MAX_NODES or len(stack) + 1 > _MAX_DEPTH:
+            raise _YamlLimitError("YAML structure exceeds its limit")
+        is_seq = isinstance(ev, yaml.SequenceStartEvent)
+        node_cls = yaml.SequenceNode if is_seq else yaml.MappingNode
+        tag = _resolve_tag(loader, ev, node_cls, None)
+        node = node_cls(tag, [], ev.start_mark, None, flow_style=ev.flow_style)
+        stack.append(["seq", node] if is_seq else ["map", node, None])
+        return None, nodes
+    if isinstance(ev, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
+        frame = stack.pop()
+        frame[1].end_mark = ev.end_mark
+        return _attach_node(stack, frame[1]), nodes
+    raise yaml.composer.ComposerError(None, None, "unexpected YAML event", ev.start_mark)
+
+
+def _compose_strict_document(loader: Any) -> Node | None:
+    """Iteratively compose one YAML document from libyaml/Python events without anchors, aliases, or deep nesting."""
+    import yaml
+    import yaml.composer
+
+    ev = loader.get_event()  # StreamStartEvent
+    if isinstance(ev, yaml.StreamEndEvent):
+        return None
+    ev = loader.get_event()
+    if isinstance(ev, yaml.StreamEndEvent):
+        return None
+    if not isinstance(ev, yaml.DocumentStartEvent):
+        raise yaml.composer.ComposerError(None, None, "expected document start", ev.start_mark)
+
+    root: Node | None = None
+    stack: list[list[Any]] = []
+    nodes = 0
+    while not isinstance(ev := loader.get_event(), yaml.DocumentEndEvent):
+        attached, nodes = _step_compose(loader, ev, stack, nodes)
+        if attached is not None:
+            root = attached
+
+    tail = loader.get_event()
+    if not isinstance(tail, yaml.StreamEndEvent):
+        raise yaml.composer.ComposerError(None, None, "expected a single document in the stream", tail.start_mark)
+    return root
+
+
 @cache
 def _strict_loader() -> type[Any]:
     import yaml
-    import yaml.composer
     import yaml.resolver
 
     base: type[Any] = getattr(yaml, "CSafeLoader", None) or yaml.SafeLoader
 
     class _StrictLoader(base):  # type: ignore[valid-type, misc]
         def compose_strict_document(self) -> Node | None:
-            """Iteratively compose one YAML document from libyaml/Python events without anchors, aliases, or deep nesting."""
-            ev = self.get_event()  # StreamStartEvent
-            if isinstance(ev, yaml.StreamEndEvent):
-                return None
-            ev = self.get_event()
-            if isinstance(ev, yaml.StreamEndEvent):
-                return None
-            if not isinstance(ev, yaml.DocumentStartEvent):
-                raise yaml.composer.ComposerError(None, None, "expected document start", ev.start_mark)
-
-            root: Node | None = None
-            stack: list[list[Any]] = []
-            nodes = 0
-
-            def attach(node: Node) -> None:
-                nonlocal root
-                if not stack:
-                    root = node
-                    return
-                frame = stack[-1]
-                if frame[0] == "seq":
-                    frame[1].value.append(node)
-                elif frame[2] is None:
-                    frame[2] = node
-                else:
-                    frame[1].value.append((frame[2], node))
-                    frame[2] = None
-
-            while True:
-                ev = self.get_event()
-                if isinstance(ev, yaml.DocumentEndEvent):
-                    break
-                if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None):
-                    raise _YamlLimitError("YAML anchors and aliases are not supported")
-                if isinstance(ev, yaml.ScalarEvent):
-                    nodes += 1
-                    if nodes > 20_000:
-                        raise _YamlLimitError("YAML structure exceeds its limit")
-                    tag = ev.tag
-                    if tag is None or tag == "!":
-                        tag = self.resolve(yaml.ScalarNode, ev.value, ev.implicit)
-                    attach(yaml.ScalarNode(tag, ev.value, ev.start_mark, ev.end_mark, style=ev.style))
-                elif isinstance(ev, yaml.SequenceStartEvent):
-                    nodes += 1
-                    if len(stack) + 1 > 32 or nodes > 20_000:
-                        raise _YamlLimitError("YAML structure exceeds its limit")
-                    tag = ev.tag
-                    if tag is None or tag == "!":
-                        tag = self.resolve(yaml.SequenceNode, None, ev.implicit)
-                    stack.append(["seq", yaml.SequenceNode(tag, [], ev.start_mark, None, flow_style=ev.flow_style)])
-                elif isinstance(ev, yaml.MappingStartEvent):
-                    nodes += 1
-                    if len(stack) + 1 > 32 or nodes > 20_000:
-                        raise _YamlLimitError("YAML structure exceeds its limit")
-                    tag = ev.tag
-                    if tag is None or tag == "!":
-                        tag = self.resolve(yaml.MappingNode, None, ev.implicit)
-                    stack.append(
-                        ["map", yaml.MappingNode(tag, [], ev.start_mark, None, flow_style=ev.flow_style), None]
-                    )
-                elif isinstance(ev, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
-                    frame = stack.pop()
-                    frame[1].end_mark = ev.end_mark
-                    attach(frame[1])
-                else:
-                    raise yaml.composer.ComposerError(None, None, "unexpected YAML event", ev.start_mark)
-
-            tail = self.get_event()
-            if not isinstance(tail, yaml.StreamEndEvent):
-                raise yaml.composer.ComposerError(
-                    None, None, "expected a single document in the stream", tail.start_mark
-                )
-            return root
+            return _compose_strict_document(self)
 
     _StrictLoader.yaml_implicit_resolvers = {}
     for tag, pat, first in _CORE:

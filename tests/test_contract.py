@@ -16,7 +16,7 @@ import pytest
 from bf.schemas import Kind, document
 
 CONTRACT = Path(__file__).parent / "contract"
-# The comparison follows these keywords itself; titles, descriptions, defaults and examples accept or reject nothing.
+# Keywords handled below; titles, descriptions, defaults, and examples never affect validation.
 FOLLOWED = {
     "$defs",
     "$ref",
@@ -35,8 +35,7 @@ FOLLOWED = {
     "title",
     "type",
 }
-# Other keywords fail closed: only a raised upper bound, a lowered lower bound or a dropped bound, pattern or format
-# keeps a file accepting every value. Any other change, such as to `not` or `allOf`, waits for a major release.
+# Other keywords fail closed: only looser bounds or dropped format/pattern stay compatible.
 UPPER = {"exclusiveMaximum", "maxItems", "maxLength", "maxProperties", "maximum"}
 LOWER = {"exclusiveMinimum", "minItems", "minLength", "minProperties", "minimum"}
 
@@ -47,7 +46,7 @@ def _resolve(schema: dict, root: dict) -> dict:
         node: object = root
         for part in schema["$ref"].removeprefix("#/").split("/"):
             node = node[part]  # type: ignore[index]
-        # A keyword beside a `$ref` applies too, such as a bound on a referenced type.
+        # Sibling keywords beside $ref still apply.
         schema = {**cast(dict, node), **{key: value for key, value in schema.items() if key != "$ref"}}
     return schema
 
@@ -61,34 +60,8 @@ def _values(schema: dict) -> set[str] | None:
     return None
 
 
-def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, path: str) -> list[str]:
-    """Where `new` breaks what `old` promised: a file loses an accepted form."""
-    if isinstance(old, bool) or isinstance(new, bool):
-        if old == new or new is True:
-            return []
-        return [f"{path}: boolean schema changed"]
-    old, new = _resolve(old, old_root), _resolve(new, new_root)
-    # A value that gains alternatives, such as a map made nullable, with only annotations beside them, keeps a file's
-    # promises when one alternative keeps them all.
-    if (
-        new.get("anyOf")
-        and not (old.get("anyOf") or old.get("oneOf"))
-        and new.keys() - {"anyOf", "default", "description", "examples", "title"} == set()
-        and not all(_breaks(old, option, old_root, new_root, path) for option in new["anyOf"])
-    ):
-        return []
-    problems = []
-    # A file may drop its type and accept any value.
-    if old.get("type") != new.get("type") and new.get("type") is not None:
-        problems.append(f"{path}: type {old.get('type')} became {new.get('type')}")
-    before, after = _values(old), _values(new)
-    # A file value that starts listing its values, with a const or an enum, rejects every other value of its type;
-    # one that stops listing them accepts every value of its type.
-    if after is not None and (before is None or not before <= after):
-        problems.append(f"{path}: accepted values narrowed")
-    if gained := set(new.get("required", [])) - set(old.get("required", [])):
-        problems.append(f"{path}: newly required {sorted(gained)}")
-    # Named fields, and the entries of maps such as `loops`, whose keys match a pattern.
+def _breaks_mappings(old: dict, new: dict, old_root: dict, new_root: dict, path: str) -> list[str]:
+    problems: list[str] = []
     for keyword in ("properties", "patternProperties"):
         for key, value in old.get(keyword, {}).items():
             if key not in new.get(keyword, {}):
@@ -102,27 +75,32 @@ def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, 
         if isinstance(was, dict) and isinstance(now, dict):
             problems.extend(_breaks(was, now, old_root, new_root, f"{path}[{key}]"))
         elif was is not False and now is not True and was != now:
-            # Absent or true accepts any item or extra key and false none: a file's schema may only move toward true.
+            # Absent or true accepts any value, false none; schemas may only move toward true.
             problems.append(f"{path}: {key} narrowed")
+    return problems
+
+
+def _breaks_alternatives(old: dict, new: dict, old_root: dict, new_root: dict, path: str) -> list[str]:
+    problems: list[str] = []
     alternatives = new.get("oneOf", []) + new.get("anyOf", [])
     originals = old.get("oneOf", []) + old.get("anyOf", [])
-    # A file value that gains alternatives, such as one made nullable, must still match one of them.
+    # Newly added alternatives must still accept every previously valid value.
     if (
         alternatives
         and not originals
         and all(_breaks(old, option, old_root, new_root, path) for option in alternatives)
     ):
         problems.append(f"{path}: accepted values narrowed")
-    # Exactly one alternative of a file's `oneOf` may match, so a new one that also matches an old value rejects it.
+    # oneOf requires exactly one match, so a new branch can break previously valid values.
     if len(new.get("oneOf", [])) > len(old.get("oneOf", [])):
         problems.append(f"{path}: new oneOf alternatives")
-    # So does a released one that accepts more: compared backwards, it must still accept all its new form does.
+    # Widening an existing oneOf branch can also create ambiguous matches.
     problems.extend(
         f"{path}.alternative[{index}]: oneOf alternative widened"
         for index, (was, now) in enumerate(zip(old.get("oneOf", []), new.get("oneOf", []), strict=False))
         if _breaks(now, was, new_root, old_root, path)
     )
-    # A value that drops its alternatives, as when `Model | None` becomes `Model`, is its own remaining alternative.
+    # Dropping alternatives (e.g. Model | None -> Model) leaves new as the sole branch.
     remaining = alternatives or [new]
     for index, option in enumerate(originals):
         title = _resolve(option, old_root).get("title")
@@ -135,6 +113,34 @@ def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, 
             problems.append(f"{path}.alternative[{index}] {title}: removed")
         else:
             problems.extend(_breaks(option, match, old_root, new_root, f"{path}.{title}"))
+    return problems
+
+
+def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, path: str) -> list[str]:
+    """Where `new` breaks what `old` promised: a file loses an accepted form."""
+    if isinstance(old, bool) or isinstance(new, bool):
+        return [] if (old == new or new is True) else [f"{path}: boolean schema changed"]
+    old, new = _resolve(old, old_root), _resolve(new, new_root)
+    # Adding alternatives (e.g. nullable) stays compatible if one branch keeps old guarantees.
+    if (
+        new.get("anyOf")
+        and not (old.get("anyOf") or old.get("oneOf"))
+        and new.keys() - {"anyOf", "default", "description", "examples", "title"} == set()
+        and not all(_breaks(old, option, old_root, new_root, path) for option in new["anyOf"])
+    ):
+        return []
+    problems: list[str] = []
+    # Dropping type widens to any value.
+    if old.get("type") != new.get("type") and new.get("type") is not None:
+        problems.append(f"{path}: type {old.get('type')} became {new.get('type')}")
+    before, after = _values(old), _values(new)
+    # Adding const/enum narrows accepted values; dropping them widens.
+    if after is not None and (before is None or not before <= after):
+        problems.append(f"{path}: accepted values narrowed")
+    if gained := set(new.get("required", [])) - set(old.get("required", [])):
+        problems.append(f"{path}: newly required {sorted(gained)}")
+    problems.extend(_breaks_mappings(old, new, old_root, new_root, path))
+    problems.extend(_breaks_alternatives(old, new, old_root, new_root, path))
     for key in sorted((old.keys() | new.keys()) - FOLLOWED):
         was, now = old.get(key), new.get(key)
         widened = (now is None and key in UPPER | LOWER | {"format", "pattern"}) or (

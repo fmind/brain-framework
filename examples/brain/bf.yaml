@@ -1,47 +1,32 @@
 # yaml-language-server: $schema=https://fmind.github.io/brain-framework/bf.schema.json
-# https://fmind.github.io/brain-framework/reference/
-version: 19
+version: 20
 name: example
-description: Runnable example brain with offline sensors, routines, and loops.
+description: Offline example brain showcasing notes, continuous loops, schemas, and evals.
 timezone: UTC
 concurrency:
   default: 4
   agents: 2
-  interactive: 2
 env:
-  EXAMPLE_MODE: "local"
+  EXAMPLE_MODE: local
 loops:
-  demo:
-    description: Snapshot fictional evidence records from the local demo sensor.
+  issues:
+    description: Snapshot fictional issue tracker records from fixtures/issues.json.
     when: 1h
     ingest: snapshot
-  usage-demo:
-    description: Snapshot fictional FinOps telemetry records into memories/usage-demo.jsonl with schemas/usages.json.
-    when: 1d
-    ingest:
-      mode: snapshot
-      schema: usages
-  weekly-review:
-    description: Save a weekly summary of notes, records, and open tasks into memories/weekly-review.jsonl.
-    when: "0 8 * * 0"
+  digest:
+    description: Summarize compiled notes, memories, and open tasks into memories/digest.jsonl.
+    when: "0 8 * * 1"
     ingest: snapshot
-  local:
-    description: Stream local inbox messages as loop.message events.
-    when: daemon
-    run: [python3, routines/local.py, listen]
+  inbox:
+    description: Passive offline daemon forwarding JSONL lines appended to its state inbox file as loop.message events.
+    mode: daemon
     emit: loop.message
-    enabled: false
-  assistant:
-    description: Run a scheduled or chat-triggered digest assistant (agents/assistant.py).
+  triage:
+    description: Run hourly checks and react to loop.message events using prompts/triage.md, emitting triage.done.
     pool: agents
-    timeout: 15m
-    window:
-      backfill: 1d
+    timeout: 5m
     when:
-      - 1d
-      - cron: "0 8 * * 1"
-        backfill: 1w
+      - every: 1h
       - event:
           kind: loop.message
-          source: local
-    enabled: false
+    emit: triage.done

@@ -4,6 +4,31 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.0.0](https://github.com/fmind/brain-framework/releases/tag/v35.0.0) - 2026-11-29
+
+A major release bumping the brain format to `version: 20` with explicit loop `mode: cycle | daemon`, scoped `bf check --only`, unified `bf status --loops` `reasons`, and `bf emit` `mode`, alongside read-only `bf state show LOOP`, private `0700`/`0600` `memories/` permissions, offline `jsonschema-rs` validation, OpenSpec behavioral contracts, and a streamlined single-brain example and documentation suite. Authored Markdown notes and JSONL memories remain compatible without rebuilding; follow the short upgrade steps below.
+
+### Breaking changes
+
+- **Brain format bumped to `version: 20`: explicit loop `mode: cycle | daemon`, scoped `bf check --only`, unified loop `reasons`, and `bf emit` `mode`.**
+  - **`bf.yaml` loop lifecycle (`mode: cycle | daemon`)**: replaced `when: daemon` with explicit `mode: daemon` (default `cycle`), keeping `when:` strictly for cycle triggers and forbidding `when:`, `window:`, `ingest:`, `timeout:`, and `pool:` on daemon loops with localized `property is forbidden` schema diagnostics.
+  - **Scoped validation (`bf check --only`)**: replaced `--notes` and `"notes_only"` JSON boolean with `--only config|loops|notes|memories`, `"scope": "all" | "config" | "loops" | "notes" | "memories"`, nullable skipped `counts`, and lazy `.forgotten` loading on `--only notes`.
+  - **Unified status health & emit mode**: replaced scattered `crashed`, `degraded`, and `overdue` booleans on `bf status --loops` with an ordered `"reasons": [...]` list (`failed`, `crashed`, `events_missed`, `degraded`, `overdue`; omitted when healthy, paused, or disabled) matching `attention[].reason` and `bf review`; replaced `"scheduled": true` on `bf emit` JSON output with `"mode": "event" | "timer"`.
+  - **Manual upgrade from `v34.x`**: in `bf.yaml`, update `version: 19` to `version: 20` and change any `when: daemon` loop entry to `mode: daemon`; update scripts or CI invoking `bf check --notes` to `bf check --only notes`, and update JSON consumers reading `notes_only`, `scheduled`, or loop `crashed`/`degraded`/`overdue` booleans to `scope`, `mode`, and `reasons`; then run `bf check`.
+
+### Added
+
+- **Read-only single-loop checkpoint inspection (`bf state show LOOP`).** Inspect any loop declared in `bf.yaml` (enabled, disabled, or daemon) in O(1) via a single confined read of `.bf/state/<loop>.json` without mutating disk or scanning notes, memories, events, or logs. Returns normalized checkpoint JSON (`ok`, `brain`, `loop`, `exists`, `state` with `last_success`, `last_end`, `last_run`, and live `paused` / `paused_until`), deterministic `"exists": false` idle defaults when absent, exit `2` on invalid or unknown loop names (before brain I/O for invalid syntax), and fail-closed exit `1` on corrupt, non-object, oversized, or unsafe state files.
+- **Behavioral OpenSpec contracts (`openspec/specs/`).** Added 11 concise `SHALL`/`MUST` technical domain specifications validated strictly in `mise run check:specs`.
+
+### Fixed
+
+- **Enforce private `0700`/`0600` permissions on `memories/`.** `bf init`, `bf build`, and `bf ingest` now create `memories/` with mode `0700` and write `memories/*.jsonl` files atomically with mode `0600`, aligning new and rewritten memory files with private `logs/` and `.bf/` permissions (pre-existing `0755` folders stay readable; run `chmod 700 memories && chmod 600 memories/*.jsonl` to tighten existing files immediately).
+
+### Changed
+
+- **Offline `jsonschema-rs` validation, streamlined docs, and single runnable `examples/brain/`.** Replaced `jsonschema` with `jsonschema-rs` (strictly offline with linear regex size bounds and secret masking), reorganized large internal `src/bf/` modules into focused helpers, added dedicated `docs/loops.md` and `docs/security.md` guides, and consolidated repo examples into one offline `examples/brain/`.
+
 ## [v34.1.0](https://github.com/fmind/brain-framework/releases/tag/v34.1.0) - 2026-11-28
 
 A minor release adding a zero-`termios`, failure-first live status screen to `bf watch` and read-only `bf status --watch`, a reproducible terminal demo in `README.md`, grouped Core/Automation CLI help and progressive onboarding docs, a per-loop lock-probe contention fix, and internal runtime deduplication. The brain format (`version: 19`), `bf.yaml`, published JSON Schemas, and existing JSON/JSONL CLI outputs are unchanged; no upgrade step is needed from `v34.0.2`.

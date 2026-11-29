@@ -2,55 +2,56 @@
 
 from __future__ import annotations
 
-import errno
-import fcntl
 import os
-import random
-import re
 import stat
 import threading
-import time
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from bf.models import DEFAULT_NOTES, MAX_FILE, MAX_FILES, NAME_RE, NOTES_FILE, RESERVED_SOURCES, BusyError, Error
+from bf.models import DEFAULT_NOTES, MAX_FILE, MAX_FILES, NAME_RE, NOTES_FILE, RESERVED_SOURCES, Error
+from bf.storage_fs import (
+    DIR_FLAGS as _DIR,
+)
+from bf.storage_fs import (
+    LINKED as LINKED,
+)
+from bf.storage_fs import (
+    UNNAMED,
+    acquire_lock_fd,
+    append_to_fd,
+    atomic_replace,
+    iter_lines_fd,
+    open_dir_chain,
+    open_private_dir_fd,
+    probe_lock_fd,
+    read_fd,
+    remove_tree_fd,
+    scan_dir_entries,
+    shown_unsafe_name,
+    unlink_lock_fd,
+)
+from bf.storage_fs import (
+    WRITE_BUSY as _WRITE_BUSY,
+)
+from bf.storage_fs import (
+    expand as expand,
+)
+from bf.storage_fs import (
+    memory_file as memory_file,
+)
+from bf.storage_fs import (
+    open_regular as open_regular,
+)
+from bf.storage_fs import (
+    relative as relative,
+)
+from bf.storage_fs import (
+    tail_lines as tail_lines,
+)
 
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_TEMPORARY = re.compile(r"\.write-[0-9a-f]{32}")
-UNNAMED = "file name is not valid UTF-8 or contains a backslash; rename it"
-LINKED = "symlinks are not followed; replace the link with the file or folder itself"
-_WRITE_BUSY = "another writer is active for this brain; retry after it finishes"
 _LOG_LOCK = threading.Lock()
 _LOG_APPENDS: dict[tuple[Path, str], int] = {}
-
-
-def _shown(name: str) -> str | None:
-    try:
-        name.encode("utf-8")
-    except UnicodeEncodeError:
-        return os.fsencode(name).decode("utf-8", "backslashreplace")
-    return name if "\\" in name else None
-
-
-def relative(value: str) -> tuple[str, ...]:
-    """Validate and split a normalized brain-relative path."""
-    parts = value.split("/")
-    if any(p in {"", ".", ".."} for p in parts) or "\x00" in value or "\\" in value:
-        raise Error("expected a normalized brain-relative path")
-    return tuple(parts)
-
-
-def open_regular(dir_fd: int, leaf: str, name: str, flags: int = os.O_RDONLY, mode: int = 0o600) -> int:
-    """Open `leaf` under `dir_fd` with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, failing closed on symlinks/specials."""
-    try:
-        return os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, mode, dir_fd=dir_fd)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise Error(f"{name}: {LINKED}") from error
-        if error.errno in {errno.ENXIO, errno.EOPNOTSUPP}:
-            raise Error(f"{name}: expected a regular file") from error
-        raise
 
 
 def append_regular(
@@ -59,71 +60,7 @@ def append_regular(
     """Atomically append `data` to a regular file via `O_APPEND | O_NOFOLLOW`, rolling back on write errors."""
     tag = label or name
     with store.parent(name, create=True) as (parent, leaf):
-        try:
-            fd, created = open_regular(parent, leaf, tag, os.O_WRONLY | os.O_APPEND, mode), False
-        except FileNotFoundError:
-            fd, created = open_regular(parent, leaf, tag, os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode), True
-        with os.fdopen(fd, "wb", buffering=0) as stream:
-            if not stat.S_ISREG((info := os.fstat(stream.fileno())).st_mode):
-                raise Error(f"{tag}: expected a regular file")
-            if info.st_uid != os.geteuid():
-                raise Error(f"{tag} must be owned by you")
-            if (mode & 0o077) == 0 and (info.st_mode & 0o077):
-                raise Error(f"{tag} must be owned by you with mode 600")
-            os.fchmod(stream.fileno(), mode)
-            view = memoryview(data)
-            try:
-                while view:
-                    if not (written := stream.write(view)):
-                        raise Error(f"{tag}: short write")
-                    view = view[written:]
-                if durable:
-                    os.fsync(stream.fileno())
-                    if created:
-                        os.fsync(parent)
-            except BaseException:
-                with suppress(OSError):
-                    os.ftruncate(stream.fileno(), info.st_size)
-                raise
-            return info.st_size + len(data)
-
-
-def tail_lines(lines: Sequence[bytes], max_lines: int, budget: int) -> list[bytes]:
-    """Return the newest suffix of `lines` fitting within `max_lines` and `budget` bytes."""
-    kept: list[bytes] = []
-    for item in reversed(lines[-max_lines:] if max_lines > 0 and budget > 0 else ()):
-        if len(item) > budget:
-            break
-        kept.append(item)
-        budget -= len(item)
-    kept.reverse()
-    return kept
-
-
-def _read_fd(fd: int, name: str, limit: int, *, private: bool = False) -> bytes:
-    try:
-        if not stat.S_ISREG((info := os.fstat(fd)).st_mode):
-            raise Error(f"{name}: expected a regular file")
-        if private and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
-            raise Error(f"{name} must be owned by you with mode 600")
-        chunks, total = [], 0
-        while total <= limit and (chunk := os.read(fd, min(limit + 1 - total, max(info.st_size - total + 1, 4096)))):
-            chunks.append(chunk)
-            total += len(chunk)
-    finally:
-        os.close(fd)
-    if total > limit:
-        raise Error(f"{name}: file exceeds {limit} bytes")
-    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
-
-
-def _atomic_replace(parent: int, temporary: str, leaf: str, name: str, *, durable: bool = True) -> None:
-    with suppress(FileNotFoundError):
-        if not stat.S_ISREG(os.stat(leaf, dir_fd=parent, follow_symlinks=False).st_mode):
-            raise Error(f"{name}: refusing to replace a non-regular file")
-    os.replace(temporary, leaf, src_dir_fd=parent, dst_dir_fd=parent)
-    if durable:
-        os.fsync(parent)
+        return append_to_fd(parent, leaf, data, mode=mode, tag=tag, durable=durable)
 
 
 class Store:
@@ -142,50 +79,21 @@ class Store:
             raise Error("brain must be a directory")
         self._base, self._private = self.root, ()
 
-    def _open_dir(self, parts: tuple[str, ...], *, create: bool = False) -> int:
-        fd = os.open(self._base, _DIR)
-        all_parts = (*self._private, *parts)
-        priv_n = len(self._private)
-        mkdir_mode = 0o700 if self._private else 0o755
-        try:
-            for number, part in enumerate(all_parts, 1):
-                if create and number > priv_n:
-                    with suppress(FileExistsError):
-                        os.mkdir(part, mkdir_mode, dir_fd=fd)
-                        os.fsync(fd)
-                try:
-                    child = os.open(part, _DIR, dir_fd=fd)
-                except OSError as error:
-                    if error.errno not in {errno.ELOOP, errno.ENOTDIR}:
-                        raise
-                    if number <= priv_n:
-                        raise Error("state directory must be a real directory without symlinks") from error
-                    loc = "/".join(parts[: number - priv_n])
-                    if stat.S_ISREG(os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode):
-                        raise Error(f"{loc}: expected a directory, found a file") from error
-                    raise Error(f"{loc}: expected a directory; symlinks and special files are not followed") from error
-                prev, fd = fd, child
-                os.close(prev)
-                if self._private and ((pinfo := os.fstat(fd)).st_uid != os.geteuid() or pinfo.st_mode & 0o077):
-                    loc = "/".join(all_parts[:number])
-                    raise Error(f"state directory {loc} must be owned by you with mode 700")
-            return fd
-        except BaseException:
-            os.close(fd)
-            raise
+    def _open_dir(self, parts: tuple[str, ...], *, create: bool = False, dir_mode: int | None = None) -> int:
+        return open_dir_chain(self._base, self._private, parts, create=create, dir_mode=dir_mode)
 
     @contextmanager
-    def parent(self, name: str, *, create: bool = False) -> Generator[tuple[int, str]]:
+    def parent(self, name: str, *, create: bool = False, dir_mode: int | None = None) -> Generator[tuple[int, str]]:
         parts = relative(name)
-        fd = self._open_dir(parts[:-1], create=create)
+        fd = self._open_dir(parts[:-1], create=create, dir_mode=dir_mode)
         try:
             yield fd, parts[-1]
         finally:
             os.close(fd)
 
-    def mkdir(self, name: str, *, durable: bool = True) -> None:
+    def mkdir(self, name: str, *, mode: int | None = None, durable: bool = True) -> None:
         """Create a directory path inside the store via `O_NOFOLLOW` descriptors."""
-        fd = self._open_dir(relative(name), create=True)
+        fd = self._open_dir(relative(name), create=True, dir_mode=mode)
         try:
             if durable:
                 os.fsync(fd)
@@ -205,7 +113,7 @@ class Store:
         """Read up to `limit` bytes from a regular file without following symlinks."""
         with self.parent(name) as (parent, leaf):
             fd = open_regular(parent, leaf, name)
-        return _read_fd(fd, name, limit, private=private or bool(self._private))
+        return read_fd(fd, name, limit, private=private or bool(self._private))
 
     @contextmanager
     def open_for_reads(self, name: str) -> Generator[tuple[int, os.stat_result]]:
@@ -231,37 +139,16 @@ class Store:
         """Stream `(byte_offset, raw_line)` from a confined regular file enforcing a `limit`-byte total cap."""
         with self.parent(name) as (parent, leaf):
             fd = open_regular(parent, leaf, name)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise Error(f"{name}: expected a regular file")
-            if self._private and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
-                raise Error(f"{name} must be owned by you with mode 600")
-            total = 0
-            while True:
-                line_start = total
-                chunks: list[bytes] = []
-                while True:
-                    rem = limit + 1 - total
-                    piece = stream.readline(min(rem, 1 << 20))
-                    if not piece:
-                        break
-                    total += len(piece)
-                    if total > limit:
-                        raise Error(f"{name}: file exceeds {limit} bytes")
-                    chunks.append(piece)
-                    if piece.endswith(b"\n"):
-                        break
-                if not chunks:
-                    break
-                yield line_start, (chunks[0] if len(chunks) == 1 else b"".join(chunks))
+        yield from iter_lines_fd(fd, name, limit, private=bool(self._private))
 
-    def write(self, name: str, data: bytes, *, mode: int | None = None, durable: bool = True) -> None:
+    def write(
+        self, name: str, data: bytes, *, mode: int | None = None, dir_mode: int | None = None, durable: bool = True
+    ) -> None:
         """Write `data` to a temporary sibling and replace `name` atomically."""
         eff_mode = (0o600 if self._private else 0o644) if mode is None else mode
         if self._private and (eff_mode & 0o077):
             raise Error(f"{name}: private store files require mode 600")
-        with self.parent(name, create=True) as (parent, leaf):
+        with self.parent(name, create=True, dir_mode=dir_mode) as (parent, leaf):
             tmp = ".write-" + os.urandom(16).hex()
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, eff_mode, dir_fd=parent)
             try:
@@ -270,7 +157,7 @@ class Store:
                     stream.flush()
                     if durable:
                         os.fsync(stream.fileno())
-                _atomic_replace(parent, tmp, leaf, name, durable=durable)
+                atomic_replace(parent, tmp, leaf, name, durable=durable)
             finally:
                 with suppress(FileNotFoundError):
                     os.unlink(tmp, dir_fd=parent)
@@ -289,30 +176,13 @@ class Store:
         if not self._private:
             raise Error("delete_tree is restricted to private stores")
         relative(name)
-
-        def _rm(dir_fd: int, depth: int = 0) -> None:
-            if depth > 32:
-                raise Error(f"{name}: directory nesting exceeds limit")
-            with os.scandir(dir_fd) as raw_it:
-                entries = list(raw_it)
-            for entry in entries:
-                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                    os.unlink(entry.name, dir_fd=dir_fd)
-                else:
-                    sub_fd = os.open(entry.name, _DIR, dir_fd=dir_fd)
-                    try:
-                        _rm(sub_fd, depth + 1)
-                    finally:
-                        os.close(sub_fd)
-                    os.rmdir(entry.name, dir_fd=dir_fd)
-
         with self.parent(name) as (parent, leaf):
             info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
                 raise Error(f"{name}: refusing to delete a non-directory")
             sub_fd = os.open(leaf, _DIR, dir_fd=parent)
             try:
-                _rm(sub_fd)
+                remove_tree_fd(sub_fd, name)
             finally:
                 os.close(sub_fd)
             os.rmdir(leaf, dir_fd=parent)
@@ -365,6 +235,32 @@ class Store:
             skipped.append(str(error))
             return None
 
+    def _classify_dir_entry(
+        self,
+        entry: os.DirEntry[str],
+        prefix: str,
+        dirs: list[str],
+        top_files: list[str],
+        skipped: list[str] | None,
+    ) -> None:
+        if (shown := shown_unsafe_name(entry.name)) is not None:
+            self._record_skip(skipped, f"{prefix}{shown}", UNNAMED)
+            return
+        path = f"{prefix}{entry.name}"
+        try:
+            if entry.is_symlink():
+                self._record_skip(skipped, path, LINKED)
+            elif entry.is_dir(follow_symlinks=False):
+                dirs.append(entry.name)
+            elif entry.is_file(follow_symlinks=False):
+                top_files.append(path)
+            else:
+                self._record_skip(skipped, path, "special files are not allowed")
+        except FileNotFoundError:
+            return
+        except PermissionError as error:
+            self._record_skip(skipped, path, "permission denied", error)
+
     def subdirs(self, directory: str, *, skipped: list[str] | None = None) -> tuple[list[str], list[str]]:
         """Return `(sorted_subdir_names, sorted_top_file_paths)` directly under `directory` without following links."""
         dirs: list[str] = []
@@ -376,34 +272,8 @@ class Store:
         prefix = f"{directory}/" if directory else ""
         label_dir = directory or "/".join(self._private)
         try:
-            visited = 0
-            raw: list[os.DirEntry[str]] = []
-            with os.scandir(fd) as raw_entries:
-                for entry in raw_entries:
-                    if entry.name.startswith(".write-") and _TEMPORARY.fullmatch(entry.name):
-                        continue
-                    visited += 1
-                    if visited > MAX_FILES:
-                        raise Error(f"{label_dir} exceeds the {MAX_FILES:,}-entry scan limit")
-                    raw.append(entry)
-            for entry in sorted(raw, key=lambda item: item.name):
-                if (shown := _shown(entry.name)) is not None:
-                    self._record_skip(skipped, f"{prefix}{shown}", UNNAMED)
-                    continue
-                path = f"{prefix}{entry.name}"
-                try:
-                    if entry.is_symlink():
-                        self._record_skip(skipped, path, LINKED)
-                    elif entry.is_dir(follow_symlinks=False):
-                        dirs.append(entry.name)
-                    elif entry.is_file(follow_symlinks=False):
-                        top_files.append(path)
-                    else:
-                        self._record_skip(skipped, path, "special files are not allowed")
-                except FileNotFoundError:
-                    continue
-                except PermissionError as error:
-                    self._record_skip(skipped, path, "permission denied", error)
+            for entry in scan_dir_entries(fd, label_dir, MAX_FILES):
+                self._classify_dir_entry(entry, prefix, dirs, top_files, skipped)
         finally:
             os.close(fd)
         return dirs, top_files
@@ -447,48 +317,13 @@ class Store:
                     logs_store.write(leaf_name, b"".join(kept), mode=0o600, durable=False)
 
 
-def expand(path: Path) -> Path:
-    try:
-        return path.expanduser()
-    except RuntimeError as error:
-        hint = "set HOME" if path.parts[:1] == ("~",) else "check the user name"
-        raise Error(f"cannot resolve home directory in path; {hint}") from error
-
-
 def private_dir(store: Store, *parts: str, create: bool = True) -> Store:
     """Ensure `<brain>/.bf/...` or `logs/` exists with mode `0700` owned by the current user without symlinks."""
     target = parts or (".bf",)
     if any(not p or p in {".", ".."} or "/" in p or "\\" in p or "\x00" in p for p in target):
         raise Error("invalid private state path")
-    fd = os.open(store.root, _DIR)
-    try:
-        for part in target:
-            try:
-                if create:
-                    with suppress(FileExistsError):
-                        os.mkdir(part, 0o700, dir_fd=fd)
-                        os.fsync(fd)
-                child = os.open(part, _DIR, dir_fd=fd)
-            except OSError as error:
-                if error.errno == errno.ENOENT and not create:
-                    raise
-                if error.errno in {errno.ELOOP, errno.ENOTDIR}:
-                    raise Error("state directory must be a real directory without symlinks") from error
-                raise Error(
-                    f"state directory {part} is inaccessible{f' ({error.strerror})' if error.strerror else ''}"
-                ) from error
-            prev, fd = fd, child
-            os.close(prev)
-            if (info := os.fstat(fd)).st_uid != os.geteuid() or info.st_mode & 0o077:
-                raise Error(f"state directory {'/'.join(target)} must be owned by you with mode 700")
-    finally:
-        os.close(fd)
+    open_private_dir_fd(store.root, target, create=create)
     return Store(store.root, _base=store.root, _private=tuple(target))
-
-
-def memory_file(source: str) -> str:
-    """Return the JSONL path `memories/<source>.jsonl` for a sensor/memory source."""
-    return f"memories/{source}.jsonl"
 
 
 def valid_memory_sources(
@@ -514,44 +349,10 @@ def writer(
     """Hold an exclusive advisory lock on `.bf/<name>` (or `.bf/<subdir>/<name>`), verifying inode identity post-flock."""
     lock_dir = private_dir(store, ".bf", subdir) if subdir else private_dir(store)
     label = f".bf/{subdir}/{name}" if subdir else f".bf/{name}"
-    deadline = time.monotonic() + wait
     fd = -1
     try:
         with lock_dir.parent(name) as (parent, leaf):
-            while True:
-                cand = open_regular(parent, leaf, label, os.O_RDWR | os.O_CREAT, 0o600)
-                try:
-                    st_fd = os.fstat(cand)
-                    if not stat.S_ISREG(st_fd.st_mode):
-                        raise Error("invalid writer lock")
-                    if st_fd.st_uid != os.geteuid() or (st_fd.st_mode & 0o077):
-                        raise Error(f"{label} must be owned by you with mode 600")
-                    try:
-                        fcntl.flock(cand, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError as error:
-                        os.close(cand)
-                        cand = -1
-                        if time.monotonic() >= deadline:
-                            raise BusyError(busy) from error
-                        time.sleep(0.02 + 0.03 * random.random())  # noqa: S311 - lock retry jitter
-                        continue
-                    try:
-                        st_path = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                    except FileNotFoundError:
-                        os.close(cand)
-                        cand = -1
-                        continue
-                    if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-                        os.close(cand)
-                        cand = -1
-                        continue
-                    fd = cand
-                    break
-                except BaseException:
-                    if cand >= 0 and fd != cand:
-                        with suppress(OSError):
-                            os.close(cand)
-                    raise
+            fd = acquire_lock_fd(parent, leaf, label, wait, busy)
         yield
     finally:
         if fd >= 0:
@@ -566,56 +367,31 @@ def loop_lock(store: Store, name: str, wait: float = 0.0, *, busy: str = "") -> 
         yield
 
 
+@contextmanager
+def source_lock(store: Store, source: str, wait: float = 30.0, *, busy: str = "") -> Generator[None]:
+    """Hold the exclusive per-source ingest lock `.bf/locks/source-<source>.lock`."""
+    msg = busy or f"another writer is active for source {source!r}; retry after it finishes"
+    with writer(store, wait=wait, busy=msg, name=f"source-{source}.lock", subdir="locks"):
+        yield
+
+
 def is_loop_locked(store: Store, name: str) -> bool:
     """Strictly read-only non-blocking shared-lock probe returning True when a live process holds `.bf/locks/loop-<name>.lock`."""
     try:
         locks_dir = private_dir(store, ".bf", "locks", create=False)
         with locks_dir.parent(f"loop-{name}.lock") as (parent, leaf):
-            fd = open_regular(parent, leaf, f".bf/locks/loop-{name}.lock", os.O_RDONLY)
+            return probe_lock_fd(parent, leaf, f".bf/locks/loop-{name}.lock")
     except (FileNotFoundError, Error, OSError):
         return False
-    try:
-        st_fd = os.fstat(fd)
-        if not stat.S_ISREG(st_fd.st_mode) or st_fd.st_uid != os.geteuid() or (st_fd.st_mode & 0o077):
-            return False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
 
 
 def try_unlink_loop_lock(store: Store, lock_name: str, *, wait: float = 0.05) -> bool:
     """Safely unlink an orphaned `.bf/locks/loop-*.lock` only if `LOCK_EX` succeeds on the live inode."""
     if not (lock_name.startswith("loop-") and lock_name.endswith(".lock")):
         return False
-    deadline = time.monotonic() + max(0.0, wait)
     try:
         locks_dir = private_dir(store, ".bf", "locks", create=False)
         with locks_dir.parent(lock_name) as (parent, leaf):
-            fd = open_regular(parent, leaf, f".bf/locks/{lock_name}", os.O_RDWR)
-            try:
-                st_fd = os.fstat(fd)
-                if not stat.S_ISREG(st_fd.st_mode) or st_fd.st_uid != os.geteuid():
-                    return False
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            return False
-                        time.sleep(0.01)
-                st_path = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-                    return False
-                os.unlink(leaf, dir_fd=parent)
-                return True
-            finally:
-                os.close(fd)
+            return unlink_lock_fd(parent, leaf, f".bf/locks/{lock_name}", wait)
     except (FileNotFoundError, Error, OSError):
         return False

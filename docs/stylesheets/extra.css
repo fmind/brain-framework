@@ -21,26 +21,23 @@
   color: var(--md-default-fg-color--light);
 }
 
-.md-nav__link[data-bf-toggle]:disabled {
-  color: inherit;
-  opacity: 1;
+/* Keep floating select/copy buttons clear of first-line code at every viewport width. */
+.md-typeset pre > code {
+  padding-top: 2.2em;
 }
 
-button[data-bf-toggle]:focus-visible {
-  outline: 2px solid var(--md-accent-fg-color);
-  outline-offset: 2px;
+.md-code__nav {
+  background-color: var(--md-code-bg-color);
 }
 
-/* Keep the native drawer and search buttons aligned with Zensical's label-based breakpoints. */
-@media screen and (min-width: 76.25em) {
-  .md-header__button[data-bf-toggle="__drawer"] {
-    display: none;
+/* Keep 3+ column code-reference tables readable on narrow viewports via horizontal scroll. */
+@media screen and (max-width: 44.984375em) {
+  .md-typeset table:not([class]):has(th:nth-child(3)):has(td:first-child code) {
+    min-width: 34rem;
   }
-}
 
-@media screen and (min-width: 60em) {
-  .md-header__button[data-bf-toggle="__search"] {
-    display: none;
+  .md-typeset table:not([class]) td:first-child code {
+    white-space: nowrap;
   }
 }
 

@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Offline daemon watching its state inbox.jsonl file and emitting loop.message events."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+
+def main() -> int:
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_args: stop.set())
+    signal.signal(signal.SIGINT, lambda *_args: stop.set())
+
+    state_dir = Path(os.environ.get("BF_STATE", ".")).resolve()
+    inbox = state_dir / "inbox.jsonl"
+    poll = float(os.environ.get("EXAMPLE_INBOX_POLL", "0.2"))
+    offset = inbox.stat().st_size if inbox.is_file() else 0
+
+    sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.listening", "path": inbox.name}) + "\n")
+    sys.stderr.flush()
+
+    while not stop.is_set():
+        if inbox.is_file() and not inbox.is_symlink():
+            size = inbox.stat().st_size
+            if size < offset:
+                offset = 0
+            if size > offset:
+                with inbox.open("r", encoding="utf-8") as handle:
+                    handle.seek(offset)
+                    chunk = handle.read()
+                    offset = handle.tell()
+                for line in chunk.splitlines():
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        payload = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        sys.stderr.write(json.dumps({"level": "warning", "msg": "inbox.invalid_json"}) + "\n")
+                        sys.stderr.flush()
+                        continue
+                    if isinstance(payload, dict):
+                        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                        sys.stdout.flush()
+                        sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.emitted"}) + "\n")
+                        sys.stderr.flush()
+        stop.wait(poll)
+
+    sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.stopped"}) + "\n")
+    sys.stderr.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

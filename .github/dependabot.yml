@@ -1,7 +1,5 @@
 # Docs: https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
-# Security updates only: `open-pull-requests-limit: 0` disables version updates, while
-# Dependabot still opens one grouped fix PR per ecosystem when an alert has a patched
-# release. `schedule` is required by the schema; it only paces the disabled version updates.
+# Security updates only: limit 0 disables version PRs while keeping grouped security fixes; schedule is schema-required.
 version: 2
 updates:
   - package-ecosystem: github-actions

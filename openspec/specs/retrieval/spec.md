@@ -1,0 +1,83 @@
+# Retrieval
+
+## Purpose
+
+Humans and AI coding harnesses search, read, and review a brain offline without touching disk. Authored notes rank ahead of raw memories, `bf read` fetches exact `#anchor` sections within byte budgets, `bf review` surfaces stale notes against newer evidence, and `bf status` gives a compact health summary.
+
+## Non-goals
+
+- No built-in embeddings, vector database, or remote search API.
+- Zero disk writes on any retrieval command (`query`, `read`, `review`, `status`).
+
+## Examples
+
+```bash
+# Ranked BM25 search (notes boosted 2.5x above raw memories)
+bf query "product page" --format text
+# Query (fts5): 2 result(s) for 'product page'
+#   projects/new-website.md  New website
+#   workspace:brief          Website brief
+
+# Backlinks, exact #anchor section read, and staleness review
+bf query --links-to workspace:brief --format text
+bf read "projects/new-website.md#decision" --format raw
+bf review --format text
+```
+
+## Requirements
+
+### Requirement: Ranked Search and Backlinks
+
+`bf query` MUST rank curated notes ahead of raw memories, honor exclusions, and support backlinks.
+
+- **Problem**: raw feeds drown out authored notes unless notes rank higher and exclusions stay opt-in.
+- **Solution**: run accent-folded BM25 with note boost, skip `search.exclude:` unless scoped, support `--links-to`.
+- **Limits**: `2.5x` boost; `--limit` `1..5000` (default `20`).
+
+#### Scenario: Excluded source hidden until requested
+
+- **WHEN** `search.exclude: [rss-feeds]` is set and `bf query "launch"` vs `--all-sources` runs
+- **THEN** default search omits `rss-feeds` while `--all-sources` includes it
+
+### Requirement: Uniform Bounded Reading
+
+`bf read` MUST resolve any valid brain reference and respect `--max-bytes` without breaking JSON structure.
+
+- **Problem**: oversized reads blow up context windows, and naive string slicing produces invalid JSON.
+- **Solution**: resolve notes, `#anchor` sections, `source:id`, aliases, bundle attachments, and declared `bf://` refs; shrink heavy fields for `--max-bytes`.
+
+#### Scenario: Bounded read preserves envelope
+
+- **WHEN** `bf read concepts/welcome.md --max-bytes 500` runs on a larger note
+- **THEN** `stdout` emits valid JSON with `"ok": true` and a bounded `"record"`
+
+### Requirement: Read-Only Review and Status
+
+`bf review` and `bf status` MUST surface staleness, open tasks, and loop health read-only.
+
+- **Problem**: notes go stale against new evidence, and health checks must never mutate disk.
+- **Solution**: flag `newer_evidence`, `due`, `future_updated`, tasks in `review`; report counts, `index_stale`, attention, orphans in `status`.
+- **Limits**: `5` newer/note; `--watch` `0.5..3600s` (default `2s`).
+
+#### Scenario: Newer linked record flags stale note
+
+- **WHEN** a note dated `2026-11-15` links to a record ingested on `2026-11-20`
+- **THEN** `bf review` flags `newer_evidence` without mutating disk
+
+### Requirement: Disposable Read-Only FTS5 Cache and Fallback
+
+`.bf/cache/index.sqlite3` MUST stay rebuildable, open `mode=ro` on reads, and fall back to JSONL when suspect.
+
+- **Problem**: primary indexes risk data loss, and read-write opens mutate disk or run untrusted WAL/views.
+- **Solution**: index contentless FTS5 terms, refs, aliases, links, offsets; refuse WAL, sidecars, triggers, views.
+- **Failure**: scans JSONL and sets `"index_stale": true`.
+
+#### Scenario: Deleted cache rebuilds cleanly
+
+- **WHEN** `rm -rf .bf/cache && bf query "welcome" && bf build` runs
+- **THEN** `bf query` falls back to JSONL and `bf build` recreates `.bf/cache/index.sqlite3`
+
+#### Scenario: WAL-tainted cache triggers read-only fallback
+
+- **WHEN** `.bf/cache/index.sqlite3-wal` exists during `bf query`
+- **THEN** `bf query` scans JSONL read-only and `bf status` flags `"index_stale": true` without touching `.bf/cache/`

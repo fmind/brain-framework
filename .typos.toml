@@ -1,0 +1,17 @@
+# Docs: https://github.com/crate-ci/typos/blob/master/docs/reference.md
+
+[files]
+extend-exclude = [".git/**", "CHANGELOG.md"]
+
+[default]
+extend-ignore-re = [
+  "(?Rm)^.*#\\s*typos:\\s*ignore-line$",
+  "(?s)<!--\\s*typos:off\\s*-->.*?<!--\\s*typos:on\\s*-->",
+]
+
+[default.extend-identifiers]
+TrUe = "TrUe"
+
+[default.extend-words]
+anc = "anc"
+dows = "dows"

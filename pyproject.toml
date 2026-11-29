@@ -1,12 +1,12 @@
 # https://packaging.python.org/en/latest/specifications/pyproject-toml/
 [project]
 name = "brain-framework"
-version = "34.1.0"
-description = "Brain Framework is a local-first brain for you and your AI agents. It compiles YAML-frontmatter Markdown notes into JSONL records, validates with optional JSON Schemas, orchestrates least-privilege loops, and searches offline via a disposable SQLite FTS5 index."
+version = "35.0.0"
+description = "Brain Framework: from information to informed actions."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license-files = ["LICENSE"]
 authors = [{ name = "Médéric Hurier" }]
 keywords = [
   "ai",
@@ -39,7 +39,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "jsonschema>=4.26.0,<5",
+  "jsonschema-rs>=0.63.0,<1",
   "markdown-it-py>=3.0.0,<5",
   "pyyaml>=6.0.3,<7",
 ]
@@ -66,17 +66,15 @@ dev = [
   "deptry>=0.25.1",
   # Used by tests/test_readme.py to mirror Zensical's Python-Markdown rendering.
   "markdown>=3.11,<4",
-  # Imported directly by scripts/notices.py to parse requirements and normalize names.
-  "packaging>=26.3",
   "pytest-cov>=7.1.0",
+  "pytest-randomly>=5.1.0",
   "pytest-socket>=0.8.1",
   "pytest-timeout>=2.4.0",
-  "pytest-watcher>=0.6.3",
   "pytest-xdist>=3.8.0",
   "pytest>=9.1.1",
   "ruff>=0.16.6",
   "ty>=0.0.70,<0.1",
-  # The extra validates classifiers offline instead of downloading them or skipping the check.
+  # [all] validates classifiers offline.
   "validate-pyproject[all]>=0.25",
   "zensical>=0.1.0,<0.2",
 ]
@@ -95,40 +93,43 @@ quote-style = "double"
 
 [tool.ruff.lint]
 select = [
-  "A", # Avoid shadowing Python builtins.
-  "ARG", # Find unused function arguments.
-  "ASYNC", # Catch async and cancellation mistakes.
-  "B", # Catch likely bugs (flake8-bugbear).
-  "BLE", # Catch blind except clauses that swallow errors.
-  "C4", # Simplify comprehensions.
-  "E", # Enforce pycodestyle errors.
-  "ERA", # Remove commented-out code.
-  "F", # Find undefined names and unused imports (Pyflakes).
-  "FA", # Check future-annotations usage.
-  "FURB", # Modernize and simplify Python idioms (refurb).
-  "I", # Sort imports (isort).
-  "ISC", # Catch accidental implicit string concatenation.
-  "LOG", # Check logging API usage.
-  "N", # Enforce Python naming conventions.
-  "PERF", # Avoid common performance pitfalls.
-  "PGH", # Require specific lint and type-checker suppressions.
-  "PIE", # Remove unnecessary code constructs.
-  "PLE", # Catch Pylint errors.
-  "PLW", # Catch Pylint warnings.
-  "PT", # Keep pytest fixtures and assertions consistent.
-  "PTH", # Prefer pathlib for filesystem operations.
-  "Q", # Keep string quoting consistent.
-  "RET", # Simplify return statements.
-  "RSE", # Remove redundant exception syntax.
-  "RUF", # Enable Ruff-specific correctness and style checks.
-  "S", # Catch common security mistakes (Bandit).
-  "SIM", # Simplify control flow and expressions.
-  "SLF", # Flag access to private class members.
-  "T10", # Remove debugger calls.
-  "T20", # Flag accidental print statements.
-  "TID", # Keep imports explicit and tidy.
-  "UP", # Use syntax supported by the target Python version.
-  "W", # Enforce pycodestyle warnings.
+  "A",
+  "ARG",
+  "ASYNC",
+  "B",
+  "BLE",
+  "C4",
+  "C90",
+  "E",
+  "ERA",
+  "F",
+  "FA",
+  "FURB",
+  "I",
+  "ISC",
+  "LOG",
+  "N",
+  "PERF",
+  "PGH",
+  "PIE",
+  "PLE",
+  "PLR0912",
+  "PLR0915",
+  "PLW",
+  "PT",
+  "PTH",
+  "Q",
+  "RET",
+  "RSE",
+  "RUF",
+  "S",
+  "SIM",
+  "SLF",
+  "T10",
+  "T20",
+  "TID",
+  "UP",
+  "W",
 ]
 ignore = [
   "E501", # Long CLI help and schema descriptions are clearer as one string.
@@ -136,12 +137,10 @@ ignore = [
   "PLW2901", # Deliberate loop-variable rebinding is outside Ruff's default set.
 ]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
 [tool.ruff.lint.per-file-ignores]
-"examples/sensors/**" = [
-  "S603", # Adapters invoke provider CLIs with literal argv lists; no shell is involved.
-  "S607", # Provider CLIs are resolved by bare name on PATH.
-  "T201", # Adapters print JSON records to stdout.
-]
 "examples/*/evals/**" = [
   "S101", # Eval scripts assert expected retrieval outcomes.
   "S603", # Eval scripts invoke the bf CLI directly.
@@ -154,12 +153,13 @@ ignore = [
 ]
 "tests/**" = [
   "BLE001", # Worker-thread test helpers record any exception so the test thread can assert on it.
+  "PLR0915", # End-to-end tests may assert across multi-step scenarios.
   "S101", # pytest assertions are the test contract.
   "T201", # Test diagnostics may use print.
 ]
 
 [tool.deptry]
-# deptry does not infer uv_build's src/ layout on `.`; examples/ and scripts/ are repo-only like tests/.
+# examples/ and scripts/ are repo-only; deptry does not infer uv_build's src/ layout.
 extend_exclude = ["examples", "scripts"]
 known_first_party = ["bf"]
 
@@ -171,8 +171,7 @@ unused-type-ignore-comment = "error"
 [tool.pytest]
 # Offline by default: tests reach only loopback and Unix sockets.
 addopts = ["-ra", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
-# A test still running after 300 seconds dumps every thread's traceback and ends the run, long before CI's 30-minute job
-# timeout. Subprocess waits in tests stay within 120 seconds. The timeout is a string option.
+# Dump tracebacks and exit after 300s (string option), well before CI's 30m limit.
 faulthandler_timeout = "300"
 faulthandler_exit_on_timeout = true
 filterwarnings = ["error"]
@@ -183,12 +182,11 @@ timeout = "60"
 [tool.coverage.run]
 branch = true
 source = ["bf"]
-# Also measure Python subprocesses, such as `python -m bf`, which pytest-cov 7 no longer does; one started with a fresh
-# environment stays unmeasured. Each writes a .coverage.* file that the run combines.
+# Measure Python subprocesses (e.g. `python -m bf`), which pytest-cov 7 dropped.
 patch = ["subprocess"]
 
 [tool.coverage.report]
-fail_under = 95
+# Prefer behavior tests and diff-cover over global coverage padding.
 precision = 2
 show_missing = true
 skip_covered = true

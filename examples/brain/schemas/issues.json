@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Issue record domain schema",
+  "type": "object",
+  "required": ["status", "priority"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["open", "in_review", "done"]
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["p0", "p1", "p2"]
+    }
+  }
+}

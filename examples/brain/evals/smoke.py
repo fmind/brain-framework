@@ -1,49 +1,34 @@
 #!/usr/bin/env python3
-"""Retrieval evaluation script for the example brain (`python3 evals/smoke.py` or `pytest evals/`)."""
+"""Retrieval and contract smoke eval for the example brain."""
 
 from __future__ import annotations
 
 import json
 import subprocess
-from pathlib import Path
-
-BRAIN = Path(__file__).resolve().parents[1]
+from typing import Any
 
 
-def _bf(*args: str) -> dict[str, object]:
-    proc = subprocess.run(["bf", *args, "--brain", str(BRAIN)], capture_output=True, text=True, check=True)
+def run_bf(*args: str) -> dict[str, Any]:
+    proc = subprocess.run(["bf", *args], capture_output=True, text=True, timeout=30, check=True)
     return json.loads(proc.stdout)
 
 
-def test_retention_record_is_searchable() -> None:
-    res = _bf("query", "upstream content can disappear", "--scope", "demo")
-    items = res["items"]
-    assert isinstance(items, list)
-    assert any(isinstance(it, dict) and it.get("ref") == "demo:retention" for it in items)
-
-
-def test_example_project_decision_section() -> None:
-    res = _bf("read", "projects/example.md#decision")
-    assert res["kind"] == "section"
-    assert "demo:retention" in str(res.get("text", ""))
-
-
-def test_cites_links_on_compiled_note() -> None:
-    res = _bf("read", "projects/example.md")
-    rec = res["record"]
-    assert isinstance(rec, dict)
-    links = rec.get("links")
-    assert isinstance(links, list)
-    assert any(
-        isinstance(lk, dict)
-        and lk.get("to") == "demo:retention"
-        and isinstance(lk.get("meta"), dict)
-        and lk["meta"].get("rel") == "cites"
-        for lk in links
-    )
+def main() -> int:
+    assert run_bf("check")["ok"] is True
+    hits = run_bf("query", "keyboard navigation")
+    assert hits["engine"] == "fts5"
+    assert any(item["ref"] == "issues:WEB-1" for item in hits["items"])
+    backlinks = run_bf("query", "--links-to", "issues:WEB-1")
+    refs = {item["ref"] for item in backlinks["items"]}
+    assert {"projects/website.md", "actions/launch-review/index.md"} <= refs
+    section = run_bf("read", "projects/website.md#decision")
+    assert section["anchor"] == "decision"
+    alias = run_bf("read", "policy:launch")
+    assert alias["ref"] == "concepts/launch-policy.md"
+    review = run_bf("review")
+    assert review["total_tasks_open"] == 1
+    return 0
 
 
 if __name__ == "__main__":
-    test_retention_record_is_searchable()
-    test_example_project_decision_section()
-    test_cites_links_on_compiled_note()
+    raise SystemExit(main())

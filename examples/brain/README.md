@@ -1,8 +1,10 @@
-# Runnable example brain
+# Example brain
 
-A fictional brain with notes (`concepts/`, `projects/`, `actions/` with `index.md` bundles), convention loops (`sensors/`, `routines/`, `agents/`), and flat JSONL records (`memories/`, `logs/`), plus optional domain JSON Schemas (`schemas/*.json`), reusable `prompts/`, and a runnable Python eval (`evals/smoke.py`) without credentials or network access.
+One minimal, offline brain showcasing every core `bf` feature: 3x3 notes (flat files and an `index.md` bundle), heading `#id` anchors, aliases, typed links, an optional domain JSON Schema, continuous loops (`sensors/`, `routines/` including a passive `daemon`, and a scheduled plus event-driven agent in `agents/`), and a Python retrieval eval.
 
-Run on a disposable copy from the repository checkout after `uv sync --locked`:
+## Run on a disposable copy
+
+From a repository checkout after `uv sync --locked`:
 
 ```bash
 bf_checkout=$PWD
@@ -10,40 +12,53 @@ bf_demo=$(mktemp -d)
 cp -R examples/brain "$bf_demo/brain"
 cd "$bf_demo/brain"
 bf() { env -u BF_BRAIN uv run --project "$bf_checkout" bf "$@"; }
-
-BF_START=2026-09-18T09:00:00Z BF_END=2026-09-18T10:00:00Z python3 sensors/demo.py | bf ingest demo
-bf run usage-demo
-bf build
-bf check
-bf review
-bf run weekly-review
 ```
 
-`bf build` writes `memories/_notes.jsonl` and refreshes the disposable `.bf/cache/index.sqlite3` FTS5 cache alongside `memories/demo.jsonl` and `memories/usage-demo.jsonl`, and read-only `bf check` returns `"ok":true` (`6` notes, `2` memory records).
-
-## Query records (`bf query`, `jq`, `duckdb`)
+## 1. Collect, build, and verify
 
 ```bash
-# Ranked BM25 full-text search across notes and memories
-bf query "upstream content can disappear"
-
-# Find every note linking to a specific record (backlinks)
-bf query --links-to demo:retention --format text
-
-# Filter compiled notes with structured flags or inspect links via jq
-bf query --kind note --tag retention --format text
-jq 'select(.kind == "note") | .ref as $n | .links[]? | select(.to == "demo:retention") | {from_note: $n, rel: .meta.rel, to: .to}' memories/_notes.jsonl
+bf run issues                  # Runs sensors/issues.py -> validates against schemas/issues.json
+bf build                       # Compiles Markdown notes -> memories/_notes.jsonl + FTS5 cache
+bf check --format text         # Validates bf.yaml, schemas, records, and links
+bf status --format text        # Shows note, memory, loop, and event counts
 ```
 
-## Share a draft concept with an isolated team brain
-
-`actions/retention-review/outputs/shared-procedure.md` is a self-contained draft concept without private source-brain citations. Copy it into a fresh brain, compile, and validate:
+## 2. Search, read, and review (strictly read-only)
 
 ```bash
-bf init "$bf_demo/team" --name example-team
-cp actions/retention-review/outputs/shared-procedure.md "$bf_demo/team/concepts/selected-evidence.md"
-bf build --brain "$bf_demo/team"
-bf check --brain "$bf_demo/team"
+bf query "keyboard navigation" --format text        # Ranked BM25 search across notes and memories
+bf query --links-to issues:WEB-1 --format text      # Backlinks to a record
+bf read "projects/website.md#decision"              # Read one #anchor section with attr_list metadata
+bf read "policy:launch"                             # Resolve a note alias
+bf review --format text                             # Check open tasks and newer linked evidence
+env -u BF_BRAIN uv run --project "$bf_checkout" python evals/smoke.py  # Run the user-owned retrieval eval
+```
+
+## 3. Run routines, continuous daemons, and always-on agents
+
+Run cycle loops once from the CLI:
+
+```bash
+bf run digest                                               # Cron routine writing memories/digest.jsonl + logs/digest.jsonl
+bf run triage                                               # Run agent once to initialize its event cursor
+bf emit loop.message --data '{"text":"check launch"}'       # Emit an event into .bf/state/events.jsonl
+bf run --due                                                # Trigger triage with loop.message on stdin -> emits triage.done
+bf events --format text                                     # Inspect recorded events
+```
+
+Or keep the passive `inbox` daemon, scheduled sensors, and `triage` agent running continuously with `bf watch`:
+
+```bash
+pwd                                                         # Note the demo path for a second terminal
+bf watch                                                    # Supervises inbox daemon, schedules, note rebuilds, and triage live
+```
+
+In a second terminal, `cd` into that printed demo directory (redefining the `bf()` helper if `bf` is not on your `PATH`), then append a JSON line to `.bf/state/inbox/inbox.jsonl` to watch `inbox` emit `loop.message` and wake `triage` live:
+
+```bash
+mkdir -p .bf/state/inbox
+printf '{"text":"urgent pricing change"}\n' >> .bf/state/inbox/inbox.jsonl
+bf events --format text
 ```
 
 Clean up when finished:

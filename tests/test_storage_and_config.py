@@ -29,7 +29,7 @@ def test_models_sanitization_json_and_dates() -> None:
     with pytest.raises(Error, match="forbidden control"):
         models.clean_text("bad\x00byte")
 
-    assert models.FORMAT == 19
+    assert models.FORMAT == 20
     assert not models.invisible("plain-ascii")
     assert not models.invisible("éàü")
     assert models.invisible("bidir\u202eattack")
@@ -87,7 +87,6 @@ def test_models_sanitization_json_and_dates() -> None:
     assert models.failure(OSError()).startswith("inaccessible file")
     assert models.failure(RuntimeError("secret")) == "unexpected failure"
 
-    # Explicit duration units only (bare positive integers rejected; 0 / "0" allowed with allow_zero=True).
     assert models.parse_duration("30s") == 30
     assert models.parse_duration("0", allow_zero=True) == 0
     assert models.parse_duration(0, allow_zero=True) == 0
@@ -118,19 +117,18 @@ def test_stdlib_cron_parsing_macros_and_dst() -> None:
     for bad_c in ("not a cron", "0 0 31 2 *", "60 * * * *", "* 24 * * *", "*/0 * * * *", "5-2 * * * *", "0 0 * * 8"):
         assert not cron.is_valid_cron(bad_c)
 
-    # Next & prev UTC
     t_ref = datetime(2026, 11, 15, 7, 30, tzinfo=UTC)
     assert cron.next_cron("0 8 * * *", t_ref) == datetime(2026, 11, 15, 8, 0, tzinfo=UTC)
     assert cron.prev_cron("0 8 * * *", t_ref) == datetime(2026, 11, 14, 8, 0, tzinfo=UTC)
 
-    # DST spring-forward (Europe/Paris 2026-03-29: 02:00 jumps to 03:00 CEST = 01:00Z).
+    # DST spring-forward: Europe/Paris 2026-03-29 skips 02:00 (01:00Z).
     paris = ZoneInfo("Europe/Paris")
     pre_dst = datetime(2026, 3, 29, 0, 59, tzinfo=UTC).astimezone(paris)
     assert cron.prev_cron("0 2 * * *", pre_dst).astimezone(UTC) == datetime(2026, 3, 28, 1, 0, tzinfo=UTC)
     post_dst = datetime(2026, 3, 29, 1, 5, tzinfo=UTC).astimezone(paris)
     assert cron.prev_cron("0 2 * * *", post_dst).astimezone(UTC) == datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
 
-    # DST fall-back (America/New_York 2026-11-01: 01:00 occurs at 05:00Z EDT and 06:00Z EST).
+    # DST fall-back: America/New_York 2026-11-01 repeats 01:00 (05:00Z and 06:00Z).
     ny = ZoneInfo("America/New_York")
     mid_edt = datetime(2026, 11, 1, 5, 30, tzinfo=UTC).astimezone(ny)
     assert cron.next_cron("0 * * * *", mid_edt).astimezone(UTC) == datetime(2026, 11, 1, 6, 0, tzinfo=UTC)
@@ -176,7 +174,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     with pytest.raises(Error, match="exceeds 3 bytes"):
         store.read("notes/a.txt", limit=3)
 
-    # Full-line `iter_lines` never splits a line across internal read chunks!
     big_ln = b"{" + (b"x" * 70_000) + b"}\n{" + (b"y" * 70_000) + b"}\n"
     store.write("notes/biglines.jsonl", big_ln, durable=False)
     got_lines = list(store.iter_lines("notes/biglines.jsonl"))
@@ -184,7 +181,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     assert b"".join(got_lines) == big_ln
     store.delete("notes/biglines.jsonl", durable=False)
 
-    # Parent path traverses through a regular file or symlink -> rejected.
     with pytest.raises(Error, match="expected a directory, found a file"):
         store.read("notes/a.txt/child")
     outside = tmp_path / "outside"
@@ -194,7 +190,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     with pytest.raises(Error, match="symlinks and special files are not followed"):
         store.read("linked-dir/secret.txt")
 
-    # Leaf symlink rejected on read, write replacement, exists, and delete.
     (root / "notes" / "sym.txt").symlink_to(outside / "secret.txt")
     assert not store.exists("notes/sym.txt")
     with pytest.raises(Error, match="symlinks are not followed"):
@@ -204,7 +199,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     with pytest.raises(Error, match="refusing to delete a non-regular file"):
         store.delete("notes/sym.txt")
 
-    # Special FIFO rejected on read and recorded in subdirs(skipped=...).
     fifo = root / "notes" / "pipe.fifo"
     os.mkfifo(fifo)
     with pytest.raises(Error, match="expected a regular file"):
@@ -236,7 +230,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     store.sync_dirs([])
     store.sync_dirs(["notes"])
 
-    # Scan limits (MAX_FILES).
     store.write("many/f1.txt", b"1", durable=False)
     store.write("many/f2.txt", b"2", durable=False)
     store.sync_dirs(["many", "many", ""])
@@ -253,7 +246,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
         store.subdirs("many")
     monkeypatch.setattr("bf.storage.MAX_FILES", 100_000)
 
-    # Private `.bf` state, nested private `delete_tree`, and writer lock contention.
     with pytest.raises(Error, match="invalid private state path"):
         private_dir(store, "../escape")
     bf_dir = private_dir(store)
@@ -294,7 +286,6 @@ def test_store_containment_symlinks_special_files_and_locks(tmp_path: Path, monk
     finally:
         os.close(lock_fd)
 
-    # expand helper.
     assert expand(Path("~/sub")).is_absolute()
     monkeypatch.delenv("HOME")
     monkeypatch.setattr(Path, "expanduser", lambda _self: (_ for _ in ()).throw(RuntimeError("no home")))
@@ -310,7 +301,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert parsed == {"oct": 8, "hex": 16, "dec": 42, "date": "2026-11-15", "mixed": "TrUe", "empty": None}
     assert yaml_io.yaml_object(b"") == {}
 
-    # Pure-Python SafeLoader fallback works identically when CSafeLoader is absent (Python 3.15+ compatibility).
+    # Pure-Python SafeLoader fallback for builds without CSafeLoader (e.g. Python 3.15+).
     with monkeypatch.context() as mp:
         mp.setattr(yaml, "CSafeLoader", None)
         yaml_io._strict_loader.cache_clear()  # noqa: SLF001
@@ -334,7 +325,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         with pytest.raises(Error, match=match):
             yaml_io.yaml_object(payload, "test.yaml")
 
-    # Brain selection precedence: --brain > BF_BRAIN > nearest enclosing bf.yaml > ~/brain -> Error (BRAIN_LOCATION dropped).
     monkeypatch.delenv("BF_BRAIN", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     monkeypatch.chdir(tmp_path)
@@ -358,7 +348,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
 
     cfg1 = config.load(Store(b1))
     assert cfg1 == config.Config(name="alpha", brains={"sib": str(sib_path)})
-    assert config.load(Store(b1)) is cfg1  # cached by SHA-256
+    assert config.load(Store(b1)) is cfg1
 
     bad_b = tmp_path / "bad"
     bad_b.mkdir()
@@ -369,7 +359,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.chdir(b2 / "projects")
     assert config.inside_brain() is not None
     assert config.load(config.select()).name == "beta"
-    # BF_BRAIN beats enclosing bf.yaml; --brain beats BF_BRAIN!
     monkeypatch.setenv("BF_BRAIN", str(b1))
     assert config.load(config.select()).name == "alpha"
     assert config.load(config.select(str(b2))).name == "beta"
@@ -383,10 +372,9 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     home_brain = tmp_path / "empty-home" / "brain"
     home_brain.mkdir(parents=True)
     (home_brain / "bf.yaml").write_text(f"version: {models.FORMAT}\nname: homebrain\n")
-    assert config.load(config.select()).name == "homebrain"  # ~/brain fallback
-    assert config.load(config.select(str(b2))).name == "beta"  # --brain beats all
+    assert config.load(config.select()).name == "homebrain"
+    assert config.load(config.select(str(b2))).name == "beta"
 
-    # Cross-brain resolution (`resolve_brain`): self or declared `brains:` only (fails closed on undeclared).
     sib_path.mkdir()
     (sib_path / "bf.yaml").write_text(f"version: {models.FORMAT}\nname: sib\n")
     s1 = Store(b1)
@@ -398,7 +386,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(Error, match=r"not declared in bf\.yaml brains:"):
         config.resolve_brain(s1, cfg1, "nonexistent-brain")
 
-    # Unified v19 loops (`notes`, `search.exclude`, `concurrency`, `env`, per-loop `env_from`, flat/object `when`, `window`, `ingest`, `emit`).
     rich_b = tmp_path / "rich"
     rich_b.mkdir()
     (rich_b / "bf.yaml").write_text(
@@ -433,9 +420,9 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         "    run: [claude, -p, prompts/digest.md]\n"
         "    emit: loop.event\n"
         "  short-ing:\n    run: [echo, '[]']\n    ingest: upsert\n"
-        "  short-snap:\n    run: [echo, '[]']\n    ingest: snapshot\n"
-        "  chat:\n    when: daemon\n    run: [echo, listen]\n    emit: loop.message\n"
-        "  daemon:\n    when: daemon\n    run: [echo, serve]\n"
+        "  short-snap:\n    mode: cycle\n    run: [echo, '[]']\n    ingest: snapshot\n"
+        "  chat:\n    mode: daemon\n    run: [echo, listen]\n    emit: loop.message\n"
+        "  daemon:\n    mode: daemon\n    run: [echo, serve]\n"
         "  conv-only:\n    when: 15m\n"
         "  bare-manual:\n"
         "  spaced-cron:\n    when: '0  8   * * *'\n"
@@ -461,17 +448,29 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert rich_cfg.loops["sync"].backfill == 172_800
     assert rich_cfg.loops["sync"].overlap == 300
     assert rich_cfg.loops["sync"].timeout == 120
-    assert (rich_cfg.loops["sync"].ingest, rich_cfg.loops["sync"].mode, rich_cfg.loops["sync"].schema_name) == (
+    assert (
+        rich_cfg.loops["sync"].ingest,
+        rich_cfg.loops["sync"].ingest_mode,
+        rich_cfg.loops["sync"].schema_name,
+    ) == (
         "sync-src",
         "snapshot",
         "custom-schema",
     )
     assert rich_cfg.loops["sync"].env == {"EXTRA_VAR": "custom"}
-    assert (rich_cfg.loops["short-ing"].ingest, rich_cfg.loops["short-ing"].mode) == ("short-ing", "upsert")
-    assert (rich_cfg.loops["short-snap"].ingest, rich_cfg.loops["short-snap"].mode) == ("short-snap", "snapshot")
-    assert rich_cfg.loops["chat"].daemon is True
+    assert (rich_cfg.loops["short-ing"].ingest, rich_cfg.loops["short-ing"].ingest_mode) == ("short-ing", "upsert")
+    assert (
+        rich_cfg.loops["short-snap"].mode,
+        rich_cfg.loops["short-snap"].ingest,
+        rich_cfg.loops["short-snap"].ingest_mode,
+    ) == (
+        "cycle",
+        "short-snap",
+        "snapshot",
+    )
+    assert rich_cfg.loops["chat"].mode == "daemon"
     assert rich_cfg.loops["chat"].emit == "loop.message"
-    assert rich_cfg.loops["daemon"].daemon is True
+    assert rich_cfg.loops["daemon"].mode == "daemon"
     assert rich_cfg.loops["daemon"].emit == ""
     assert rich_cfg.loops["conv-only"].run == ()
     assert rich_cfg.loops["conv-only"].timeout == 300
@@ -482,7 +481,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert rich_cfg.loops["spaced-cron"].schedules[0].cron == "0 8 * * *"
     assert rich_cfg.loops["spaced-cron"].schedules[0].raw == "cron:0 8 * * *"
 
-    # Optional gitignored `.env` loading + edge cases:
     assert config.load_dotenv(rich_store) == {}
     rich_store.write(
         ".env",
@@ -564,16 +562,28 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
                 "conflicting properties",
             ),
             (
-                f"version: {models.FORMAT}\nname: dwin\nloops:\n  l1:\n    when: daemon\n    window:\n      backfill: 1h\n    run: [echo]\n",
-                "conflicting properties",
+                f"version: {models.FORMAT}\nname: legdaemon\nloops:\n  l1:\n    when: daemon\n    run: [echo]\n",
+                "failed schema rule",
             ),
             (
-                f"version: {models.FORMAT}\nname: ding\nloops:\n  l1:\n    when: daemon\n    ingest: upsert\n    run: [echo]\n",
-                "conflicting properties",
+                f"version: {models.FORMAT}\nname: badmode\nloops:\n  l1:\n    mode: worker\n    run: [echo]\n",
+                "must be one of",
             ),
             (
-                f"version: {models.FORMAT}\nname: dto\nloops:\n  l1:\n    when: daemon\n    timeout: 1m\n    run: [echo]\n",
-                "conflicting properties",
+                f"version: {models.FORMAT}\nname: dwhen\nloops:\n  l1:\n    mode: daemon\n    when: 1h\n    run: [echo]\n",
+                "loops.l1.when: property is forbidden",
+            ),
+            (
+                f"version: {models.FORMAT}\nname: dwin\nloops:\n  l1:\n    mode: daemon\n    window:\n      backfill: 1h\n    run: [echo]\n",
+                "loops.l1.window: property is forbidden",
+            ),
+            (
+                f"version: {models.FORMAT}\nname: ding\nloops:\n  l1:\n    mode: daemon\n    ingest: upsert\n    run: [echo]\n",
+                "loops.l1.ingest: property is forbidden",
+            ),
+            (
+                f"version: {models.FORMAT}\nname: dto\nloops:\n  l1:\n    mode: daemon\n    timeout: 1m\n    run: [echo]\n",
+                "loops.l1.timeout: property is forbidden",
             ),
             (
                 f"version: {models.FORMAT}\nname: emptywin\nloops:\n  l1:\n    window: {{}}\n    run: [echo]\n",
@@ -662,7 +672,17 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         with pytest.raises(Error, match=err_match):
             config.load(Store(bad_dir))
 
-    # Malformed `.env` key with an unclosed quote fails without echoing the unvalidated pre-`=` text.
+    from bf import config_loops
+
+    for bad_raw, msg in (
+        ({"mode": ["daemon"], "run": ["echo"]}, "must be 'cycle' or 'daemon'"),
+        ({"mode": "daemon", "when": "1h", "run": ["echo"]}, "loops.d.when: property is forbidden"),
+        ({"mode": "daemon", "ingest": "upsert", "run": ["echo"]}, "loops.d.ingest: property is forbidden"),
+        ({"emit": "loop.event", "ingest": "upsert", "run": ["echo"]}, "emit and ingest are mutually exclusive"),
+    ):
+        with pytest.raises(Error, match=msg):
+            config_loops.parse_loop("d", bad_raw, reserved=models.RESERVED_SOURCES)
+
     bad_env_dir = tmp_path / "bad-dotenv-key"
     bad_env_dir.mkdir()
     bad_lhs = "https://alice:" + "marker_pw" + "@example.test/?a"
@@ -672,7 +692,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         config.load_dotenv(Store(bad_env_dir))
     assert "marker_pw" not in str(env_exc.value)
 
-    # Symlinked bf.yaml rejected by both `inside_brain()` and explicit `select(str(sym_brain))`.
     sym_brain = tmp_path / "sym-brain"
     sym_brain.mkdir()
     (sym_brain / "bf.yaml").symlink_to(b1 / "bf.yaml")
@@ -682,7 +701,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(Error, match="must be a regular file"):
         config.select(str(sym_brain))
 
-    # `Store.iter_lines` & `Store.append_log` `O_APPEND` inode stability, bounded trimming, and `0700`/`0600` perms:
     log_store = Store(b1)
     log_store.append_log("stream", b'{"n":1}')
     ino_first = (b1 / "logs" / "stream.jsonl").stat().st_ino
@@ -767,7 +785,7 @@ def test_lazy_imports() -> None:
             "-c",
             (
                 "import sys, bf.models, bf.storage, bf.cron, bf.refs, bf.config, bf.schemas, bf.records; "
-                "bad = {'structlog', 'yaml', 'croniter', 'jsonschema', 'markdown', 'markdown_it', 'watchfiles'} & sys.modules.keys(); "
+                "bad = {'structlog', 'yaml', 'croniter', 'jsonschema', 'jsonschema_rs', 'markdown', 'markdown_it', 'watchfiles'} & sys.modules.keys(); "
                 "assert not bad, bad"
             ),
         ],
@@ -780,7 +798,6 @@ def test_lazy_imports() -> None:
 
 
 def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
-    # Invalid cron expressions.
     for bad_expr in (
         "",
         "0 8 * *",
@@ -799,7 +816,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     ):
         assert not cron.is_valid_cron(bad_expr), bad_expr
 
-    # Step from start (`5/15`), named months/days, `5-7` / `mon-sun` / `fri-sun` / `sat-sun` / `7-7` dow ranges, and dom/dow OR-semantics.
     spec_step = cron.parse_cron("5/15 9-17 * jan-mar mon-fri")
     assert spec_step.minutes == frozenset({5, 20, 35, 50})
     assert spec_step.months == frozenset({1, 2, 3})
@@ -810,13 +826,12 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     assert cron.parse_cron("0 0 * * sat-sun").dows == frozenset({0, 6})
     assert cron.parse_cron("0 0 * * 7-7").dows == frozenset({0})
 
-    # DOM + DOW both non-wildcard -> OR semantics (15th OR Monday).
-    t_or = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)  # Sat Nov 14 -> Sun Nov 15 matches DOM!
+    # Non-wildcard DOM + DOW uses POSIX OR semantics (Sat Nov 14 -> Sun Nov 15 DOM, Mon Nov 16 DOW).
+    t_or = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
     assert cron.next_cron("0 0 15 * 1", t_or) == datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
     assert cron.next_cron("0 0 15 * 1", datetime(2026, 11, 15, 1, 0, tzinfo=UTC)) == datetime(
         2026, 11, 16, 0, 0, tzinfo=UTC
-    )  # Mon Nov 16 matches DOW!
-    # DOM only vs DOW only:
+    )
     assert cron.next_cron("0 0 15 * *", datetime(2026, 11, 16, 0, 0, tzinfo=UTC)) == datetime(
         2026, 12, 15, 0, 0, tzinfo=UTC
     )
@@ -824,7 +839,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         2026, 10, 15, 0, 0, tzinfo=UTC
     )
 
-    # Month, year, and leap-day wrap-around both forward (`next_cron`) and backward (`prev_cron`)!
     assert cron.next_cron("0 0 29 2 *", datetime(2026, 1, 1, 0, 0, tzinfo=UTC)) == datetime(
         2028, 2, 29, 0, 0, tzinfo=UTC
     )
@@ -856,13 +870,11 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         2026, 11, 14, 10, 0, tzinfo=UTC
     )
 
-    # Multi-document YAML & excessive node count fail closed!
     with pytest.raises(Error, match="invalid YAML"):
         yaml_io.yaml_object(b"---\na: 1\n---\nb: 2\n")
     with pytest.raises(Error, match="structure exceeds"):
         yaml_io.yaml_object(b"items: [" + b",".join(b"1" for _ in range(20_005)) + b"]\n")
 
-    # Config env_from / env blocked keys (incl. OPENSSL_*, SSLKEYLOGFILE, CURL_HOME, BF_*), conflicting ingest schemas, duplicate schedule triggers, and where control chars.
     cfg_root = tmp_path / "cfg-edges"
     cfg_root.mkdir()
     st = Store(cfg_root)
@@ -914,7 +926,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         with pytest.raises(Error, match=match):
             config.load(st)
 
-    # `validate_loop_scripts` rejects symlinks at root, in `clients/`, `/./`, and leading symlink dirs before `..` without blocking `owner/repo`!
     outside_py = tmp_path / "outside.py"
     outside_py.write_text("print(1)\n")
     outside_dir = tmp_path / "outside-dir"
@@ -941,7 +952,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         config.validate_loop_scripts(st, ["python3", "linkdir/a/../../../outside.py"], "a")
     config.validate_loop_scripts(st, ["gh", "issue", "list", "--repo", "owner/repo"], "a")
 
-    # Malformed IPv6 URLs raise `Error` (never uncaught `ValueError`) in `refs.validate_url` and `refs.parse_link`!
     from bf import refs, storage
 
     with pytest.raises(Error, match="valid URL"):
@@ -949,7 +959,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     with pytest.raises(Error, match="invalid bf:// URI"):
         refs.parse_link("concepts/x.md", "bf://[bad/concepts/a.md", "x")
 
-    # `cron.resolve_tz("UTC")` returns `datetime.UTC`; `sched_anchor` never starves newly added slower schedules!
     assert cron.resolve_tz("UTC") is UTC
     s_fast = cron.ScheduleSpec("every:1800", every=1800)
     s_slow = cron.ScheduleSpec("every:86400", every=86400)
@@ -985,7 +994,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     )
     assert storage.try_unlink_loop_lock(st, "not-a-loop-lock") is False
 
-    # Extra cron hour rollovers, config helpers, and storage defensive edges.
     assert cron.next_cron("0 8,16 * * *", datetime(2026, 11, 15, 8, 30, tzinfo=UTC)) == datetime(
         2026, 11, 15, 16, 0, tzinfo=UTC
     )
@@ -1005,7 +1013,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         2026, 1, 31, 10, 0, tzinfo=UTC
     )
 
-    # Huge integer (>4300 digits) fails cleanly in YAML, plus helper edge cases.
     with pytest.raises(Error, match="invalid YAML"):
         yaml_io.yaml_object(b"n: " + (b"9" * 4500) + b"\n")
     with pytest.raises(Error, match="unknown IANA timezone"):
@@ -1030,7 +1037,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     assert config.normalize_brain_script(f"{st.root}/sensors/a.py", st.root) == "sensors/a.py"
     config.validate_loop_scripts(st, (), "u")
 
-    # Reserved ingest source name and non-file bf.yaml rejected.
     st.write("sensors/concepts.py", b"print('[]')\n")
     with pytest.raises(Error, match="is reserved"):
         config.resolve_loop(st, config.LoopSpec("concepts", ingest="concepts"), reserved=frozenset({"concepts"}))
@@ -1039,12 +1045,10 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     with pytest.raises(Error, match="must be a regular file"):
         config.select(str(bf_dir))
 
-    # `config.load` LRU cache eviction past 64 distinct configs.
     for i in range(66):
         st.write("bf.yaml", f"version: {models.FORMAT}\nname: c{i}\n".encode())
         assert config.load(st).name == f"c{i}"
 
-    # Storage defensive edges: delete_tree on file, append_log oversize & compaction, non-regular lock file.
     bf_st = private_dir(st)
     bf_st.write("not-a-dir.txt", b"x", mode=0o600)
     with pytest.raises(Error, match="non-directory"):
@@ -1060,7 +1064,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         pass
     fifo_lk.unlink()
 
-    # DST spring-forward monotonicity (`next_cron` & `prev_cron`), DOW step `hi=6`, sub-second cron boundary, and `@hourly` overdue!
     paris = ZoneInfo("Europe/Paris")
     ny = ZoneInfo("America/New_York")
     for utc_dt in (
@@ -1091,13 +1094,12 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         )
     assert 7 not in cron.parse_cron("0 0 * * 5-6,3/2").dows
 
-    # Sub-second `:59.500Z` does NOT fire `0 8 * * *` early or double-fire!
     cron_lp = config.LoopSpec("c8", schedules=(config.ScheduleSpec("cron:0 8 * * *", cron="0 8 * * *"),))
     st_prev = {"schedule_last": {"cron:0 8 * * *": "2026-11-14T08:00:00Z"}}
     assert cron.due_schedules(cron_lp, st_prev, datetime(2026, 11, 15, 7, 59, 59, 500_000, tzinfo=UTC)) == ()
     assert len(cron.due_schedules(cron_lp, st_prev, datetime(2026, 11, 15, 8, 0, 0, 500_000, tzinfo=UTC))) == 1
 
-    # Softened overdue grace: `@hourly` cron allows 2h (`7200s`) grace past first missed fire!
+    # @hourly gets 2h overdue grace past the first missed fire.
     hr_lp = config.LoopSpec("hr", schedules=(config.ScheduleSpec("cron:@hourly", cron="@hourly"),))
     assert (
         cron.is_schedule_overdue(
@@ -1116,10 +1118,9 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         is False
     )
 
-    # BF-05 & BF-11: `validate_loop_scripts` rejects `..` traversal, `--flag=VALUE` bad RHS, & `{{brain}}/` symlinks; extended hijack env vars blocked!
     st.write("sensors/legit.py", b"print('ok')\n")
     (st.root / "clients" / "acme").mkdir(parents=True, exist_ok=True)
-    # `clients/` directory argument is NOT falsely rejected as a missing script!
+    # Directory args like clients/acme are not script paths and must pass.
     config.validate_loop_scripts(st, ["python3", "sensors/legit.py", "clients/acme", "--script=sensors/legit.py"], "u")
     for bad_argv in (
         ["./missing-cmd.sh"],
@@ -1144,7 +1145,7 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     ):
         assert config.is_blocked_env_key(bad_key)
 
-    # BF-06: linear-time secret redaction and HTML stripping (no O(N^2) ReDoS on pathological runs)!
+    # Guard against O(N^2) ReDoS in secret redaction and HTML stripping.
     import time as _t
 
     t_r0 = _t.monotonic()
@@ -1179,8 +1180,8 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
                 "unknown concurrency pool 'agents'",
             ),
             (
-                f"version: {models.FORMAT}\nname: dpool\nconcurrency:\n  agents: 2\nloops:\n  d:\n    when: daemon\n    pool: agents\n    run: [echo]\n",
-                "conflicting properties",
+                f"version: {models.FORMAT}\nname: dpool\nconcurrency:\n  agents: 2\nloops:\n  d:\n    mode: daemon\n    pool: agents\n    run: [echo]\n",
+                "loops.d.pool: property is forbidden",
             ),
             (
                 f"version: {models.FORMAT}\nname: baddeb\nloops:\n  a:\n    when:\n      - event: x.y\n        debounce: 2h\n    run: [echo]\n",
@@ -1198,14 +1199,13 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
         with pytest.raises(Error, match=pat):
             config.load(Store(d))
 
-    # `Store.append_log` uses `.bf/logs.lock` without contending on `.bf/write.lock`!
+    # Logs use .bf/logs.lock so logging never contends on .bf/write.lock.
     log_store = Store(b)
     with writer(log_store, name="write.lock"):
         log_store.append_log("agent-a", b'{"severity":"INFO","message":"no contention"}\n')
     assert (b / ".bf" / "logs.lock").is_file()
     assert "no contention" in (b / "logs" / "agent-a.jsonl").read_text()
 
-    # BF-010 / BF-SEC-01: Private store enforces 0700 on nested subdirs, 0600 on `iter_lines_with_offsets`, and default/strict 0600 on `write`.
     priv = private_dir(log_store, ".bf", "state")
     priv.write("nested/item.jsonl", b'{"k":1}\n')
     nested_file = b / ".bf" / "state" / "nested" / "item.jsonl"
@@ -1227,7 +1227,7 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
     finally:
         nested_dir.chmod(0o700)
 
-    # Transient `LOCK_SH` probe contention must not cause `try_unlink_loop_lock` to skip unlinking an unlocked orphan.
+    # Transient LOCK_SH probe must not block unlinking an unlocked orphan.
     import fcntl
     import threading
     import time

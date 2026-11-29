@@ -10,7 +10,8 @@ Workflow:
 
 1. **Orient**: run read-only `bf status` (or `bf status --format text`) and `bf review` (or `bf review --format text`).
 2. **Query & read**: run read-only `bf query "terms"` (`--kind`, `-s/--scope`, `--type`, `--status`, `--tag`, `--since`, `--links-to`, `--all-sources`, `--format`) or `bf read <target>` (`--format raw`, `--max-bytes`, `#anchor`).
-3. **Author & verify**: edit Markdown notes directly, then run `bf build && bf check --notes` (or full `bf check`) and `python3 evals/smoke.py`. Never edit `memories/*.jsonl` by hand.
+3. **Scope**: outside this brain (`"inside_brain": false`), stay read-only (write only when explicitly asked); inside this brain (`"inside_brain": true`), create an `actions/<slug>.md` (or `actions/<slug>/index.md` bundle) note with `status: open` on ad-hoc requests (mark `done` when finished).
+4. **Author & verify**: edit Markdown notes directly, then run `bf build && bf check --only notes` (or full `bf check`) and `python3 evals/smoke.py`. Never edit `memories/*.jsonl` by hand.
 
 ## Your rules
 

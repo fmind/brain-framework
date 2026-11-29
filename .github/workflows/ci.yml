@@ -1,41 +1,66 @@
-# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+# Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 defaults:
   run:
     shell: bash
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  UV_LOCKED: "1"
 jobs:
-  verify:
-    uses: $/.github/workflows/verify.yml
-  pages:
-    name: Publish verified documentation
-    needs: verify
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+  check:
+    name: Static, security, and docs checks
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       contents: read
-      pages: write # Publish the artifact produced by the read-only gate.
-      id-token: write # Authenticate the Pages deployment.
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Read current main commit
-        id: main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '"sha=" + .object.sha' >> "$GITHUB_OUTPUT"
-      - name: Deploy documentation
-        id: deployment
-        if: ${{ steps.main.outputs.sha == github.sha }}
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked toolchain
+        uses: fmind/.github/actions/setup-mise@17a93288264366974d824c3c66d725b3ec90e1ca # v1.0.0
+      - name: Sync locked Python dependencies
+        run: uv sync --locked
+      - name: Run shared checks
+        run: mise run check
+      - name: Verify clean checkout
+        run: git status --short && test -z "$(git status --porcelain)"
+  verify:
+    name: Test and build (${{ matrix.target }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-26.04
+          - target: linux-arm64
+            runner: ubuntu-26.04-arm
+          - target: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked toolchain
+        uses: fmind/.github/actions/setup-mise@17a93288264366974d824c3c66d725b3ec90e1ca # v1.0.0
+      - name: Run tests
+        run: mise run test
+      - name: Build and smoke-test distributions
+        run: mise run build
+      - name: Verify clean checkout
+        run: git status --short && test -z "$(git status --porcelain)"

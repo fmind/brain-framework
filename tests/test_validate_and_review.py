@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import engine, index, markdown, models, query, records, refs, render, status
+from bf import engine, index, markdown, models, query, reader, records, refs, render, status, verify
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, encode
 from bf.storage import Store
 
@@ -49,9 +49,8 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
         assert (root / folder).is_dir()
     for deferred in ("services", "channels", "prompts", "settings"):
         assert not (root / deferred).exists()
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
-    # Second build with unchanged notes and schemas reuses all notes incrementally!
     reuse_build = engine.build(store)
     assert reuse_build["ok"]
     assert reuse_build["notes"] == 1
@@ -60,7 +59,6 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     assert reuse_build["output"] == NOTES_FILE
     assert reuse_build["dry_run"] is False
 
-    # Universal `index.md` bundle: sibling files and subdirs (even symlinks) inside a bundle dir are never recursed!
     (root / "actions" / "ship-jsonl" / "inputs").mkdir(parents=True)
     (root / "actions" / "ship-jsonl" / "inputs" / "ext-link").symlink_to(tmp_path)
     store.write(
@@ -68,7 +66,6 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     )
     store.write("actions/ship-jsonl/notes.md", b"# Ignored sibling\n")
 
-    # `build(dry_run=True)` previews counts without mutating `memories/_notes.jsonl`.
     before_dry = store.read(NOTES_FILE)
     dry_action = engine.build(store, dry_run=True)
     assert dry_action["ok"]
@@ -80,9 +77,8 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     assert built_action["ok"]
     assert (built_action["notes"], built_action["written"], built_action["reused"]) == (2, 1, 1)
     assert len(list(records.iter_jsonl(store, NOTES_FILE))) == 2
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
-    # Schema edit invalidates build_sig and forces full recompile (reused == 0).
     store.write(
         "schemas/concepts.json",
         json.dumps({"type": "object", "required": ["type", "status"], "additionalProperties": True}).encode(),
@@ -91,49 +87,46 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     assert rebuilt_sig["ok"]
     assert rebuilt_sig["reused"] == 0
 
-    # `validate` is strictly read-only: detects unbuilt, orphaned, out-of-sync, and corrupt JSONL without writing!
     raw_welcome = store.read("concepts/welcome.md")
     store.write("concepts/unbuilt.md", b"---\ntype: guide\nstatus: draft\n---\n\n# Unbuilt\n")
-    val_unbuilt = engine.validate(store)
+    val_unbuilt = verify.validate(store)
     assert not val_unbuilt["ok"]
     assert any("missing compiled note for concepts/unbuilt.md" in p for p in val_unbuilt["problems"])
     store.delete("concepts/unbuilt.md")
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
     orig_notes = store.read(NOTES_FILE)
     store.write(
         NOTES_FILE,
         orig_notes + b'{"ref":"concepts/orphan.md","source":"concepts","kind":"note","title":"Orphan"}\n',
     )
-    val_orphan = engine.validate(store)
+    val_orphan = verify.validate(store)
     assert not val_orphan["ok"]
     assert any("orphaned compiled note" in p for p in val_orphan["problems"])
     engine.build(store)
     assert "concepts/orphan.md" not in store.read(NOTES_FILE).decode()
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
     compiled_bytes = store.read(NOTES_FILE)
     store.write("concepts/welcome.md", raw_welcome + b"\nEdited without rebuild.\n")
-    assert any("out of sync with concepts/welcome.md" in p for p in engine.validate(store)["problems"])
+    assert any("out of sync with concepts/welcome.md" in p for p in verify.validate(store)["problems"])
     store.write(NOTES_FILE, b"{corrupt\n")
-    assert any("invalid JSON" in p for p in engine.validate(store)["problems"])
+    assert any("invalid JSON" in p for p in verify.validate(store)["problems"])
     store.write("concepts/welcome.md", raw_welcome)
     store.write(NOTES_FILE, compiled_bytes)
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
-    # Tampered compiled record with matching `sha256` is caught by validate and fixed by full rebuild when schema/content changes!
     rows = [json.loads(ln) for ln in store.read(NOTES_FILE).decode().splitlines() if ln.strip()]
     for r in rows:
         if r["ref"] == "actions/ship-jsonl/index.md":
             r["title"] = "Tampered Title"
     store.write(NOTES_FILE, b"".join(encode(r) for r in rows))
-    assert any("out of sync with actions/ship-jsonl/index.md" in p for p in engine.validate(store)["problems"])
-    # Removing .bf/cache/index.sqlite3 forces recompile so tampered note is rewritten cleanly.
+    assert any("out of sync with actions/ship-jsonl/index.md" in p for p in verify.validate(store)["problems"])
+    # Drop SQLite cache so build recompiles and rewrites the tampered note.
     store.delete(f".bf/cache/{index.INDEX_NAME}")
     assert engine.build(store)["written"] == 1
-    assert engine.validate(store)["ok"]
+    assert verify.validate(store)["ok"]
 
-    # Partial build failure preserves existing compiled notes instead of wiping them!
     store.write("concepts/broken-fm.md", b"---\nstatus: [\n---\n# Broken\n")
     bad_build = engine.build(store)
     assert not bad_build["ok"]
@@ -141,7 +134,7 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     store.delete("concepts/broken-fm.md")
     assert engine.build(store)["ok"]
 
-    # Deleting all notes removes `memories/_notes.jsonl` completely (never 0-byte JSONL)!
+    # Deleting all notes removes memories/_notes.jsonl instead of leaving a 0-byte file.
     empty_b = tmp_path / "empty-notes"
     engine.init_brain(empty_b, name="empty-notes")
     empty_st = Store(empty_b)
@@ -188,7 +181,6 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     with pytest.raises(Error, match="not a real directory"):
         engine.init_brain(sym_dir)
 
-    # Same-brain `bf:///` and uppercase `BF://<host>` frontmatter links compile cleanly.
     store.write(
         "concepts/norm-uri.md", b"---\ntype: guide\nstatus: stable\nlinks:\n  - bf:///concepts/welcome.md\n---\n# N\n"
     )
@@ -200,7 +192,6 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     comp_up = markdown.compile_note("concepts/up-uri.md", store.read("concepts/up-uri.md"), brain_name="renamed")
     assert comp_up["links"][0]["kind"] == "brain"
 
-    # Custom `notes:` directory works WITHOUT a domain schema (optional schemas!), supports bundles & detects collisions!
     store.write(
         "bf.yaml",
         f"version: {FORMAT}\nname: brain-123-my-brain\nnotes: [concepts, projects, actions, wiki]\n".encode(),
@@ -208,24 +199,21 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     store.write("wiki/bundle-topic/index.md", b"---\ntype: wiki\nstatus: stable\n---\n# Bundle Topic\n")
     store.write("wiki/bundle-topic/outputs/draft.md", b"# Ignored Output\n")
     assert engine.build(store)["ok"]
-    assert engine.validate(store)["ok"]
-    # Adding optional `schemas/wiki.json` enforces domain constraints!
+    assert verify.validate(store)["ok"]
     store.write("schemas/wiki.json", json.dumps({"type": "object", "required": ["owner"]}).encode())
     assert any("missing required 'owner'" in p for p in engine.build(store)["problems"])
-    assert any("missing required 'owner'" in p for p in engine.validate(store)["problems"])
+    assert any("missing required 'owner'" in p for p in verify.validate(store)["problems"])
     store.write("schemas/wiki.json", OBJ_SCHEMA)
     assert engine.build(store)["ok"]
-    assert engine.validate(store)["ok"]
-    # Flat vs bundle collision:
+    assert verify.validate(store)["ok"]
     store.write("wiki/bundle-topic.md", b"---\ntype: wiki\nstatus: stable\n---\n# Colliding Flat\n")
     assert any("collides with" in p for p in engine.build(store)["problems"])
-    assert any("collides with" in p for p in engine.validate(store)["problems"])
+    assert any("collides with" in p for p in verify.validate(store)["problems"])
     store.delete("wiki/bundle-topic.md")
     assert engine.build(store)["ok"]
-    assert engine.validate(store)["ok"]
-    # End-to-end custom `notes:` dir across `read_target`, `query`, `ingest`, and `status_summary`:
-    assert query.read_target(store, "wiki/bundle-topic")["ref"] == "wiki/bundle-topic/index.md"
-    assert query.read_target(store, "wiki/bundle-topic/outputs/draft.md")["kind"] == "file"
+    assert verify.validate(store)["ok"]
+    assert reader.read_target(store, "wiki/bundle-topic")["ref"] == "wiki/bundle-topic/index.md"
+    assert reader.read_target(store, "wiki/bundle-topic/outputs/draft.md")["kind"] == "file"
     assert query.query(store, "Bundle Topic", kind="note", scope="wiki")["count"] == 1
     with pytest.raises(InputError, match="conflicts with --kind memory"):
         query.query(store, "Bundle Topic", kind="memory", scope="wiki")
@@ -235,17 +223,16 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
 
 
 def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_path: Path, brain: Store) -> None:
-    assert engine.validate(brain)["ok"]
+    assert verify.validate(brain)["ok"]
 
     bad_root = tmp_path / "bad-cfg"
     bad_root.mkdir()
     (bad_root / "bf.yaml").write_text("version: 99\nname: bad\n")
-    invalid_cfg = engine.validate(Store(bad_root))
+    invalid_cfg = verify.validate(Store(bad_root))
     assert not invalid_cfg["ok"]
     assert "version 99" in invalid_cfg["problems"][0]
     assert invalid_cfg["summary"]["errors"] == 1
 
-    # Sibling brain for cross-brain link checks.
     sib_root = tmp_path / "sib"
     engine.init_brain(sib_root, name="sib")
     sib = Store(sib_root)
@@ -260,7 +247,6 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         f"version: {FORMAT}\nname: fixture\nbrains:\n  sib: {sib_root}\n  missing-sib: {tmp_path / 'nope'}\n".encode(),
     )
 
-    # Schema and .env errors.
     brain.write(".env", b'BAD_QUOTE="unclosed\\"\n', mode=0o600)
     brain.write("schemas/nested/extra.json", b"{}")
     brain.write("schemas/broken.json", b'{"type": "nope"}')
@@ -268,13 +254,11 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
     brain.write("schemas/concepts.json", json.dumps({"type": "object", "required": ["status"]}).encode())
     brain.write("concepts/incomplete.md", b"---\ntype: guide\n---\n\n# Missing status\n")
 
-    # Attachment Markdown file for non-OKF anchor checking.
     brain.write("actions/demo/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-11-15\n---\n\n# Demo\n")
     brain.write("actions/demo/outputs/report.md", b"# Report\n\n## Summary {#summary}\n")
     brain.write("actions/demo/outputs/bad.md", b"\xff\xfe")
 
-    # JSONL memory errors: stray non-jsonl, subdir under memories/, reserved source, corrupt jsonl, duplicate id + bad links.
-    # Note: `memories/noschema.jsonl` without `schemas/noschema.json` is VALID in v19 (optional domain schemas)!
+    # memories/noschema.jsonl is valid because domain schemas are optional.
     brain.write("memories/stray.txt", b"bad")
     brain.write("memories/nested/old.json", b"{}\n")
     brain.write("memories/repos.forgotten", b"ignored\n")
@@ -362,7 +346,7 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
     )
 
     engine.build(brain)
-    report = engine.validate(brain, all_problems=True)
+    report = verify.validate(brain, all_problems=True)
     assert not report["ok"]
     joined = "\n".join(report["problems"])
     assert "noschema" not in joined
@@ -516,9 +500,9 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     )
 
     engine.build(brain)
-    # Remove SQLite index first to verify JSONL fallback path (including broken.jsonl diagnostic and index_stale).
+    # Drop SQLite index first to exercise JSONL fallback.
     brain.delete(f".bf/cache/{index.INDEX_NAME}")
-    rep = engine.review(brain, now=now)
+    rep = verify.review(brain, now=now)
     assert rep["brain"] == "fixture"
     assert rep["ok"] is False
     assert rep["index_stale"] is True
@@ -560,11 +544,10 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
         "newer": ["github:pr-7"],
     }
 
-    # Indexed SQLite review produces identical staleness when memories/ and notes are valid!
     for bad_f in ("memories/broken.jsonl", "memories/notes.jsonl", "memories/scalar.jsonl", "projects/overflow-dur.md"):
         brain.delete(bad_f)
     assert engine.build(brain)["ok"]
-    rep_idx = engine.review(brain, now=now)
+    rep_idx = verify.review(brain, now=now)
     assert rep_idx["ok"] is True
     assert "index_stale" not in rep_idx
     idx_by_ref = {item["ref"]: item for item in rep_idx["stale"]}
@@ -574,15 +557,14 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
 
 
 def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
-    created = engine.init_brain(tmp_path / "v19")
+    created = engine.init_brain(tmp_path / "v20")
     store = Store(Path(created["path"]))
     now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
-    # Snapshot missing target + forgotten target emit warnings (ok=True unless strict=True); unknown source is an error!
     store.write(
         "bf.yaml",
         (
-            f"version: {FORMAT}\nname: v19\nloops:\n"
+            f"version: {FORMAT}\nname: v20\nloops:\n"
             "  snap:\n    run: [echo, ok]\n    ingest:\n      source: snapsrc\n      mode: snapshot\n"
         ).encode(),
     )
@@ -596,53 +578,50 @@ def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
         b"[Snap](snapsrc:missing) [Forgotten](fgsrc:gone) [Unknown](unksrc:missing)\n",
     )
     engine.build(store)
-    w_only = engine.validate(store, limit=2)
+    w_only = verify.validate(store, limit=2)
     assert not w_only["ok"]
     assert w_only["truncated"] is True
     assert len(w_only["problems"]) == 2
     assert w_only["summary"]["warnings"] == 2
     assert w_only["summary"]["errors"] == 1
 
-    # Remove unknown link: warnings remain -> ok=True unless strict=True!
     store.write(
         "concepts/refs.md",
         b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-10\n---\n\n# Refs\n\n"
         b"[Snap](snapsrc:missing) [Forgotten](fgsrc:gone)\n",
     )
     engine.build(store)
-    ok_warn = engine.validate(store)
+    ok_warn = verify.validate(store)
     assert ok_warn["ok"] is True
     assert ok_warn["summary"]["warnings"] == 2
-    assert not engine.validate(store, strict=True)["ok"]
+    assert not verify.validate(store, strict=True)["ok"]
     with pytest.raises(InputError):
-        engine.validate(store, limit=0)
+        verify.validate(store, limit=0)
     with pytest.raises(InputError):
-        engine.validate(store, limit=5001)
+        verify.validate(store, limit=5001)
 
-    # Unreferenced missing `brains:` path emits a warning (ok=True unless --strict); referenced missing path is an error!
     store.write(
         "bf.yaml",
-        f"version: {FORMAT}\nname: v19\nbrains:\n  offline-sib: {tmp_path / 'not-mounted'}\n".encode(),
+        f"version: {FORMAT}\nname: v20\nbrains:\n  offline-sib: {tmp_path / 'not-mounted'}\n".encode(),
     )
     store.delete("concepts/refs.md")
     engine.build(store)
-    w_sib = engine.validate(store)
+    w_sib = verify.validate(store)
     assert w_sib["ok"] is True
     assert w_sib["summary"]["warnings"] == 1
     assert any("bf.yaml brains.offline-sib:" in p for p in w_sib["problems"])
-    assert engine.validate(store, strict=True)["ok"] is False
+    assert verify.validate(store, strict=True)["ok"] is False
     store.write(
         "concepts/use-sib.md", b"---\ntype: guide\nstatus: stable\n---\n# Use\n\n[X](bf://offline-sib/concepts/a.md)\n"
     )
     engine.build(store)
-    err_sib = engine.validate(store)
+    err_sib = verify.validate(store)
     assert err_sib["ok"] is False
     assert err_sib["summary"]["errors"] >= 1
     store.delete("concepts/use-sib.md")
-    store.write("bf.yaml", f"version: {FORMAT}\nname: v19\n".encode())
+    store.write("bf.yaml", f"version: {FORMAT}\nname: v20\n".encode())
     engine.build(store)
 
-    # Review newer[:5] cap (`newer_truncated`) and limit validation!
     recs = [{"id": f"n{i}", "title": f"N{i}", "updated": "2026-11-19T12:00:00Z"} for i in range(7)]
     records.ingest(store, "ev", json.dumps(recs).encode(), now=now)
     links_md = " ".join(f"[N{i}](ev:n{i})" for i in range(7))
@@ -651,15 +630,15 @@ def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
         f"---\ntype: guide\nstatus: stable\nupdated: 2026-11-10\n---\n# Many\n\n{links_md}\n".encode(),
     )
     engine.build(store)
-    rev_lim = engine.review(store, now=now, limit=1)
+    rev_lim = verify.review(store, now=now, limit=1)
     assert rev_lim["total_stale"] >= 1
     assert rev_lim["stale"][0]["newer_count"] == 7
     assert rev_lim["stale"][0]["newer_truncated"] is True
     assert len(rev_lim["stale"][0]["newer"]) == 5
     with pytest.raises(InputError):
-        engine.review(store, limit=0)
+        verify.review(store, limit=0)
     with pytest.raises(InputError):
-        engine.review(store, limit=5001)
+        verify.review(store, limit=5001)
 
 
 def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
@@ -679,18 +658,17 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     engine.build(store)
     store.write("memories/bad.txt", b"bad\n")
     store.write("memories/fg.forgotten", b"\xff\xfe")
-    val = engine.validate(store, all_problems=True)
+    val = verify.validate(store, all_problems=True)
     assert val["ok"] is False
     assert any("bad.txt" in p for p in val["problems"])
     assert any("not valid UTF-8" in p for p in val["problems"])
     assert any("record links do not support #anchor fragments" in p for p in val["problems"])
 
     store.write("concepts/bad.md", b"\xff\xfe")
-    val_unreadable = engine.validate(store, all_problems=True)
+    val_unreadable = verify.validate(store, all_problems=True)
     assert any("note is not UTF-8" in p for p in val_unreadable["problems"])
     store.delete("concepts/bad.md")
 
-    # Nested notes, schema tightening, broken local `schemas/record.json`, symlink scan failure, and read-only `.bf/`.
     inv_root = tmp_path / "cache-inv"
     engine.init_brain(inv_root, name="cache-inv")
     inv_store = Store(inv_root)
@@ -700,8 +678,8 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
         b"---\ntype: project\nstatus: active\nupdated: 2026-10-01\nstale_after: 14d\n---\n\n# Roadmap\n\n- [ ] Nested task\n",
     )
     assert engine.build(inv_store, now=now)["ok"]
-    assert engine.validate(inv_store)["ok"]
-    rev = engine.review(inv_store, now=now)
+    assert verify.validate(inv_store)["ok"]
+    rev = verify.review(inv_store, now=now)
     assert rev["total_tasks_open"] == 1
     assert any(it["ref"] == "projects/sub/roadmap.md" and "due" in it["reasons"] for it in rev["stale"])
 
@@ -713,18 +691,16 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
         ).encode(),
         now=now,
     )
-    assert engine.validate(inv_store)["ok"] is True
+    assert verify.validate(inv_store)["ok"] is True
 
-    # Tightening `schemas/src1.json` + upserting a new conforming record still catches unvalidated pre-existing records!
     inv_store.write("schemas/src1.json", json.dumps({"type": "object", "required": ["owner"]}).encode())
     records.ingest(inv_store, "src1", b'[{"id":"r2","title":"Rec2","owner":"bob"}]', now=now)
-    assert not engine.validate(inv_store)["ok"]
+    assert not verify.validate(inv_store)["ok"]
     inv_store.write("schemas/src1.json", OBJ_SCHEMA)
-    assert engine.validate(inv_store)["ok"] is True
+    assert verify.validate(inv_store)["ok"] is True
 
-    # Reserved `schemas/record.json` is rejected by `validate()`, and broken `schemas/concepts.json` fails `build()` without wiping existing files!
     inv_store.write("schemas/record.json", b'{"type":"object"}')
-    assert any("reserved schema name 'record'" in p for p in engine.validate(inv_store)["problems"])
+    assert any("reserved schema name 'record'" in p for p in verify.validate(inv_store)["problems"])
     inv_store.delete("schemas/record.json")
 
     inv_store.write("schemas/concepts.json", b"{broken")
@@ -733,10 +709,9 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     assert not bad_b["ok"]
     assert bad_b["written"] == 0
     assert inv_store.read(NOTES_FILE) == before_c
-    assert any("schemas/concepts.json" in p for p in engine.validate(inv_store)["problems"])
+    assert any("schemas/concepts.json" in p for p in verify.validate(inv_store)["problems"])
     inv_store.write("schemas/concepts.json", OBJ_SCHEMA)
 
-    # Symlink scan failure in `concepts/` preserves `memories/_notes.jsonl` with `written == 0`!
     (inv_root / "concepts" / "bad-link.md").symlink_to(inv_root / "bf.yaml")
     scan_fail = engine.build(inv_store)
     assert not scan_fail["ok"]
@@ -744,43 +719,38 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     assert inv_store.read(NOTES_FILE) == before_c
     (inv_root / "concepts" / "bad-link.md").unlink()
 
-    # Duplicate compiled note in `memories/_notes.jsonl` is caught by validate!
     orig_c = inv_store.read(NOTES_FILE)
     inv_store.write(
         NOTES_FILE,
         orig_c + b'{"ref":"concepts/welcome.md","source":"concepts","kind":"note","title":"Dup"}\n',
     )
-    assert any("duplicate compiled note" in p for p in engine.validate(inv_store)["problems"])
+    assert any("duplicate compiled note" in p for p in verify.validate(inv_store)["problems"])
     inv_store.write(NOTES_FILE, orig_c)
 
-    # Read-only `.bf/` works without failing or mutating disk!
     (inv_root / ".bf").chmod(0o500)
     try:
-        assert engine.validate(inv_store)["ok"] is True
-        assert engine.review(inv_store, now=now)["ok"] is True
+        assert verify.validate(inv_store)["ok"] is True
+        assert verify.review(inv_store, now=now)["ok"] is True
     finally:
         (inv_root / ".bf").chmod(0o700)
 
-    # Deleting `src1.jsonl` evicts alias immediately (index sees stale/missing source -> JSONL fallback)!
     src1_path = records.memory_file("src1")
-    assert query.find_by_alias(inv_store, "urn:demo:r1") is not None
+    assert reader.find_by_alias(inv_store, "urn:demo:r1") is not None
     inv_store.delete(src1_path)
-    assert query.find_by_alias(inv_store, "urn:demo:r1") is None
+    assert reader.find_by_alias(inv_store, "urn:demo:r1") is None
 
-    # `MAX_TOTAL_FILES` cap enforced across `validate`, `query` (scan fallback), and `status_summary` (scan fallback).
     records.ingest(inv_store, "cap2", b'[{"id":"c1","title":"Cap1"},{"id":"c2","title":"Cap2"}]')
     inv_store.delete(f".bf/cache/{index.INDEX_NAME}")
     with pytest.MonkeyPatch.context() as mp_cap:
         mp_cap.setattr(models, "MAX_TOTAL_FILES", 1)
-        mp_cap.setattr(engine, "MAX_TOTAL_FILES", 1)
+        mp_cap.setattr(verify, "MAX_TOTAL_FILES", 1)
         with pytest.raises(models.Error, match="total scan limit"):
-            engine.validate(inv_store)
+            verify.validate(inv_store)
         with pytest.raises(models.Error, match="total scan limit"):
             query.query(inv_store, kind="memory")
         with pytest.raises(models.Error, match="total scan limit"):
             status.status_summary(inv_store)
 
-    # `authored_notes` symlink/error paths for bundle `index.md`.
     bad_act = inv_root / "actions" / "2026-11-20_symlink"
     bad_act.mkdir(parents=True, exist_ok=True)
     (bad_act / "index.md").symlink_to(inv_root / "concepts" / "welcome.md")
@@ -792,7 +762,6 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     (bad_act / "index.md").unlink()
     bad_act.rmdir()
 
-    # `authored_notes` enforces 64-level depth limit and cumulative `MAX_FILES` cap!
     with pytest.MonkeyPatch.context() as mp_af:
         mp_af.setattr(models, "MAX_FILES", 1)
         with pytest.raises(models.Error, match="entry scan limit"):
@@ -802,7 +771,6 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     with pytest.raises(models.Error, match="64-level depth limit"):
         markdown.authored_notes(inv_store)
 
-    # Unicode U+2028/U+2029 line/paragraph separators inside JSONL strings do NOT split records!
     ls_items, ls_inc = records.parse_batch_envelope(
         b'{"id":"u1","title":"A\xe2\x80\xa8B"}\n{"id":"u2","title":"C\xe2\x80\xa9D"}\n'
     )
@@ -824,7 +792,7 @@ def test_validate_checks_loops_explicit_run_scripts_and_explicit_schema(tmp_path
             "  optional-schema:\n    run: [echo, '[]']\n    ingest: upsert\n"
         ).encode(),
     )
-    rep = engine.validate(store, all_problems=True)
+    rep = verify.validate(store, all_problems=True)
     assert not rep["ok"]
     joined = "\n".join(rep["problems"])
     for expected in (
@@ -836,27 +804,98 @@ def test_validate_checks_loops_explicit_run_scripts_and_explicit_schema(tmp_path
     assert "optional-schema" not in joined
 
 
-def test_validate_notes_only_and_text_formatters(tmp_path: Path) -> None:
+def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
     root = tmp_path / "fastcheck"
     engine.init_brain(root, name="fastcheck")
     store = Store(root)
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\nname: fastcheck\nbrains:\n  missing-sib: ../no-such-brain\nloops:\n"
+            "  missing-script:\n    run: [routines/nope.py]\n"
+            "  missing-schema:\n    run: [echo, ok]\n    ingest:\n      source: items\n      schema: missing-s\n"
+        ).encode(),
+    )
     store.write("memories/feed.jsonl", b"{corrupt\n")
-    assert not engine.validate(store)["ok"]
-    notes_rep = engine.validate(store, notes_only=True)
-    assert notes_rep["ok"] is True
-    assert notes_rep["notes_only"] is True
-    assert notes_rep["counts"]["memories"] is None
+    store.write("memories/unrelated.forgotten", b"\xff\xfe\n")
+    store.write("memories/fg.forgotten", b"gone-1\n")
+    store.write(
+        "concepts/fg-link.md",
+        b"---\ntype: guide\nstatus: stable\n---\n# Forgotten Link\n\nSee [Gone](fg:gone-1).\n",
+    )
+    engine.build(store)
+    full_rep = verify.validate(store)
+    assert not full_rep["ok"]
+    assert full_rep["scope"] == "all"
 
-    # Text formatters cover OK, FAILED, truncated, FRESH, STALE (with newer & title detail), query text, and ANSI color.
+    # --only notes skips corrupt memories, unrelated corrupt .forgotten, missing loop scripts, and unreferenced brains,
+    # while lazily honoring .forgotten for linked sources.
+    notes_rep = verify.validate(store, only="notes")
+    assert notes_rep["ok"] is True
+    assert notes_rep["scope"] == "notes"
+    assert notes_rep["counts"]["notes"] == 2
+    assert notes_rep["counts"]["memories"] is None
+    assert notes_rep["summary"]["warnings"] == 1
+
+    # --only config checks bf.yaml, .env, schemas/, and sibling brains without failing on loop scripts or memories.
+    cfg_rep = verify.validate(store, only="config")
+    assert cfg_rep["ok"] is True
+    assert cfg_rep["scope"] == "config"
+    assert cfg_rep["counts"] == {"notes": None, "memories": None}
+    assert cfg_rep["summary"]["warnings"] == 1
+    assert not verify.validate(store, only="config", strict=True)["ok"]
+
+    # --only loops catches missing loop scripts and explicit ingest.schema while skipping notes and memories.
+    loops_rep = verify.validate(store, only="loops")
+    assert loops_rep["ok"] is False
+    assert loops_rep["scope"] == "loops"
+    assert loops_rep["counts"] == {"notes": None, "memories": None}
+    assert any("routines/nope.py" in p for p in loops_rep["problems"])
+    assert any("schemas/missing-s.json not found" in p for p in loops_rep["problems"])
+
+    # --only memories catches corrupt memories and lazily validates domain schemas/<source>.json.
+    store.write(
+        "schemas/typed-feed.json",
+        b'{"type":"object","required":["type"],"properties":{"type":{"const":"ticket"}}}\n',
+    )
+    records.ingest(store, "typed-feed", b'[{"id":"t1","title":"OK","type":"ticket"}]\n')
+    store.write(
+        "memories/typed-feed.jsonl",
+        b'{"id":"t1","ref":"typed-feed:t1","source":"typed-feed","kind":"memory","title":"Bad","type":"wrong"}\n',
+    )
+    mem_rep = verify.validate(store, only="memories")
+    assert mem_rep["ok"] is False
+    assert mem_rep["scope"] == "memories"
+    assert mem_rep["counts"]["notes"] is None
+    assert any("memories/feed.jsonl" in p for p in mem_rep["problems"])
+    assert any("memories/typed-feed.jsonl" in p for p in mem_rep["problems"])
+    assert any("memories/unrelated.forgotten" in p for p in mem_rep["problems"])
+
+    # Invalid bf.yaml preserves scope and nullable counts cleanly.
+    bad_root = tmp_path / "badcfg"
+    bad_root.mkdir()
+    (bad_root / "bf.yaml").write_text("version: 999\nname: bad\n")
+    bad_cfg_rep = verify.validate(Store(bad_root), only="config")
+    assert bad_cfg_rep["ok"] is False
+    assert bad_cfg_rep["scope"] == "config"
+    assert bad_cfg_rep["counts"] == {"notes": None, "memories": None}
+
+    with pytest.raises(InputError, match="only must be"):
+        verify.validate(store, only="unknown")
+
     chk_ok_txt = render.format_check_text(notes_rep, color=True)
+    assert "Check (notes):" in chk_ok_txt
     assert "OK" in chk_ok_txt
     assert "memories=skipped" in chk_ok_txt
-    assert "\033[32m" in chk_ok_txt
+    assert "\033[1;32m" in chk_ok_txt
+    chk_cfg_txt = render.format_check_text(cfg_rep, color=False)
+    assert "Check (config):" in chk_cfg_txt
+    assert "notes=skipped  memories=skipped" in chk_cfg_txt
     chk_fail_txt = render.format_check_text(
         {
             "ok": False,
             "brain": "b",
-            "notes_only": False,
+            "scope": "all",
             "counts": {"notes": 1, "memories": 0},
             "summary": {"errors": 2, "warnings": 0, "by_kind": {"note": 2}},
             "truncated": True,
@@ -918,7 +957,6 @@ def test_validate_notes_only_and_text_formatters(tmp_path: Path) -> None:
     assert "unbuilt notes: concepts" in q_txt
     assert "excluded by bf.yaml: agent-telemetry" in q_txt
 
-    # All-disabled loops omit the table header; crashed loops, index_stale, problems-without-attention, and orphans render cleanly!
     all_off = render.format_status_text(
         {
             "brain": "b",
@@ -945,7 +983,7 @@ def test_validate_notes_only_and_text_formatters(tmp_path: Path) -> None:
             "counts": {"notes": 1, "memories": 0, "sources": 0, "loops": 1},
             "events_seq": 0,
             "attention": [{"name": "d1", "reason": "crashed", "status": "stopped"}],
-            "loops": {"d1": {"enabled": True, "status": "stopped", "crashed": True, "mode": "daemon"}},
+            "loops": {"d1": {"enabled": True, "status": "stopped", "reasons": ["crashed"], "mode": "daemon"}},
         }
     )
     assert "crashed" in crashed_txt
@@ -968,27 +1006,24 @@ def test_validation_scale_warning_bool_drift_review_tz_and_anchor_oserror(
     engine.init_brain(root, name="hard")
     store = Store(root)
 
-    # Empty directory inside schemas/ is caught by store.subdirs("schemas").
     (root / "schemas" / "nested").mkdir()
-    rep_dir = engine.validate(store)
+    rep_dir = verify.validate(store)
     assert not rep_dir["ok"]
     assert any("schemas/nested" in p for p in rep_dir["problems"])
     (root / "schemas" / "nested").rmdir()
 
-    # Soft scale warning fires when a JSONL file exceeds SCALE_WARN_RECORDS (non-fatal unless --strict).
     records.ingest(store, "src", b'[{"id":"a","title":"A"},{"id":"b","title":"B"}]')
     monkeypatch.setattr(models, "SCALE_WARN_RECORDS", 1)
-    rep_scale = engine.validate(store)
+    rep_scale = verify.validate(store)
     assert rep_scale["ok"] is True
     assert rep_scale["summary"]["warnings"] == 1
     assert any("consider partitioning" in p for p in rep_scale["problems"])
-    assert engine.validate(store, strict=True)["ok"] is False
+    assert verify.validate(store, strict=True)["ok"] is False
     st_scale = status.status_summary(store, include_loops=True)
     assert st_scale["scale_warnings"]
     assert "scale warnings:" in render.format_status_text(st_scale)
     monkeypatch.setattr(models, "SCALE_WARN_RECORDS", 20_000)
 
-    # bool <-> int drift is caught by canonical JSON comparison in validate().
     store.write(
         "concepts/bools.md",
         b"---\ntype: guide\nstatus: stable\nflag: 1\n---\n# Bools\n",
@@ -996,25 +1031,23 @@ def test_validation_scale_warning_bool_drift_review_tz_and_anchor_oserror(
     engine.build(store)
     raw_mem = store.read(NOTES_FILE).replace(b'"flag":1', b'"flag":true')
     store.write(NOTES_FILE, raw_mem)
-    rep_bool = engine.validate(store)
+    rep_bool = verify.validate(store)
     assert not rep_bool["ok"]
     assert any("out of sync" in p for p in rep_bool["problems"])
     store.delete(f".bf/cache/{index.INDEX_NAME}")
     engine.build(store)
 
-    # review() handles non-UTC timestamp offsets cleanly with explicit `stale_after: 1d`.
     store.write(
         "concepts/tz.md",
         b'---\ntype: guide\nstatus: stable\nupdated: "2026-11-10T23:30:00-02:00"\nstale_after: 1d\n---\n# TZ\n',
     )
     engine.build(store)
-    # 2026-11-10T23:30:00-02:00 == 2026-11-11T01:30:00Z -> +1d == 2026-11-12T01:30:00Z!
-    rev_before = engine.review(store, now=datetime(2026, 11, 12, 1, 0, tzinfo=UTC))
+    # 2026-11-10T23:30:00-02:00 == 2026-11-11T01:30:00Z -> +1d == 2026-11-12T01:30:00Z.
+    rev_before = verify.review(store, now=datetime(2026, 11, 12, 1, 0, tzinfo=UTC))
     assert all(it["ref"] != "concepts/tz.md" for it in rev_before["stale"])
-    rev_after = engine.review(store, now=datetime(2026, 11, 12, 2, 0, tzinfo=UTC))
+    rev_after = verify.review(store, now=datetime(2026, 11, 12, 2, 0, tzinfo=UTC))
     assert any(it["ref"] == "concepts/tz.md" and "due" in it["reasons"] for it in rev_after["stale"])
 
-    # check_anchor catches OSError cleanly without aborting validate().
     store.write("actions/demo/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-11-12\n---\n# Demo\n")
     store.write("actions/demo/outputs/extra.md", b"# Extra\n")
     store.write(
@@ -1030,14 +1063,13 @@ def test_validation_scale_warning_bool_drift_review_tz_and_anchor_oserror(
         return real_read(self, name, limit, private=private)
 
     monkeypatch.setattr(Store, "read", _boom_read)
-    rep_perm = engine.validate(store)
+    rep_perm = verify.validate(store)
     assert not rep_perm["ok"]
     assert any("unreadable file" in p for p in rep_perm["problems"])
 
 
 def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_confined(tmp_path: Path) -> None:
     """Notes may link to non-private repo files (README.md, bf.yaml) while bf read and ingest stay note-dir confined."""
-    from bf import query as query_mod
     from bf.models import InputError
 
     engine.init_brain(tmp_path / "repo-brain", name="repo-brain")
@@ -1053,16 +1085,14 @@ def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_
     )
     built = engine.build(store)
     assert built["ok"]
-    rep = engine.validate(store)
+    rep = verify.validate(store)
     assert rep["ok"], rep["problems"]
 
-    # bf read remains strictly confined to configured note directories (including bare dir names).
     store.write("concepts.md", b"# Root Decoy\n")
     for denied in ("README.md", "bf:///bf.yaml", "skills/demo/SKILL.md", "bf:///concepts", "concepts?rel=x"):
         with pytest.raises(InputError, match="only configured note directories are readable"):
-            query_mod.read_target(store, denied)
+            reader.read_target(store, denied)
 
-    # Broken repo file targets, missing Markdown anchors, and symlinks are caught by bf check.
     (store.root / "LINK.md").symlink_to(store.root / "README.md")
     store.write(
         "concepts/bad-repo-links.md",
@@ -1072,7 +1102,7 @@ def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_
         ),
     )
     engine.build(store)
-    bad_rep = engine.validate(store)
+    bad_rep = verify.validate(store)
     joined = "\n".join(bad_rep["problems"])
     assert not bad_rep["ok"]
     assert "broken link to MISSING.md" in joined
@@ -1124,11 +1154,23 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
                 "last_start": "2026-11-27T11:59:00Z",
                 "trigger": "every 5m",
             },
-            "over-1": {"enabled": True, "status": "ok", "overdue": True, "trigger": "every 1h"},
-            "deg-1": {"enabled": True, "status": "ok", "degraded": True, "trigger": "every 1h"},
-            "lag-low": {"enabled": True, "status": "ok", "events_missed": 2, "trigger": "on a"},
-            "lag-high": {"enabled": True, "status": "ok", "events_missed": 10, "trigger": "on b"},
-            "crash-1": {"enabled": True, "status": "stopped", "crashed": True, "trigger": "daemon"},
+            "over-1": {"enabled": True, "status": "ok", "reasons": ["overdue"], "trigger": "every 1h"},
+            "deg-1": {"enabled": True, "status": "ok", "reasons": ["degraded"], "trigger": "every 1h"},
+            "lag-low": {
+                "enabled": True,
+                "status": "ok",
+                "events_missed": 2,
+                "reasons": ["events_missed"],
+                "trigger": "on a",
+            },
+            "lag-high": {
+                "enabled": True,
+                "status": "ok",
+                "events_missed": 10,
+                "reasons": ["events_missed"],
+                "trigger": "on b",
+            },
+            "crash-1": {"enabled": True, "status": "stopped", "reasons": ["crashed"], "trigger": "daemon"},
             "fail-old": {
                 "enabled": True,
                 "status": "failed",
@@ -1179,7 +1221,6 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert render._neg_epoch("") == 0.0  # noqa: SLF001
     assert render._neg_epoch("not-a-date") == 0.0  # noqa: SLF001
 
-    # `_clip_ansi`: short/narrow pass-through, plain clip, mid-SGR clip with reset, post-SGR clip.
     assert render._clip_ansi("abcdef", 3) == "abcdef"  # noqa: SLF001
     assert render._clip_ansi("short", 10) == "short"  # noqa: SLF001
     assert render._clip_ansi("abcdefghij", 6) == "abcde…"  # noqa: SLF001
@@ -1190,7 +1231,6 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert clipped_post.endswith("…\033[0m")
     assert len(render._ANSI_SGR.sub("", clipped_post)) == 15  # noqa: SLF001
 
-    # `format_live_screen`: normal with recent (max 5) + footer, partial recent trim, zero spare recent, tight row truncation, narrow cols.
     recent_6 = [f"12:00:0{i}  ok  loop-{i}" for i in range(6)]
     full_screen = render.format_live_screen(
         summary,
@@ -1212,21 +1252,19 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
         "events_seq": 0,
         "loops": {"a": {"enabled": True, "status": "ok", "trigger": "manual"}},
     }
-    # Body = 5 lines, footer = 2 lines, RECENT header = 2 lines -> rows=10 leaves spare=1 recent line!
+    # Body (5) + footer (2) + RECENT header (2) = 9 -> rows=10 leaves 1 recent line, rows=8 drops RECENT.
     trimmed_recent = render.format_live_screen(
         small_summary, recent=recent_6, footer="foot", color=False, now=now_dt, rows=10
     )
     assert "RECENT" in trimmed_recent
     assert "loop-5" in trimmed_recent
     assert "loop-4" not in trimmed_recent
-    # rows=8 leaves spare=-1 -> drops RECENT cleanly without truncating body!
     no_recent = render.format_live_screen(
         small_summary, recent=recent_6, footer="foot", color=False, now=now_dt, rows=8
     )
     assert "RECENT" not in no_recent
     assert "… (+" not in no_recent
 
-    # Tight rows on 16-loop summary truncates body with explicit overflow hint and clamps cols!
     tight_screen = render.format_live_screen(
         summary,
         recent=recent_6,
@@ -1242,7 +1280,37 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert "more; run bf status" in tight_screen
     assert all(len(render._ANSI_SGR.sub("", ln)) <= 36 for ln in tight_lines)  # noqa: SLF001
 
-    # `paint_frame`: plain UTF-8 on non-TTY vs `\033[H` + `\033[K` + `\033[J` on TTY.
+    # 24-row terminal with overflowing loops reserves up to 3 RECENT lines.
+    many_summary = {
+        **summary,
+        "loops": {
+            f"loop-{i:02d}": {
+                "enabled": True,
+                "status": "ok",
+                "trigger": "every 5m",
+                "last_end": "2026-11-15T11:59:00Z",
+            }
+            for i in range(30)
+        },
+    }
+    std_screen = render.format_live_screen(
+        many_summary,
+        recent=recent_6,
+        footer="Watching ops-brain · Ctrl+C to stop",
+        color=True,
+        now=now_dt,
+        cols=60,
+        rows=24,
+    )
+    std_lines = std_screen.rstrip("\n").splitlines()
+    assert len(std_lines) == 24
+    assert "RECENT" in std_screen
+    assert "loop-5" in std_screen
+    assert "loop-3" in std_screen
+    assert "loop-2" not in std_screen.split("RECENT", 1)[1]
+    assert "more; run bf status" in std_screen
+    assert all(len(render._ANSI_SGR.sub("", ln)) <= 60 for ln in std_lines)  # noqa: SLF001
+
     plain_b = render.paint_frame("line1\nline2\n", tty=False)
     assert plain_b == b"line1\nline2\n"
     tty_b = render.paint_frame("line1\nline2\n", tty=True)

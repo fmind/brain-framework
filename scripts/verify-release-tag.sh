@@ -28,9 +28,7 @@ if [[ "${object_sha}" != "${GITHUB_SHA}" ]]; then
   exit 1
 fi
 
-# A tag event can name an unmerged feature commit, so bind publication authority
-# to the protected branch. An ancestor remains valid so a later main advance
-# cannot strand an idempotent rerun after PyPI has already accepted the version.
+# Bind release authority to main (not unmerged feature tags), allowing ancestors for idempotent reruns.
 main_object="$(
   gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" \
     --jq '.object | [.type, .sha] | @tsv'

@@ -6,14 +6,14 @@ import math
 import os
 import shutil
 import signal
-import sqlite3
 import sys
 import threading
 from contextlib import closing, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from bf import config, cron, engine, index, markdown, models, records, render, state
+from bf import config, cron, engine, events, index, markdown, models, records, render, state
 from bf.config import LoopSpec
 from bf.models import Error, InputError, decode
 from bf.storage import Store, is_loop_locked, private_dir
@@ -35,7 +35,7 @@ def _log_error_fallback(store: Store, name: str) -> str:
 
 
 def _loop_trigger_label(loop: LoopSpec) -> str:
-    if loop.daemon:
+    if loop.mode == "daemon":
         return f"daemon ({loop.emit})" if loop.emit else "daemon"
     parts: list[str] = []
     if loop.schedules:
@@ -68,8 +68,11 @@ def corpus_counts(
     """Compute corpus counts, out-of-sync note folders, and index staleness without mutating disk."""
     authored_list = markdown.authored_notes(store, cfg.notes, skipped=problems)
     mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources, skipped=problems)
+    fresh_meta: dict[str, tuple[int, int]] = {}
     try:
-        stale_idx = index.is_stale(store, mem_sources)
+        con, fresh_meta, _, stale_idx = index.open_with_freshness(store, mem_sources)
+        if con is not None:
+            con.close()
     except (Error, OSError) as err:
         if problems is None:
             raise
@@ -79,36 +82,12 @@ def corpus_counts(
         stale_idx = True
     mem_total = 0
     active_sources = 0
-
-    if not stale_idx:
-        con = index.open_readonly(store)
-        if con is not None:
-            try:
-                _, mem_total, active_sources = index.indexed_counts(con)
-                if scale_warnings is not None:
-                    for src in mem_sources:
-                        rec_path = records.memory_file(src)
-                        with suppress(Error, OSError):
-                            size_b = store.stat(rec_path).st_size
-                            row = con.execute("SELECT record_count FROM sources WHERE source = ?", (src,)).fetchone()
-                            cnt = int(row[0]) if row else 0
-                            if cnt > models.SCALE_WARN_RECORDS or size_b > models.SCALE_WARN_BYTES:
-                                mb = size_b / (1 << 20)
-                                scale_warnings.append(
-                                    f"{rec_path} ({cnt:,} records, {mb:.1f} MiB; consider partitioning)"
-                                )
-            except sqlite3.Error:
-                stale_idx = True
-            finally:
-                con.close()
+    scanned_total = 0
+    for src in mem_sources:
+        rec_path = records.memory_file(src)
+        if (cached := fresh_meta.get(src)) is not None:
+            cnt, size_b = cached
         else:
-            stale_idx = bool(mem_sources or store.exists(models.NOTES_FILE))
-
-    if stale_idx:
-        mem_total = 0
-        active_sources = 0
-        for src in mem_sources:
-            rec_path = records.memory_file(src)
             try:
                 with closing(store.iter_lines(rec_path, models.MAX_FILE)) as lines:
                     cnt = sum(1 for ln in lines if ln.strip())
@@ -118,14 +97,15 @@ def corpus_counts(
                     raise
                 problems.append(str(err) if isinstance(err, Error) else f"{rec_path}: unreadable file")
                 continue
-            if cnt:
-                mem_total += cnt
-                if mem_total > models.MAX_TOTAL_FILES:
-                    raise Error(f"memories exceeds the {models.MAX_TOTAL_FILES:,}-record total scan limit")
-                active_sources += 1
-                if scale_warnings is not None and (cnt > models.SCALE_WARN_RECORDS or size_b > models.SCALE_WARN_BYTES):
-                    mb = size_b / (1 << 20)
-                    scale_warnings.append(f"{rec_path} ({cnt:,} records, {mb:.1f} MiB; consider partitioning)")
+            scanned_total += cnt
+            if scanned_total > models.MAX_TOTAL_FILES:
+                raise Error(f"memories exceeds the {models.MAX_TOTAL_FILES:,}-record total scan limit")
+        if cnt:
+            mem_total += cnt
+            active_sources += 1
+            if scale_warnings is not None and (cnt > models.SCALE_WARN_RECORDS or size_b > models.SCALE_WARN_BYTES):
+                mb = size_b / (1 << 20)
+                scale_warnings.append(f"{rec_path} ({cnt:,} records, {mb:.1f} MiB; consider partitioning)")
 
     counts = {
         "notes": len(authored_list),
@@ -144,6 +124,225 @@ def _is_inside(store: Store, check_inside: bool) -> bool:
     return False
 
 
+def _read_loop_snapshot(
+    store: Store, name: str, instant: datetime
+) -> tuple[dict[str, Any], str, bool, bool, str, bool]:
+    try:
+        raw_doc = state.read_unit_state(store, name)
+    except Error as err:
+        return {"status": "failed", "consecutive_failures": 1, "error": str(err)}, "failed", True, False, "", False
+    has_state = raw_doc is not None
+    doc = raw_doc if raw_doc is not None else state.default_unit_state(name, event_seq=0)
+    st = str(doc.get("status") or "idle")
+    paused_now = state.is_paused(doc, instant)
+    paused_until = str(doc.get("paused_until") or "") if paused_now else ""
+    crashed = not paused_now and st == "running" and _is_crashed_running(store, name)
+    if crashed:
+        try:
+            re_doc = state.load_unit_state(store, name, default_event_seq=0)
+        except Error as err:
+            return (
+                {"status": "failed", "consecutive_failures": 1, "error": str(err)},
+                "failed",
+                has_state,
+                False,
+                "",
+                False,
+            )
+        re_st = str(re_doc.get("status") or "idle")
+        if re_st != "running" or re_doc.get("last_start") != doc.get("last_start"):
+            doc, st = re_doc, re_st
+            paused_now = state.is_paused(doc, instant)
+            paused_until = str(doc.get("paused_until") or "") if paused_now else ""
+            crashed = False
+    return doc, st, has_state, paused_now, paused_until, crashed
+
+
+@dataclass(frozen=True, slots=True)
+class _LoopView:
+    name: str
+    loop: LoopSpec
+    doc: dict[str, Any]
+    mode: str
+    st: str
+    consec: int
+    ev_seq: int
+    ev_missed: int
+    err_s: str
+    err_preview: str
+    lr: dict[str, Any] | None
+    paused_now: bool
+    paused_until: str
+    crashed: bool
+    reasons: tuple[str, ...]
+
+
+def _compute_reasons(
+    st: str, consec: int, ev_missed: int, *, paused_now: bool, crashed: bool, degraded: bool, overdue: bool
+) -> tuple[str, ...]:
+    if paused_now:
+        return ()
+    reasons: list[str] = []
+    if st == "failed" or consec > 0:
+        reasons.append("failed")
+    if crashed:
+        reasons.append("crashed")
+    if ev_missed > 0:
+        reasons.append("events_missed")
+    if degraded:
+        reasons.append("degraded")
+    if overdue:
+        reasons.append("overdue")
+    return tuple(reasons)
+
+
+def _inspect_loop(
+    store: Store, name: str, loop: LoopSpec, first_seq: int, instant: datetime, tz_name: str
+) -> _LoopView:
+    doc, st, has_state, paused_now, paused_until, raw_crashed = _read_loop_snapshot(store, name, instant)
+    consec = state.int_field(doc, "consecutive_failures")
+    ev_seq = state.int_field(doc, "event_seq")
+    live_missed = (
+        (first_seq - 1) - ev_seq
+        if (loop.enabled and loop.events and has_state and first_seq > 1 and ev_seq < first_seq - 1)
+        else 0
+    )
+    ev_missed = state.int_field(doc, "pending_events_missed") + live_missed
+    err_s = str(doc.get("error") or "").strip() or (_log_error_fallback(store, name) if st == "failed" else "")
+    err_preview = " ".join(err_s.split())[:256] if err_s else ""
+    lr = doc.get("last_run") if isinstance(doc.get("last_run"), dict) and doc.get("last_run") else None
+    crashed = loop.enabled and raw_crashed
+    degraded = bool(isinstance(lr, dict) and lr.get("incomplete") is True)
+    overdue = not paused_now and cron.is_schedule_overdue(loop, doc, instant, tz_name=tz_name)
+    reasons = (
+        _compute_reasons(
+            st, consec, ev_missed, paused_now=paused_now, crashed=crashed, degraded=degraded, overdue=overdue
+        )
+        if loop.enabled
+        else ()
+    )
+    return _LoopView(
+        name=name,
+        loop=loop,
+        doc=doc,
+        mode=loop.mode,
+        st=st,
+        consec=consec,
+        ev_seq=ev_seq,
+        ev_missed=ev_missed,
+        err_s=err_s,
+        err_preview=err_preview,
+        lr=lr,
+        paused_now=paused_now,
+        paused_until=paused_until,
+        crashed=crashed,
+        reasons=reasons,
+    )
+
+
+def _collect_loop_attention(
+    v: _LoopView, problems: list[str], attention: list[dict[str, Any]], paused_names: list[str]
+) -> None:
+    if v.paused_now:
+        paused_names.append(v.name)
+        return
+    if not v.reasons:
+        return
+    primary = v.reasons[0]
+    if primary == "failed":
+        why = "last run failed" if v.st == "failed" else f"{v.consec} consecutive failure(s)"
+        problems.append(f"loops.{v.name}: {why}")
+        if v.ev_missed > 0:
+            problems.append(f"loops.{v.name}: missed {v.ev_missed} compacted event(s)")
+        att: dict[str, Any] = {
+            "name": v.name,
+            "mode": v.mode,
+            "reason": "failed",
+            "status": v.st,
+            "consecutive_failures": v.consec,
+        }
+        if v.ev_missed > 0:
+            att["events_missed"] = v.ev_missed
+        if v.err_preview:
+            att["error"] = v.err_preview
+        attention.append(att)
+    elif primary == "crashed":
+        problems.append(f"loops.{v.name}: process exited unexpectedly (lock not held)")
+        if v.ev_missed > 0:
+            problems.append(f"loops.{v.name}: missed {v.ev_missed} compacted event(s)")
+        attention.append(
+            {
+                "name": v.name,
+                "mode": v.mode,
+                "reason": "crashed",
+                "status": "stopped",
+                "error": "process exited unexpectedly (lock not held)",
+                **({"events_missed": v.ev_missed} if v.ev_missed > 0 else {}),
+            }
+        )
+    elif primary == "events_missed":
+        problems.append(f"loops.{v.name}: missed {v.ev_missed} compacted event(s)")
+        attention.append(
+            {"name": v.name, "mode": v.mode, "reason": "events_missed", "status": v.st, "events_missed": v.ev_missed}
+        )
+    elif primary == "degraded":
+        problems.append(f"loops.{v.name}: degraded (incomplete collection)")
+        attention.append({"name": v.name, "mode": v.mode, "reason": "degraded", "status": v.st})
+    elif primary == "overdue":
+        problems.append(f"loops.{v.name}: overdue schedule")
+        attention.append({"name": v.name, "mode": v.mode, "reason": "overdue", "status": v.st})
+
+
+def _build_loop_entry(v: _LoopView) -> dict[str, Any]:
+    optional: dict[str, Any] = {
+        "description": v.loop.description,
+        "trigger": _loop_trigger_label(v.loop),
+        "pool": v.loop.pool if (v.loop.mode != "daemon" and v.loop.pool != "default") else None,
+        "paused": v.paused_now or None,
+        "paused_until": v.paused_until,
+        "last_start": v.doc.get("last_start", ""),
+        "last_end": v.doc.get("last_end", ""),
+        "duration_ms": state.int_field(v.doc, "duration_ms") or None,
+        "last_run": v.lr,
+        "error": v.err_s,
+        "dead_lettered": state.int_field(v.doc, "dead_lettered") or None,
+        "events_missed": v.ev_missed or None,
+        "reasons": list(v.reasons) or None,
+        "ingest_mode": v.loop.ingest_mode if v.loop.ingest else None,
+    }
+    return {
+        "enabled": v.loop.enabled,
+        "mode": v.mode,
+        "status": "paused" if v.paused_now else ("stopped" if v.crashed else v.st),
+        "last_success": v.doc.get("last_success", ""),
+        "event_seq": v.ev_seq,
+        "runs": state.int_field(v.doc, "runs"),
+        "failures": state.int_field(v.doc, "failures"),
+        "consecutive_failures": v.consec,
+        **{key: val for key, val in optional.items() if val},
+    }
+
+
+def _config_error_status(store: Store, err: Error, *, check_inside: bool) -> dict[str, Any]:
+    fallback_probs = [str(err)]
+    try:
+        ev_seq = events.latest_event_seq(store)
+    except Error as seq_err:
+        ev_seq = 0
+        fallback_probs.append(str(seq_err))
+    return {
+        "brain": store.root.name,
+        "ok": False,
+        "inside_brain": _is_inside(store, check_inside),
+        "events_seq": ev_seq,
+        "counts": {"notes": 0, "memories": 0, "sources": 0, "loops": 0},
+        "attention": [],
+        "orphans": {"states": [], "dirs": [], "logs": []},
+        "unbuilt_notes": [],
+        "problems": fallback_probs,
+    }
+
+
 def status_summary(
     store: Store,
     *,
@@ -157,154 +356,24 @@ def status_summary(
     try:
         active_cfg = config.load(store) if cfg is None else cfg
     except Error as err:
-        fallback_probs = [str(err)]
-        try:
-            ev_seq = state.latest_event_seq(store)
-        except Error as seq_err:
-            ev_seq = 0
-            fallback_probs.append(str(seq_err))
-        return {
-            "brain": store.root.name,
-            "ok": False,
-            "inside_brain": _is_inside(store, check_inside),
-            "events_seq": ev_seq,
-            "counts": {"notes": 0, "memories": 0, "sources": 0, "loops": 0},
-            "attention": [],
-            "orphans": {"states": [], "dirs": [], "logs": []},
-            "unbuilt_notes": [],
-            "problems": fallback_probs,
-        }
+        return _config_error_status(store, err, check_inside=check_inside)
 
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
-    first_seq, latest_seq = state.event_bounds(store)
-    pending_timers = len(state.read_timers(store))
+    first_seq, latest_seq = events.event_bounds(store)
+    pending_timers = len(events.read_timers(store))
     problems: list[str] = []
     attention: list[dict[str, Any]] = []
     paused_names: list[str] = []
     loops_out: dict[str, Any] = {}
 
     for name, loop in active_cfg.loops.items():
-        has_state = state.has_unit_state(store, name)
-        try:
-            doc = state.load_unit_state(store, name, default_event_seq=0)
-        except Error as err:
-            doc = {"status": "failed", "consecutive_failures": 1, "error": str(err)}
-        st = str(doc.get("status") or "idle")
-        paused_now = state.is_paused(doc, instant)
-        paused_until = str(doc.get("paused_until") or "") if paused_now else ""
-        crashed = not paused_now and st == "running" and _is_crashed_running(store, name)
-        if crashed:
-            try:
-                re_doc = state.load_unit_state(store, name, default_event_seq=0)
-            except Error as err:
-                doc = {"status": "failed", "consecutive_failures": 1, "error": str(err)}
-                st, crashed = "failed", False
-            else:
-                re_st = str(re_doc.get("status") or "idle")
-                if re_st != "running" or re_doc.get("last_start") != doc.get("last_start"):
-                    doc, st = re_doc, re_st
-                    paused_now = state.is_paused(doc, instant)
-                    paused_until = str(doc.get("paused_until") or "") if paused_now else ""
-                    crashed = False
-        consec = state.int_field(doc, "consecutive_failures")
-        ev_seq = state.int_field(doc, "event_seq")
-        dl_cnt = state.int_field(doc, "dead_lettered")
-        pending_missed = state.int_field(doc, "pending_events_missed")
-        live_missed = (
-            (first_seq - 1) - ev_seq if (loop.events and has_state and first_seq > 1 and ev_seq < first_seq - 1) else 0
-        )
-        ev_missed = pending_missed + live_missed
-        err_s = str(doc.get("error") or "").strip() or (_log_error_fallback(store, name) if st == "failed" else "")
-        err_preview = " ".join(err_s.split())[:256] if err_s else ""
-        mode = "daemon" if loop.daemon else "cycle"
-        lr = doc.get("last_run") if isinstance(doc.get("last_run"), dict) and doc.get("last_run") else None
-        degraded = bool(isinstance(lr, dict) and lr.get("incomplete") is True)
-        overdue = not paused_now and cron.is_schedule_overdue(loop, doc, instant, tz_name=active_cfg.timezone)
-
+        if not loop.enabled and not include_loops:
+            continue
+        view = _inspect_loop(store, name, loop, first_seq, instant, active_cfg.timezone)
         if loop.enabled:
-            if paused_now:
-                paused_names.append(name)
-            elif st == "failed" or consec > 0:
-                why = "last run failed" if st == "failed" else f"{consec} consecutive failure(s)"
-                problems.append(f"loops.{name}: {why}")
-                if ev_missed > 0:
-                    problems.append(f"loops.{name}: missed {ev_missed} compacted event(s)")
-                att: dict[str, Any] = {
-                    "name": name,
-                    "mode": mode,
-                    "reason": "failed",
-                    "status": st,
-                    "consecutive_failures": consec,
-                }
-                if ev_missed > 0:
-                    att["events_missed"] = ev_missed
-                if err_preview:
-                    att["error"] = err_preview
-                attention.append(att)
-            elif crashed:
-                problems.append(f"loops.{name}: process exited unexpectedly (lock not held)")
-                if ev_missed > 0:
-                    problems.append(f"loops.{name}: missed {ev_missed} compacted event(s)")
-                attention.append(
-                    {
-                        "name": name,
-                        "mode": mode,
-                        "reason": "crashed",
-                        "status": "stopped",
-                        "error": "process exited unexpectedly (lock not held)",
-                        **({"events_missed": ev_missed} if ev_missed > 0 else {}),
-                    }
-                )
-            elif ev_missed > 0:
-                problems.append(f"loops.{name}: missed {ev_missed} compacted event(s)")
-                attention.append(
-                    {
-                        "name": name,
-                        "mode": mode,
-                        "reason": "events_missed",
-                        "status": st,
-                        "events_missed": ev_missed,
-                    }
-                )
-            elif degraded:
-                problems.append(f"loops.{name}: degraded (incomplete collection)")
-                attention.append({"name": name, "mode": mode, "reason": "degraded", "status": st})
-            elif overdue:
-                problems.append(f"loops.{name}: overdue schedule")
-                attention.append({"name": name, "mode": mode, "reason": "overdue", "status": st})
-
+            _collect_loop_attention(view, problems, attention, paused_names)
         if include_loops:
-            optional: dict[str, Any] = {
-                "description": loop.description,
-                "trigger": _loop_trigger_label(loop),
-                "pool": loop.pool if (not loop.daemon and loop.pool != "default") else None,
-                "paused": paused_now or None,
-                "paused_until": paused_until,
-                "last_start": doc.get("last_start", ""),
-                "last_end": doc.get("last_end", ""),
-                "duration_ms": state.int_field(doc, "duration_ms") or None,
-                "last_run": lr,
-                "error": err_s,
-                "dead_lettered": dl_cnt or None,
-                "events_missed": ev_missed or None,
-                "crashed": crashed or None,
-                "degraded": degraded or None,
-                "overdue": overdue or None,
-            }
-            if loop.ingest:
-                optional["ingest_mode"] = loop.mode
-            eff_st = "paused" if paused_now else ("stopped" if crashed else st)
-            loops_out[name] = {
-                "enabled": loop.enabled,
-                "mode": mode,
-                "status": eff_st,
-                "last_success": doc.get("last_success", ""),
-                "event_seq": ev_seq,
-                "runs": state.int_field(doc, "runs"),
-                "failures": state.int_field(doc, "failures"),
-                "consecutive_failures": consec,
-                **{key: val for key, val in optional.items() if val},
-            }
+            loops_out[name] = _build_loop_entry(view)
 
     if cached_corpus is not None:
         raw_counts, unbuilt_notes, index_stale, scale_warnings, corpus_probs = cached_corpus
@@ -316,22 +385,18 @@ def status_summary(
             store, active_cfg, scale_warnings=scale_warnings, problems=problems
         )
 
-    inside = _is_inside(store, check_inside)
-
     raw_orphans = state.find_orphans(store, set(active_cfg.loops))
-    orphans_out = {k: raw_orphans[k] for k in ("states", "dirs", "logs")}
-
     out: dict[str, Any] = {
         "brain": active_cfg.name,
         **({"description": active_cfg.description} if active_cfg.description else {}),
         "ok": not problems,
-        "inside_brain": inside,
+        "inside_brain": _is_inside(store, check_inside),
         "events_seq": latest_seq,
         **({"pending_timers": pending_timers} if pending_timers else {}),
         **({"paused": paused_names} if paused_names else {}),
         "counts": counts,
         "attention": attention,
-        "orphans": orphans_out,
+        "orphans": {k: raw_orphans[k] for k in ("states", "dirs", "logs")},
         "unbuilt_notes": unbuilt_notes,
         **({"index_stale": True} if index_stale else {}),
         "problems": problems,

@@ -1,5 +1,0 @@
-/.bf/
-/.env
-/logs/
-/memories/*
-!/memories/*.forgotten

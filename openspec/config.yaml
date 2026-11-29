@@ -1,0 +1,36 @@
+# Docs: https://openspec.dev/docs/configuration/config-yaml
+schema: spec-driven
+context: |
+  Follow AGENTS.md for project north star, principles, and mise tasks.
+  Own the technical middle ground: concise SHALL/MUST invariants, trust boundaries, and failure contracts.
+  Link to docs/bf.schema.json, docs/record.schema.json, and docs/reference.md instead of duplicating schemas or flags.
+  Keep every OpenSpec file scannable in 30 seconds: one job per file, zero repetition, and zero prose pseudocode.
+rules:
+  proposal:
+    - "Keep under 30 lines (~180 words): 2-sentence Why, one short Before/After CLI or JSON snippet, 2-4 crisp What Changes bullets, Capabilities, and Out of Scope."
+    - "Never list internal function names, field inventories, or test matrices here."
+    - "Skip formal OpenSpec changes for trivial bug fixes or doc edits unless technical contracts change."
+  specs:
+    - "Use granular single-noun slugs (one domain seam per spec, no -and- bundles)."
+    - "Use only ## ADDED/MODIFIED/REMOVED Requirements in change delta specs; keep ## Purpose (2 sentences), ## Non-goals (2-3 bullets), and ## Examples (snippets plus compact tables) in openspec/specs/."
+    - "Inside each ### Requirement:, write one SHALL/MUST sentence plus crisp Problem, Solution, optional Limit(s), and optional Failure bullets targeting <= 400 chars (strict max 500)."
+    - "Keep each #### Scenario: to one literal WHEN/THEN pair (8-15 words per line) without repeating ## Examples."
+    - "Link docs/bf.schema.json, docs/record.schema.json, docs/reference.md, or sibling specs instead of repeating schema fields, flags, or size caps."
+  design:
+    - "Omit design.md on straightforward changes with no non-obvious trade-offs (leaving design in missingPrerequisites is expected; validate and archive still pass)."
+    - "When included, keep under 30 lines: link proposal.md/specs/ instead of restating them, use a compact Decision | Choice | Alternatives rejected table, and list brief risks and rollback."
+    - "Never write line-by-line implementation logic in prose or repeat invariants already in openspec/specs/."
+    - "Flag breaking contract changes for the next major release rather than adding compatibility layers."
+  tasks:
+    - "Keep each - [ ] X.Y item to one short line (<= 15 words) naming the slice and how to verify it."
+    - "Keep unit/boundary tests and docs in the group that owns the work; never re-list test matrices or fields."
+operations:
+  apply:
+    guidance:
+      - "Implement approved tasks, check off completed items, and keep code, tests, docs, and skills in sync."
+      - "Ignore missingPrerequisites: [design] when design.md was intentionally omitted for a straightforward change."
+  archive:
+    guidance:
+      - "Run design review (plus security review on trust boundaries) before archiving."
+      - "Sync ## Examples and lookup tables in touched main specs when flags, config keys, or limits changed (archive merges only ## Requirements)."
+      - "Verify all tasks are checked off, replace any TBD Purpose (>= 50 chars), and run mise run format and mise run check:specs."

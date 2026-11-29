@@ -4,8 +4,7 @@ title = "brain-framework"
 [extend]
 useDefault = true
 
-# Ignored generated output, also in trivy.yaml's skip-dirs. Every scan skips it, staged and history scans included, so
-# check:leaks fails while Git tracks an ignored file.
+# Working-tree-only skips for `betterleaks dir`; `betterleaks git` scans history/staged blobs without this allowlist.
 [[allowlists]]
 description = "Ignored generated output: environments, builds, caches, reports and the rendered site."
 paths = ['''^(\./)?(\.agents/tmp|\.cache|\.pytest_cache|\.ruff_cache|\.ty_cache|\.venv|dist|htmlcov|site)/''']

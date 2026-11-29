@@ -1,30 +1,34 @@
-# https://lefthook.dev/configuration/
+# yaml-language-server: $schema=https://json.schemastore.org/lefthook.json
+# Docs: https://lefthook.dev/configuration/
 glob_matcher: doublestar
 output: [summary, failure, execution_out]
-# Jobs run in list order: formatters fix and restage only the staged files, then checks validate the tree.
+# Fast staged format + safety checks on commit; full deterministic gate + tests on push.
 pre-commit:
   jobs:
     - name: format docs and config
-      glob: "**/*.{md,json,jsonc,yaml,yml,toml}"
+      glob: "**/*.{json,jsonc,md,toml,yaml,yml}"
       run: mise run format:dprint -- {staged_files}
-      stage_fixed: true
-    - name: sort Python imports
-      glob: "**/*.py"
-      run: mise run format:imports -- {staged_files}
       stage_fixed: true
     - name: format Python
       glob: "**/*.py"
       run: mise run format:python -- {staged_files}
       stage_fixed: true
-    # The default history/worktree pass cannot see a partially staged snapshot exactly.
-    - name: scan staged secrets
-      run: mise run check:leaks:staged
-    - name: check
-      run: mise run check:local
+    - name: safety checks
+      group:
+        parallel: true
+        jobs:
+          - name: scan staged secrets
+            run: mise run check:leaks:staged
+          - name: check Python lint
+            glob: "{**/*.py,pyproject.toml}"
+            run: mise run check:lint
+          - name: check Python types
+            glob: "{**/*.py,pyproject.toml}"
+            run: mise run check:types
 pre-push:
   parallel: true
   jobs:
-    - name: scan vulnerabilities
-      run: mise run check:network
+    - name: check
+      run: mise run check
     - name: test
       run: mise run test

@@ -1,17 +1,12 @@
-"""Hermetic test environment, fake CLI provider harness, and starter brain fixture."""
+"""Hermetic test environment and starter brain fixture."""
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -26,27 +21,6 @@ OBJ_SCHEMA = (
     + b"\n"
 )
 
-_FAKE = '''#!{python}
-"""Answer argv patterns from a JSON script once each unless repeated; record every call."""
-import json, sys
-argv = sys.argv[1:]
-with open({calls!r}, "a") as stream:
-    stream.write(json.dumps(argv) + "\\n")
-responses = json.load(open({script!r}))
-used = json.load(open({used!r})) if __import__("os").path.exists({used!r}) else []
-for index, response in enumerate(responses):
-    if index in used and not response.get("repeat"):
-        continue
-    if all(any(needle in item for item in argv) for needle in response["match"]):
-        json.dump([*used, index], open({used!r}, "w"))
-        out = response.get("stdout", "")
-        sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
-        sys.stderr.write(response.get("stderr", ""))
-        sys.exit(response.get("code", 0))
-sys.stderr.write("fake provider: no scripted response for " + json.dumps(argv) + "\\n")
-sys.exit(97)
-'''
-
 
 def pytest_configure() -> None:
     """Run every test in UTC on any host."""
@@ -55,67 +29,6 @@ def pytest_configure() -> None:
         time.tzset()
     elif datetime.now().astimezone().utcoffset():
         pytest.exit("run the tests with TZ=UTC: this Python cannot change its timezone at runtime", returncode=4)
-
-
-@dataclass
-class Provider:
-    """Fake provider executables on a private PATH plus an adapter runner."""
-
-    bin: Path
-    state: Path
-
-    def install(self, name: str, responses: Sequence[Mapping[str, object]]) -> Path:
-        script, used, calls = (self.state / f"{name}.{suffix}" for suffix in ("responses.json", "used.json", "calls"))
-        script.write_text(json.dumps(list(responses)))
-        used.unlink(missing_ok=True)
-        calls.write_text("")
-        executable = self.bin / name
-        executable.write_text(_FAKE.format(python=sys.executable, script=str(script), used=str(used), calls=str(calls)))
-        executable.chmod(0o700)
-        return calls
-
-    def calls(self, name: str) -> list[list[str]]:
-        return [json.loads(line) for line in (self.state / f"{name}.calls").read_text().splitlines()]
-
-    def run(
-        self,
-        adapter: str,
-        *arguments: str,
-        home: Path | None = None,
-        folder: str = "sensors",
-        stdin: str | None = None,
-        environment: Mapping[str, str] | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        env = {
-            **(environment or {}),
-            "PATH": f"{self.bin}:/usr/bin:/bin",
-            "HOME": str(home or self.state / "home"),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "LANG": "C.UTF-8",
-            "TZ": os.environ.get("TZ", "UTC"),
-        }
-        return subprocess.run(  # noqa: S603
-            [sys.executable, str(ROOT / "examples" / folder / adapter), *arguments],
-            env=env,
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-
-    def records(self, adapter: str, *arguments: str, home: Path | None = None) -> list[dict[str, Any]]:
-        result = self.run(adapter, *arguments, home=home)
-        assert result.returncode == 0, result.stderr
-        return records.parse_batch_envelope(result.stdout.encode())[0]
-
-
-@pytest.fixture
-def provider(tmp_path: Path) -> Provider:
-    state = tmp_path / "provider"
-    (state / "home").mkdir(parents=True)
-    (tmp_path / "bin").mkdir()
-    return Provider(tmp_path / "bin", state)
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,4 @@
-# Findings betterleaks skips, read from the working directory: synthetic credential URLs in pre-v20 test fixtures.
-# Each fingerprint names one commit, file, rule and line, so the full-history scan still catches any new finding.
+# Synthetic credential URLs in pre-v20 history; pinned per commit/file/line so new findings still fail.
 123972d6e78b5d3bc9985cc92e6dad6eab01bef4:services/preset_failfast_test.go:generic-credential-uri:178
 d288bf26bbbf9836b1dc9b6c93e1cf780fb435e5:services/git_log_json_test.go:generic-credential-uri:107
 d288bf26bbbf9836b1dc9b6c93e1cf780fb435e5:services/git_log_json_test.go:generic-credential-uri:109

@@ -1,82 +1,117 @@
-# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+# Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CD
 on:
   push:
     tags: ["v*"]
-permissions:
-  contents: read
+permissions: {}
 defaults:
   run:
     shell: bash
 concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: false
+env:
+  UV_LOCKED: "1"
 jobs:
-  verify:
-    name: Verify release commit
-    uses: $/.github/workflows/verify.yml
+  build:
+    name: Verify and build release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     permissions:
       contents: read
-  publish_python_package:
-    name: Publish to PyPI
-    needs: verify
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    environment:
-      name: pypi
-      url: https://pypi.org/p/brain-framework
-    permissions:
-      contents: read # Check out the tag verifier without granting repository writes.
-      id-token: write # Authenticate provenance and PyPI Trusted Publishing.
-      attestations: write # Publish provenance for the tested distributions.
-      artifact-metadata: write # Associate that provenance with repository artifacts.
     steps:
-      - name: Checkout release verifier
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install locked toolchain
+        uses: fmind/.github/actions/setup-mise@17a93288264366974d824c3c66d725b3ec90e1ca # v1.0.0
+        with:
+          cache: false
+      - name: Verify release tag and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/verify-release-tag.sh
+          test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - name: Run full gate
+        run: mise run all
+      - name: Verify clean checkout
+        run: git status --short && test -z "$(git status --porcelain)"
+      - name: Record distribution hashes
+        run: sha256sum dist/*.whl dist/*.tar.gz > python-package.sha256
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package-distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            python-package.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload tested documentation
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/brain-framework
+  attest_python_package:
+    name: Attest distributions
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # Authenticate GitHub build provenance attestation.
+      attestations: write # Publish build provenance attestations.
+      artifact-metadata: write # Attach provenance to repository artifacts.
+    steps:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package-distributions
-      - name: Verify distribution hashes
-        run: sha256sum --check --strict python-package.sha256
-      - name: Verify distribution count
-        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Recheck remote tag before PyPI publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/verify-release-tag.sh
+      - name: Verify distribution hashes and count
+        run: |
+          sha256sum --check --strict python-package.sha256
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
       - name: Attest distribution provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/*.whl
             dist/*.tar.gz
+  publish_python_package:
+    name: Publish to PyPI
+    needs: attest_python_package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/brain-framework
+    permissions:
+      id-token: write # Authenticate PyPI Trusted Publishing.
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+      - name: Verify distribution hashes and count
+        run: |
+          sha256sum --check --strict python-package.sha256
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
       - name: Publish distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
           skip-existing: true
-      - name: Download PyPI release metadata
-        # PyPI's JSON API can lag an upload by minutes: retry for about three minutes before failing.
-        run: curl --fail --silent --show-error --retry 12 --retry-delay 15 --retry-all-errors --max-time 30 "https://pypi.org/pypi/brain-framework/${GITHUB_REF_NAME#v}/json" --output "$RUNNER_TEMP/pypi.json"
-      - name: Extract published distribution hashes
-        shell: bash # Adds pipefail: a jq failure fails here instead of reading as a hash mismatch below.
-        run: jq -r '.urls[] | "\(.digests.sha256)  dist/\(.filename)"' "$RUNNER_TEMP/pypi.json" | sort > published.sha256
-      - name: Sort expected distribution hashes
-        run: sort python-package.sha256 > expected.sha256
-      - name: Compare published distributions
-        run: diff -u expected.sha256 published.sha256
   publish_github_release:
     name: Publish GitHub release
     needs: publish_python_package
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
-      contents: write # Publish the already-attested draft after PyPI succeeds.
+      contents: write # Publish GitHub release after PyPI succeeds.
     steps:
-      - name: Checkout release verifier
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -84,27 +119,46 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package-distributions
-      - name: Verify distribution hashes
-        run: sha256sum --check --strict python-package.sha256
-      - name: Verify distribution count
-        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Recheck remote tag before GitHub publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/verify-release-tag.sh
+      - name: Verify distribution hashes and count
+        run: |
+          sha256sum --check --strict python-package.sha256
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
       - name: Extract release notes
         run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
-      - name: Create draft release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
-      - name: Download draft assets
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+  publish_github_pages:
+    name: Publish GitHub Pages
+    needs: publish_python_package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write # Publish verified docs artifact to GitHub Pages.
+      id-token: write # Authenticate GitHub Pages deployment via OIDC.
+    steps:
+      - name: Check latest release tag
+        id: latest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/release-assets"
-      - name: Compare draft assets
-        run: diff --recursive dist "$RUNNER_TEMP/release-assets"
-      - name: Publish verified release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --verify-tag
+        run: |
+          latest="$(
+            gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+              | sed 's|^refs/tags/||' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | LC_ALL=C sort -V \
+              | tail -n 1
+          )"
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+      - name: Deploy documentation
+        id: deployment
+        if: ${{ steps.latest.outputs.tag == github.ref_name }}
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -187,6 +187,130 @@ def record_link_problem(
     return ""
 
 
+def _make_link(
+    source_path: str,
+    clean_sec: str,
+    attr_meta: Mapping[str, str] | None,
+    to: str,
+    kind: str,
+    anchor: str = "",
+    q_meta: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    meta: dict[str, str] = dict(q_meta or {})
+    for key, val in (attr_meta or {}).items():
+        if not META_KEY_RE.fullmatch(key):
+            raise Error(f"{source_path}: invalid link attribute {key!r}")
+        cleaned = _clean_vis(val, f"{source_path}: link attribute {key}")
+        if key in meta and meta[key] != cleaned:
+            raise Error(f"{source_path}: conflicting link attribute {key!r}")
+        meta[key] = cleaned
+    return {"to": to, "kind": kind, "anchor": anchor, "meta": meta, "section": clean_sec}
+
+
+def _canonical_rec(source_path: str, src_s: str, rid_s: str, err_lbl: str, res_set: frozenset[str]) -> str:
+    ref = f"{src_s}:{rid_s}"
+    if parse_record_ref(ref, res_set) is None:
+        raise Error(f"{source_path}: invalid record reference {err_lbl!r}")
+    return ref
+
+
+def _parse_bf_record(
+    source_path: str,
+    src_part: str,
+    raw_id: str,
+    raw_rest: str,
+    uri_query: str,
+    has_q: bool,
+    res_set: frozenset[str],
+) -> tuple[str, dict[str, str]]:
+    is_http = raw_id.lower().startswith(("https://", "http://"))
+    if is_http and has_q:
+        rec_id = f"{raw_id}?{uri_query}" if uri_query else f"{raw_id}?"
+        q_meta: dict[str, str] = {}
+    else:
+        rec_id = raw_id
+        q_meta = _parse_query(uri_query, source_path) if has_q else {}
+    return _canonical_rec(source_path, src_part, rec_id, raw_rest, res_set), q_meta
+
+
+def _parse_bf_path(
+    source_path: str, raw_rest: str, uri_query: str, has_q: bool, *, is_local: bool
+) -> tuple[str, dict[str, str]]:
+    q_meta = _parse_query(uri_query, source_path) if has_q else {}
+    rest = _unquote(raw_rest, source_path)
+    if not rest or re.search(r"\s", rest):
+        raise Error(f"{source_path}: expected bf:///path or bf://brain/path")
+    if _bad_rel(rest) or _has_dot_segment(rest):
+        raise Error(f"{source_path}: invalid path in bf:// URI")
+    sib_head = rest.split("/", 1)[0]
+    if not is_local and (sib_head in RESERVED_SOURCES or sib_head.lower() in _PRIVATE_LINK_ROOTS):
+        raise Error(f"{source_path}: private or runtime paths are not allowed in links")
+    return rest, q_meta
+
+
+def _parse_bf_uri(
+    source_path: str,
+    target: str,
+    brain_name: str,
+    dirs: frozenset[str],
+    reserved: frozenset[str],
+    clean_sec: str,
+    attr_meta: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    if not target.lower().startswith("bf://") or re.search(r"%(?![0-9a-fA-F]{2})", target):
+        raise Error(f"{source_path}: invalid bf:// URI")
+    head, anchor = _split_target_parts(source_path, target, "invalid bf:// URI or empty # fragment")
+    try:
+        has_q, uri = "?" in head, urlsplit(head)
+    except ValueError as err:
+        raise Error(f"{source_path}: invalid bf:// URI") from err
+    _unquote(uri.netloc, source_path)
+    raw_rest, netloc = uri.path.lstrip("/"), uri.netloc
+    is_local = netloc in {"", brain_name}
+    if netloc in reserved or netloc in dirs:
+        raise Error(f"{source_path}: use bf:///{netloc}/... instead of bf://{netloc}/...")
+    if not is_local and not models.NAME_RE.fullmatch(netloc):
+        raise Error(f"{source_path}: invalid cross-brain name {netloc!r} in bf:// URI")
+    src_part, sep, raw_id = raw_rest.partition(":")
+    if sep and "/" not in src_part:
+        canon, q_meta = _parse_bf_record(
+            source_path, src_part, raw_id, raw_rest, uri.query, has_q, reserved if is_local else RESERVED_SOURCES
+        )
+        if is_local:
+            return _make_link(source_path, clean_sec, attr_meta, canon, "record", anchor, q_meta)
+        return _make_link(source_path, clean_sec, attr_meta, f"bf://{netloc}/{canon}", "brain", anchor, q_meta)
+    rest, q_meta = _parse_bf_path(source_path, raw_rest, uri.query, has_q, is_local=is_local)
+    if is_local:
+        to = _normalize_note_path(source_path, rest, dirs, relative_base=False)
+        return _make_link(source_path, clean_sec, attr_meta, to, "note", anchor, q_meta)
+    return _make_link(source_path, clean_sec, attr_meta, f"bf://{netloc}/{rest}", "brain", anchor, q_meta)
+
+
+def _parse_record_scheme(
+    source_path: str,
+    target: str,
+    raw_src: str,
+    rhs: str,
+    scheme: str,
+    reserved: frozenset[str],
+    clean_sec: str,
+    attr_meta: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    if rhs.startswith("//"):
+        raise Error(f"{source_path}: unsupported link scheme {scheme}:")
+    if not models.NAME_RE.fullmatch(raw_src) or not rhs:
+        raise Error(f"{source_path}: invalid record reference {target!r}")
+    rec_id, anchor = _split_target_parts(source_path, rhs, f"invalid record reference {target!r}")
+    q_meta: dict[str, str] = {}
+    if not rec_id.lower().startswith(("https://", "http://")) and "?" in rec_id:
+        rec_id, _, raw_q = rec_id.partition("?")
+        q_meta = _parse_query(raw_q, source_path)
+    if not rec_id:
+        raise Error(f"{source_path}: record id must be nonempty")
+    canon = _canonical_rec(source_path, raw_src, rec_id, target, reserved)
+    return _make_link(source_path, clean_sec, attr_meta, canon, "record", anchor, q_meta)
+
+
 def parse_link(
     source_path: str,
     raw_target: str,
@@ -205,90 +329,19 @@ def parse_link(
     if len(target := _clean_vis(raw_target, f"{source_path}: link target").strip()) > 8192:
         raise Error(f"{source_path}: link exceeds 8192 characters")
 
-    def make_link(to: str, kind: str, anchor: str = "", q_meta: Mapping[str, str] | None = None) -> dict[str, Any]:
-        meta: dict[str, str] = dict(q_meta or {})
-        for key, val in (attr_meta or {}).items():
-            if not META_KEY_RE.fullmatch(key):
-                raise Error(f"{source_path}: invalid link attribute {key!r}")
-            cleaned = _clean_vis(val, f"{source_path}: link attribute {key}")
-            if key in meta and meta[key] != cleaned:
-                raise Error(f"{source_path}: conflicting link attribute {key!r}")
-            meta[key] = cleaned
-        return {"to": to, "kind": kind, "anchor": anchor, "meta": meta, "section": clean_sec}
-
-    def canonical_rec(src_s: str, rid_s: str, err_lbl: str, res_set: frozenset[str]) -> str:
-        ref = f"{src_s}:{rid_s}"
-        if parse_record_ref(ref, res_set) is None:
-            raise Error(f"{source_path}: invalid record reference {err_lbl!r}")
-        return ref
-
     scheme_m = _SCHEME.match(target)
     scheme = scheme_m[1].lower() if scheme_m else ""
     if scheme in URL_SCHEMES:
         validate_url(target, f"{source_path}: URL link")
-        return make_link(target, "url")
+        return _make_link(source_path, clean_sec, attr_meta, target, "url")
     if scheme in _FORBIDDEN:
         raise Error(f"{source_path}: unsupported link scheme {scheme}:")
     if scheme == "bf":
-        if not target.lower().startswith("bf://") or re.search(r"%(?![0-9a-fA-F]{2})", target):
-            raise Error(f"{source_path}: invalid bf:// URI")
-        head, anchor = _split_target_parts(source_path, target, "invalid bf:// URI or empty # fragment")
-        try:
-            has_q, uri = "?" in head, urlsplit(head)
-        except ValueError as err:
-            raise Error(f"{source_path}: invalid bf:// URI") from err
-        _unquote(uri.netloc, source_path)
-        raw_rest, netloc = uri.path.lstrip("/"), uri.netloc
-        is_local = netloc in {"", brain_name}
-        if netloc in reserved or netloc in dirs:
-            raise Error(f"{source_path}: use bf:///{netloc}/... instead of bf://{netloc}/...")
-        if not is_local and not models.NAME_RE.fullmatch(netloc):
-            raise Error(f"{source_path}: invalid cross-brain name {netloc!r} in bf:// URI")
-        src_part, sep, raw_id = raw_rest.partition(":")
-        q_meta: dict[str, str] = {}
-        if is_rec := bool(sep and "/" not in src_part):
-            is_http = raw_id.lower().startswith(("https://", "http://"))
-            if is_http and has_q:
-                rec_id = f"{raw_id}?{uri.query}" if uri.query else f"{raw_id}?"
-            else:
-                rec_id = raw_id
-                if has_q:
-                    q_meta = _parse_query(uri.query, source_path)
-            canon = canonical_rec(src_part, rec_id, raw_rest, reserved if is_local else RESERVED_SOURCES)
-            rest = canon
-        else:
-            if has_q:
-                q_meta = _parse_query(uri.query, source_path)
-            rest = _unquote(raw_rest, source_path)
-            if not rest or re.search(r"\s", rest):
-                raise Error(f"{source_path}: expected bf:///path or bf://brain/path")
-            if _bad_rel(rest) or _has_dot_segment(rest):
-                raise Error(f"{source_path}: invalid path in bf:// URI")
-            sib_head = rest.split("/", 1)[0]
-            if not is_local and (sib_head in RESERVED_SOURCES or sib_head.lower() in _PRIVATE_LINK_ROOTS):
-                raise Error(f"{source_path}: private or runtime paths are not allowed in links")
-            canon = ""
-        if is_local:
-            if is_rec:
-                return make_link(canon, "record", anchor, q_meta)
-            to = _normalize_note_path(source_path, rest, dirs, relative_base=False)
-            return make_link(to, "note", anchor, q_meta)
-        return make_link(f"bf://{netloc}/{canon if is_rec else rest}", "brain", anchor, q_meta)
+        return _parse_bf_uri(source_path, target, brain_name, dirs, reserved, clean_sec, attr_meta)
     if scheme and scheme_m is not None:
-        raw_src, rhs = scheme_m[1], scheme_m[2]
-        if rhs.startswith("//"):
-            raise Error(f"{source_path}: unsupported link scheme {scheme}:")
-        if not models.NAME_RE.fullmatch(raw_src) or not rhs:
-            raise Error(f"{source_path}: invalid record reference {target!r}")
-        bad_r = f"invalid record reference {target!r}"
-        rec_id, anchor = _split_target_parts(source_path, rhs, bad_r)
-        q_meta = {}
-        if not rec_id.lower().startswith(("https://", "http://")) and "?" in rec_id:
-            rec_id, _, raw_q = rec_id.partition("?")
-            q_meta = _parse_query(raw_q, source_path)
-        if not rec_id:
-            raise Error(f"{source_path}: record id must be nonempty")
-        return make_link(canonical_rec(raw_src, rec_id, target, reserved), "record", anchor, q_meta)
+        return _parse_record_scheme(
+            source_path, target, scheme_m[1], scheme_m[2], scheme, reserved, clean_sec, attr_meta
+        )
     if require_uri:
         raise Error(f"{source_path}: links must use <source>:<id>, bf://, or https:// URLs")
     raw_lhs, anchor = _split_target_parts(source_path, target, "invalid Markdown link target or trailing #")
@@ -300,7 +353,7 @@ def parse_link(
     if not dec_p and not anchor:
         raise Error(f"{source_path}: empty link target")
     to = _normalize_note_path(source_path, dec_p, dirs, relative_base=relative_base)
-    return make_link(to, "note", anchor, q_meta)
+    return _make_link(source_path, clean_sec, attr_meta, to, "note", anchor, q_meta)
 
 
 def add_link(seen: set[tuple[Any, ...]], out: list[dict[str, Any]], parsed: dict[str, Any]) -> None:

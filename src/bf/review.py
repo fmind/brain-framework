@@ -1,0 +1,296 @@
+"""Strictly read-only freshness review (`bf review`): staleness, newer linked evidence, and open tasks."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from bf import config, engine, index, models, records, refs
+from bf.models import NOTES_FILE, Error, InputError, now_utc
+from bf.storage import Store
+
+_TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
+
+
+def _load_note_review_data(
+    store: Store, brain_name: str, problems: list[str]
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, set[str]]]:
+    note_entries: list[dict[str, Any]] = []
+    note_time: dict[str, str] = {}
+    incoming: dict[str, set[str]] = {}
+    if not store.exists(NOTES_FILE):
+        return note_entries, note_time, incoming
+    try:
+        with closing(records.iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as note_rows:
+            for _, obj in note_rows:
+                if obj.get("kind") != "note" or not isinstance(obj.get("ref"), str):
+                    continue
+                ref_val = str(obj["ref"])
+                note_entries.append(obj)
+                if upd := str(obj.get("updated") or obj.get("created") or ""):
+                    note_time[ref_val] = models.ts_key(upd)
+                for lk in obj.get("links") or ():
+                    if isinstance(lk, dict) and isinstance(lk.get("to"), str):
+                        tgt = refs.strip_local_uri(str(lk["to"]), brain_name)
+                        if tgt and tgt != ref_val:
+                            incoming.setdefault(tgt, set()).add(ref_val)
+    except Error as err:
+        problems.append(str(err))
+    return note_entries, note_time, incoming
+
+
+def _collect_wanted_targets(
+    note_entries: list[dict[str, Any]], note_time: dict[str, str], brain_name: str
+) -> tuple[set[str], set[str]]:
+    wanted_refs: set[str] = set()
+    wanted_incoming: set[str] = set()
+    for entry in note_entries:
+        if str(entry.get("status") or "stable") in _TERMINAL_STATUSES:
+            continue
+        n_ref = str(entry["ref"])
+        if n_ref not in note_time:
+            continue
+        wanted_incoming.add(n_ref)
+        for lk in entry.get("links") or ():
+            if isinstance(lk, dict) and lk.get("kind") == "record" and isinstance(lk.get("to"), str):
+                wanted_refs.add(refs.strip_local_uri(str(lk["to"]), brain_name))
+        aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
+        for raw_id in (entry.get("entity"), *aliases):
+            if isinstance(raw_id, str) and raw_id:
+                wanted_incoming.update(refs.alias_variants(refs.strip_local_uri(raw_id, brain_name)))
+    return wanted_refs, wanted_incoming
+
+
+def _load_indexed_memory_times(
+    con: sqlite3.Connection,
+    fresh_set: set[str],
+    wanted_refs: set[str],
+    wanted_incoming: set[str],
+    rec_time: dict[str, str],
+    incoming: dict[str, set[str]],
+) -> None:
+    idx_rec_time: dict[str, str] = {}
+    idx_incoming: dict[str, set[str]] = {}
+    if fresh_set and wanted_refs:
+        ref_list = sorted(wanted_refs)
+        for i in range(0, len(ref_list), 500):
+            chunk = ref_list[i : i + 500]
+            ph = ", ".join("?" for _ in chunk)
+            sql_ref = f"SELECT ref, source, sort_ts FROM records WHERE kind = 'memory' AND ref IN ({ph})"  # noqa: S608
+            for r_ref, r_src, r_ts in con.execute(sql_ref, chunk):
+                if str(r_src) in fresh_set and (ts := str(r_ts or "")):
+                    idx_rec_time[str(r_ref)] = max(idx_rec_time.get(str(r_ref), ""), ts)
+    if fresh_set and wanted_incoming:
+        inc_list = sorted(wanted_incoming)
+        for i in range(0, len(inc_list), 500):
+            chunk = inc_list[i : i + 500]
+            ph = ", ".join("?" for _ in chunk)
+            sql_inc = (
+                "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts "  # noqa: S608
+                "FROM links l JOIN records r ON r.ref = l.src_ref "
+                f"WHERE r.kind = 'memory' AND l.to_ref IN ({ph})"
+            )
+            for src_ref, r_src, to_ref, r_ts in con.execute(sql_inc, chunk):
+                if str(r_src) in fresh_set:
+                    idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
+                    if ts := str(r_ts or ""):
+                        idx_rec_time[str(src_ref)] = max(idx_rec_time.get(str(src_ref), ""), ts)
+    for rk, rt in idx_rec_time.items():
+        rec_time[rk] = max(rec_time.get(rk, ""), rt)
+    for ik, ivs in idx_incoming.items():
+        incoming.setdefault(ik, set()).update(ivs)
+
+
+def _process_memory_review_obj(
+    obj: dict[str, Any],
+    src: str,
+    brain_name: str,
+    wanted_refs: set[str],
+    wanted_incoming: set[str],
+    rec_time: dict[str, str],
+    incoming: dict[str, set[str]],
+) -> None:
+    rec_id = str(obj.get("id") or "")
+    ref_val = str(obj.get("ref") or (f"{src}:{rec_id}" if rec_id else ""))
+    if not ref_val:
+        return
+    matched_incoming = False
+    if isinstance(lks := obj.get("links"), list):
+        for lk in lks:
+            if (
+                isinstance(lk, dict)
+                and isinstance(lk.get("to"), str)
+                and (tgt := refs.strip_local_uri(str(lk["to"]), brain_name)) in wanted_incoming
+            ):
+                incoming.setdefault(tgt, set()).add(ref_val)
+                matched_incoming = True
+    if (matched_incoming or ref_val in wanted_refs) and (ts := str(obj.get("updated") or obj.get("created") or "")):
+        rec_time[ref_val] = max(rec_time.get(ref_val, ""), models.ts_key(ts))
+
+
+def _scan_one_memory_source(
+    store: Store,
+    src: str,
+    brain_name: str,
+    wanted_refs: set[str],
+    wanted_incoming: set[str],
+    rec_time: dict[str, str],
+    incoming: dict[str, set[str]],
+    problems: list[str],
+    scanned_records: int,
+) -> int:
+    mem_path = records.memory_file(src)
+    try:
+        with closing(store.iter_lines(mem_path, models.MAX_FILE)) as lines:
+            for idx_ln, raw_ln in enumerate(lines, 1):
+                if not (stripped := raw_ln.strip()):
+                    continue
+                if (scanned_records := scanned_records + 1) > models.MAX_TOTAL_FILES:
+                    raise Error(f"memories exceeds the {models.MAX_TOTAL_FILES:,}-record total scan limit")
+                try:
+                    obj = models.decode(stripped, f"{mem_path}:{idx_ln}", check_duplicates=False)
+                except Error as err:
+                    problems.append(str(err))
+                    continue
+                if isinstance(obj, dict):
+                    _process_memory_review_obj(obj, src, brain_name, wanted_refs, wanted_incoming, rec_time, incoming)
+    except (Error, OSError) as err:
+        if isinstance(err, Error) and "total scan limit" in str(err):
+            raise
+        problems.append(str(err) if isinstance(err, Error) else f"{mem_path}: unreadable file")
+    return scanned_records
+
+
+def _is_note_due(sa: object, upd: str, instant: datetime, now_iso: str) -> bool:
+    if not isinstance(sa, str) or not sa:
+        return False
+    is_dur = bool(models.DURATION_RE.fullmatch(sa))
+    ref_date = upd if is_dur else sa
+    if not ref_date:
+        return True
+    try:
+        dt = datetime.fromisoformat(f"{ref_date}T00:00:00Z" if len(ref_date) == 10 else ref_date).astimezone(UTC)
+        return instant >= (dt + timedelta(seconds=models.parse_duration(sa)) if is_dur else dt)
+    except (Error, OverflowError, ValueError):
+        return now_iso >= sa
+
+
+def _find_newer_evidence(
+    entry: dict[str, Any],
+    ref: str,
+    brain_name: str,
+    note_time: dict[str, str],
+    rec_time: dict[str, str],
+    incoming: dict[str, set[str]],
+) -> list[str]:
+    if ref not in note_time:
+        return []
+    outs = {
+        refs.strip_local_uri(str(lk["to"]), brain_name)
+        for lk in (entry.get("links") or ())
+        if isinstance(lk, dict) and lk.get("kind") in {"note", "record"} and lk.get("to") != ref
+    }
+    linked = outs | incoming.get(ref, set())
+    aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
+    for raw_id in (entry.get("entity"), *aliases):
+        if isinstance(raw_id, str) and raw_id:
+            linked.update(*(incoming.get(k, ()) for k in refs.alias_variants(refs.strip_local_uri(raw_id, brain_name))))
+    linked.discard(ref)
+    return [t for t in sorted(linked) if (rec_time.get(t) or note_time.get(t) or "") > note_time[ref]]
+
+
+def _evaluate_note(
+    entry: dict[str, Any],
+    brain_name: str,
+    instant: datetime,
+    today_iso: str,
+    now_iso: str,
+    note_time: dict[str, str],
+    rec_time: dict[str, str],
+    incoming: dict[str, set[str]],
+) -> tuple[int, dict[str, Any] | None]:
+    ref, status = str(entry["ref"]), str(entry.get("status") or "stable")
+    if status in _TERMINAL_STATUSES:
+        return 0, None
+    open_tasks = sum(1 for t in (entry.get("tasks") or ()) if isinstance(t, dict) and not t.get("done"))
+    reasons: list[str] = []
+    upd = str(entry.get("updated") or entry.get("created") or "")
+    if upd and (
+        (len(upd) == 10 and upd > today_iso) or (len(upd) > 10 and models.ts_key(upd) > models.ts_key(now_iso))
+    ):
+        reasons.append("future_updated")
+    if _is_note_due(entry.get("stale_after"), upd, instant, now_iso):
+        reasons.append("due")
+    newer = _find_newer_evidence(entry, ref, brain_name, note_time, rec_time, incoming)
+    if newer:
+        reasons.append("newer_evidence")
+    if not reasons:
+        return open_tasks, None
+    newer_d: dict[str, Any] = (
+        {"newer": newer[:5], **({"newer_count": len(newer), "newer_truncated": True} if len(newer) > 5 else {})}
+        if newer
+        else {}
+    )
+    return open_tasks, {"ref": ref, "title": str(entry.get("title") or ""), "reasons": reasons, **newer_d}
+
+
+def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_items: bool = False) -> dict[str, Any]:
+    """Read-only staleness (`newer_evidence`, `due`, `future_updated`) and open task summary (indexed with JSONL fallback)."""
+    if not all_items and (limit < 1 or limit > 5000):
+        raise InputError("limit must be between 1 and 5000")
+    cfg = config.load(store)
+    instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    today_iso, now_iso = instant.date().isoformat(), now_utc(instant)
+    problems: list[str] = []
+
+    note_entries, note_time, incoming = _load_note_review_data(store, cfg.name, problems)
+    wanted_refs, wanted_incoming = _collect_wanted_targets(note_entries, note_time, cfg.name)
+    rec_time: dict[str, str] = {}
+
+    mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources, skipped=problems)
+    con, fresh_meta, stale_buckets, stale_idx = index.open_with_freshness(
+        store, mem_sources, include_notes=False, exact_sources=True
+    )
+    scan_sources = list(mem_sources)
+    if con is not None:
+        try:
+            if wanted_refs or wanted_incoming:
+                _load_indexed_memory_times(con, set(fresh_meta), wanted_refs, wanted_incoming, rec_time, incoming)
+                scan_sources = [s for s in mem_sources if s in stale_buckets]
+        except sqlite3.Error:
+            scan_sources = list(mem_sources)
+            stale_idx = True
+        finally:
+            con.close()
+
+    if scan_sources and (wanted_refs or wanted_incoming):
+        scanned_records = 0
+        for src in scan_sources:
+            scanned_records = _scan_one_memory_source(
+                store, src, cfg.name, wanted_refs, wanted_incoming, rec_time, incoming, problems, scanned_records
+            )
+
+    stale: list[dict[str, Any]] = []
+    tasks_open = 0
+    for entry in sorted(note_entries, key=lambda x: str(x["ref"])):
+        open_n, stale_item = _evaluate_note(entry, cfg.name, instant, today_iso, now_iso, note_time, rec_time, incoming)
+        tasks_open += open_n
+        if stale_item is not None:
+            stale.append(stale_item)
+
+    stale.sort(key=lambda x: (-len(x["reasons"]), -int(x.get("newer_count") or len(x.get("newer", ()))), x["ref"]))
+    stale_out, truncated = (stale if all_items else stale[:limit]), (not all_items) and len(stale) > limit
+    unbuilt = engine.unbuilt_note_dirs(store, cfg.notes, fast=True)
+    return {
+        "ok": not problems,
+        "brain": cfg.name,
+        "total_stale": len(stale),
+        "total_tasks_open": tasks_open,
+        "stale": stale_out,
+        "truncated": truncated,
+        **({"unbuilt_notes": unbuilt} if unbuilt else {}),
+        **({"index_stale": True} if stale_idx else {}),
+        "problems": list(dict.fromkeys(problems)),
+    }
