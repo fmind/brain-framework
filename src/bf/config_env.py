@@ -17,7 +17,8 @@ from bf.models import Error
 from bf.storage import Store, relative
 
 LOOP_DIRS = ("sensors", "routines", "agents")
-_ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*\Z")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_ALLOWED_ENV_EXCEPTIONS = frozenset({"PYTHONDONTWRITEBYTECODE"})
 _BLOCKED_ENV_EXACT = frozenset(
     {
         "LC_ALL",
@@ -87,7 +88,10 @@ class _ResolvableLoop(Protocol):
 
 def is_blocked_env_key(key: str) -> bool:
     """Return True if `key` is reserved or can hijack dynamic linkers, TLS/proxies, interpreters, or shells."""
-    return key in _BLOCKED_ENV_EXACT or key.startswith(_BLOCKED_ENV_PREFIXES)
+    if key in _ALLOWED_ENV_EXCEPTIONS:
+        return False
+    up = key.upper()
+    return key in _BLOCKED_ENV_EXACT or up in _BLOCKED_ENV_EXACT or up.startswith(_BLOCKED_ENV_PREFIXES)
 
 
 def _check_env(key: str, val: str, label: str, key_err: str) -> str:

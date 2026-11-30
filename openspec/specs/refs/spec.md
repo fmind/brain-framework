@@ -24,11 +24,11 @@ links:
   - { to: "github-issues:7", meta: { rel: cites } }
 ```
 
-| Context                       | Allowed targets                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------- |
-| Same-brain authored notes     | Non-private files (outside `logs/`, `memories/`, `usages/`, dotfiles), records, `bf://`, URLs |
-| Cross-brain `bf://<host>/...` | Configured `notes:` folders or records on a host declared in `bf.yaml` `brains:`              |
-| `bf read` and record `links:` | Configured `notes:` folders, records, declared `bf://` targets (plus URLs in `links:`)        |
+| Context                       | Allowed targets                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Same-brain authored notes     | Non-private files (outside `logs/`, `memories/`, `usages/`, private dotfiles), records, `bf://`, URLs |
+| Cross-brain `bf://<host>/...` | Configured `notes:` folders or records on a host declared in `bf.yaml` `brains:`                      |
+| `bf read` and record `links:` | Configured `notes:` folders, records, declared `bf://` targets (plus URLs in `links:`)                |
 
 ## Requirements
 

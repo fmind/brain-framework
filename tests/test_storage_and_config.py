@@ -1142,8 +1142,41 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         "SSL_CERT_FILE",
         "HTTPS_PROXY",
         "GLIBC_TUNABLES",
+        "npm_config_node_options",
+        "npm_config_prefix",
+        "Ld_Preload",
+        "pythonstartup",
+        "bf_brain",
+        "Path",
     ):
         assert config.is_blocked_env_key(bad_key)
+    assert not config.is_blocked_env_key("PYTHONDONTWRITEBYTECODE")
+    assert config.is_blocked_env_key("PYTHONPATH")
+    assert config.is_blocked_env_key("PYTHONSTARTUP")
+
+    mixed_root = tmp_path / "mixed-env-brain"
+    mixed_root.mkdir()
+    (mixed_root / "bf.yaml").write_text(
+        f"version: {models.FORMAT}\n"
+        "name: mixed-env\n"
+        "env:\n"
+        "  PYTHONDONTWRITEBYTECODE: '1'\n"
+        "  TF_TOKEN_terraform_example_net: dummy\n"
+        "loops:\n"
+        "  tfe:\n"
+        "    run: [echo, ok]\n"
+        "    env_from: [TF_TOKEN_terraform_example_net]\n",
+        encoding="utf-8",
+    )
+    mixed_store = Store(mixed_root)
+    mixed_store.write(".env", b"TF_TOKEN_terraform_example_net=tok-123\nPYTHONDONTWRITEBYTECODE=1\n", mode=0o600)
+    mixed_cfg = config.load(mixed_store)
+    assert mixed_cfg.env == {"PYTHONDONTWRITEBYTECODE": "1", "TF_TOKEN_terraform_example_net": "dummy"}
+    assert mixed_cfg.loops["tfe"].env_from == ("TF_TOKEN_terraform_example_net",)
+    assert config.load_dotenv(mixed_store) == {
+        "TF_TOKEN_terraform_example_net": "tok-123",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
     # Guard against O(N^2) ReDoS in secret redaction and HTML stripping.
     import time as _t

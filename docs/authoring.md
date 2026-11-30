@@ -78,7 +78,7 @@ Authored notes and ingested records share one unified link format. You can link 
 | :------------------------- | :--------------------------------------------- | :-------------------------------------------------------------------------- |
 | Local note or section      | `[MCP](../concepts/aaif.md#mcp)`               | Relative path, same-file `#anchor`, or `bf:///` from the current brain root |
 | Source record              | `[Issue 7](github-issues:7){rel=cites}`        | Uses `<source>:<id>` from `memories/`                                       |
-| Tracked file in this brain | `[AGENTS](../AGENTS.md)` or `bf:///bf.yaml`    | Non-private files outside `logs/`, `memories/`, dotfiles                    |
+| Tracked file in this brain | `[AGENTS](../AGENTS.md)` or `bf:///bf.yaml`    | Non-private files outside `logs/`, `memories/`, and private dotfiles        |
 | Sibling brain              | `bf://team-brain/concepts/policy.md#retention` | Declare `team-brain` under `brains:` in `bf.yaml`                           |
 | External URL               | `[OpenSpec](https://openspec.dev)`             | Supports `https://`, `http://`, `mailto:`, `urn:`                           |
 

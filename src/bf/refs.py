@@ -16,6 +16,33 @@ _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):(.*)\Z")
 URL_SCHEMES = frozenset({"https", "http", "mailto", "urn"})
 _FORBIDDEN = frozenset({"javascript", "data", "file", "vbscript", "tel"})
 _PRIVATE_LINK_ROOTS = frozenset({"logs", "memories", "usages"})
+_PRIVATE_DOT_SEGMENTS = frozenset(
+    {
+        ".aws",
+        ".bf",
+        ".docker",
+        ".ds_store",
+        ".env",
+        ".envrc",
+        ".git",
+        ".git-credentials",
+        ".gnupg",
+        ".hg",
+        ".kube",
+        ".mise.local.toml",
+        ".netrc",
+        ".npmrc",
+        ".pgpass",
+        ".private",
+        ".pypirc",
+        ".ssh",
+        ".svn",
+        ".vault-token",
+        ".venv",
+    }
+)
+_SAFE_DOTENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
+_PRIVATE_DOT_SUFFIXES = (".local", ".key", ".pem", ".p12", ".pfx", ".jks", ".secret", ".secrets")
 _CONTROL_OR_SPACE = re.compile(r"[\x00-\x1f\x7f-\x9f\s]")
 _DEFAULT_RESERVED = RESERVED_SOURCES | frozenset(DEFAULT_NOTES)
 
@@ -28,6 +55,23 @@ def _clean_vis(val: str, label: str) -> str:
 
 def _has_dot_segment(path: str) -> bool:
     return any(part.startswith(".") for part in path.split("/") if part)
+
+
+def _is_private_dot_segment(segment: str) -> bool:
+    low = segment.lower()
+    if not low.startswith("."):
+        return False
+    if low in _PRIVATE_DOT_SEGMENTS:
+        return True
+    if low.startswith(".env.") and low not in _SAFE_DOTENV_TEMPLATES:
+        return True
+    if low.startswith(".private."):
+        return True
+    return low.endswith(_PRIVATE_DOT_SUFFIXES) or ".local." in low
+
+
+def _has_private_dot_segment(path: str) -> bool:
+    return any(_is_private_dot_segment(part) for part in path.split("/") if part)
 
 
 def _bad_rel(path: str) -> bool:
@@ -84,8 +128,8 @@ def is_allowed_note_path(path: str, note_dirs: Iterable[str] = DEFAULT_NOTES) ->
 
 
 def is_allowed_link_path(path: str, note_dirs: Iterable[str] = ()) -> bool:
-    """Allowlist check for same-brain file links: normalized, dot-segment-free, outside private/runtime roots."""
-    if not path or _bad_rel(path) or _has_dot_segment(path):
+    """Allowlist check for same-brain file links: normalized, outside private/runtime roots and secret dotfiles."""
+    if not path or _bad_rel(path) or _has_private_dot_segment(path):
         return False
     head = path.split("/", 1)[0]
     return head in frozenset(note_dirs) or head.lower() not in _PRIVATE_LINK_ROOTS
@@ -109,7 +153,7 @@ def _normalize_note_path(src: str, raw_path: str, note_dirs: frozenset[str], *, 
             raise Error(f"{src}: link leaves the brain")
         out = resolved
     if not is_allowed_link_path(out, note_dirs):
-        raise Error(f"{src}: link target must be a non-private brain file without dotfiles")
+        raise Error(f"{src}: link target must be a non-private brain file")
     return out
 
 
@@ -240,7 +284,7 @@ def _parse_bf_path(
     rest = _unquote(raw_rest, source_path)
     if not rest or re.search(r"\s", rest):
         raise Error(f"{source_path}: expected bf:///path or bf://brain/path")
-    if _bad_rel(rest) or _has_dot_segment(rest):
+    if _bad_rel(rest) or (not is_local and _has_dot_segment(rest)):
         raise Error(f"{source_path}: invalid path in bf:// URI")
     sib_head = rest.split("/", 1)[0]
     if not is_local and (sib_head in RESERVED_SOURCES or sib_head.lower() in _PRIVATE_LINK_ROOTS):

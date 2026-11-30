@@ -169,9 +169,7 @@ def _check_record_link(ctx: _LinkContext, to: str, anc: str, origin: str) -> Non
 
 def _check_local_link(ctx: _LinkContext, to: str, anc: str, origin: str) -> None:
     if not refs.is_allowed_link_path(to, ctx.cfg.notes):
-        ctx.issues.add(
-            ctx.issues.errors, "link", f"{origin}: link target {to} must be a non-private brain file without dotfiles"
-        )
+        ctx.issues.add(ctx.issues.errors, "link", f"{origin}: link target {to} must be a non-private brain file")
     elif not ctx.exists_cache.setdefault(to, to in ctx.exists_cache or ctx.store.exists(to)):
         ctx.issues.add(ctx.issues.errors, "link", f"{origin}: broken link to {to}")
     elif anc:

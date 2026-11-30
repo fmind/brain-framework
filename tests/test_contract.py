@@ -31,6 +31,7 @@ FOLLOWED = {
     "oneOf",
     "patternProperties",
     "properties",
+    "propertyNames",
     "required",
     "title",
     "type",
@@ -70,7 +71,7 @@ def _breaks_mappings(old: dict, new: dict, old_root: dict, new_root: dict, path:
             problems.extend(_breaks(value, new[keyword][key], old_root, new_root, f"{path}.{key}"))
     if added := new.get("patternProperties", {}).keys() - old.get("patternProperties", {}).keys():
         problems.append(f"{path}: new key patterns {sorted(added)}")
-    for key in ("items", "additionalProperties"):
+    for key in ("items", "additionalProperties", "propertyNames"):
         was, now = old.get(key, True), new.get(key, True)
         if isinstance(was, dict) and isinstance(now, dict):
             problems.extend(_breaks(was, now, old_root, new_root, f"{path}[{key}]"))
@@ -143,8 +144,17 @@ def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, 
     problems.extend(_breaks_alternatives(old, new, old_root, new_root, path))
     for key in sorted((old.keys() | new.keys()) - FOLLOWED):
         was, now = old.get(key), new.get(key)
-        widened = (now is None and key in UPPER | LOWER | {"format", "pattern"}) or (
-            was is not None and now is not None and ((key in UPPER and now > was) or (key in LOWER and now < was))
+        pattern_widened = (
+            key == "pattern"
+            and isinstance(was, str)
+            and isinstance(now, str)
+            and "[^A-Z" not in was
+            and was.replace("[A-Z", "[A-Za-z") == now
+        )
+        widened = (
+            (now is None and key in UPPER | LOWER | {"format", "pattern"})
+            or pattern_widened
+            or (was is not None and now is not None and ((key in UPPER and now > was) or (key in LOWER and now < was)))
         )
         if was != now and not widened:
             problems.append(f"{path}: {key} changed")
@@ -213,6 +223,10 @@ def test_files_keep_every_accepted_bound_pattern_and_condition() -> None:
     name = {"type": "string", "pattern": "^[a-z]+$"}
     assert breaks(name, {**name, "pattern": "^[a-z]{1,8}$"}) == [f"{field}: pattern changed"]
     assert breaks(name, {"type": "string"}) == []
+    env_key = {"type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$"}
+    env_key_wide = {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+    assert breaks(env_key, env_key_wide) == []
+    assert breaks(env_key_wide, env_key) == [f"{field}: pattern changed"]
     assert breaks(name, {**name, "const": "main"}) == [f"{field}: accepted values narrowed"]
     assert breaks(name, {**name, "not": {"pattern": "--"}}) == [f"{field}: not changed"]
     conditional = {"allOf": [{"if": {"const": "web"}, "then": {"minLength": 4}}]}

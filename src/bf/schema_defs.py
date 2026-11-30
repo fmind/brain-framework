@@ -19,7 +19,7 @@ _ISO_DT = rf"^{_CAL_DATE}(?:T{_TS_HMS})?$"
 ISO_DT_RE = re.compile(rf"^{_CAL_DATE}(?:T{_TS_HMS})?\Z")
 _BOOL = {"type": "boolean"}
 _NAME_REF = {"type": "string", "pattern": models.NAME}
-_ENV_KEY_PAT = r"^[A-Z_][A-Z0-9_]*$"
+_ENV_KEY_PAT = r"^[A-Za-z_][A-Za-z0-9_]*$"
 _URL_PAT = r"^(?:https?://[^\s/?#]+\S*|(?:mailto|urn):\S+)$"
 
 

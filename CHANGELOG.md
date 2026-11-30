@@ -4,6 +4,11 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+### Fixed
+
+- **Allow mixed-case environment variable names (`^[A-Za-z_][A-Za-z0-9_]*$`) and `PYTHONDONTWRITEBYTECODE`**: `bf.yaml` `env:`, `loops.<name>.env_from:`, `.env`, and `bf.schema.json` now accept valid mixed-case identifiers (such as Terraform's `TF_TOKEN_terraform_example_net`) and explicitly permit `PYTHONDONTWRITEBYTECODE` while keeping all other `PYTHON*` and protected keys blocked.
+- **Allow tracked non-private dotfile links in same-brain notes**: replaced blanket dot-segment rejection in `refs.is_allowed_link_path()` with a targeted private-dotfile blocklist (`.bf`, `.git`, `.env`/`.env.*` except `.env.{example,sample,template}`, `.private*`, `*.local*`, and key/secret files) so links to tracked config and harness files (`.env.example`, `.vale.ini`, `.agents/`, `.github/`) validate cleanly while cross-brain links and authored note discovery remain dot-segment-free.
+
 ## [v35.0.0](https://github.com/fmind/brain-framework/releases/tag/v35.0.0) - 2026-11-29
 
 A major release bumping the brain format to `version: 20` with explicit loop `mode: cycle | daemon`, scoped `bf check --only`, unified `bf status --loops` `reasons`, and `bf emit` `mode`, alongside read-only `bf state show LOOP`, private `0700`/`0600` `memories/` permissions, offline `jsonschema-rs` validation, OpenSpec behavioral contracts, and a streamlined single-brain example and documentation suite. Authored Markdown notes and JSONL memories remain compatible without rebuilding; follow the short upgrade steps below.

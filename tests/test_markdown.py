@@ -341,8 +341,16 @@ def test_parse_link_variants_and_rejections() -> None:
     assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/Logs/a.jsonl", "anchor": ""})
     assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/usages/a.jsonl", "anchor": ""})
 
-    with pytest.raises(Error, match="non-private brain file without dotfiles"):
-        refs.parse_link("projects/web.md", "../.env.example", "my-brain")
+    for tracked_dotfile, expected_to in (
+        ("../.env.example", ".env.example"),
+        ("../.vale.ini", ".vale.ini"),
+        ("../.agents/skills/demo.md", ".agents/skills/demo.md"),
+        ("../.github/workflows/ci.yml", ".github/workflows/ci.yml"),
+        ("bf:///.env.example", ".env.example"),
+        ("bf:///.agents/README.md", ".agents/README.md"),
+    ):
+        parsed_dot = refs.parse_link("projects/web.md", tracked_dotfile, "my-brain")
+        assert (parsed_dot["to"], parsed_dot["kind"]) == (expected_to, "note")
 
     for bad_target, match in (
         ("https://example.com/" + "a" * 8200, "exceeds 8192"),
@@ -353,16 +361,24 @@ def test_parse_link_variants_and_rejections() -> None:
         ("concepts/%20bad.md", "invalid Markdown link target"),
         ("bf:///concepts/%20bad.md", "expected bf:///path"),
         ("bf://%00bad/concepts/x.md", "control characters"),
-        ("../.env", "non-private brain file without dotfiles"),
-        ("../.env.local", "non-private brain file without dotfiles"),
-        ("../.bf/events.jsonl", "non-private brain file without dotfiles"),
-        ("../logs/events.jsonl", "non-private brain file without dotfiles"),
-        ("bf:///logs/events.jsonl", "non-private brain file without dotfiles"),
-        ("../memories/gmail.jsonl", "non-private brain file without dotfiles"),
-        ("../Memories/gmail.jsonl", "non-private brain file without dotfiles"),
-        ("../usages/telemetry.jsonl", "non-private brain file without dotfiles"),
-        ("bf:///memories/gmail.jsonl", "non-private brain file without dotfiles"),
+        ("../.env", "non-private brain file"),
+        ("../.env.local", "non-private brain file"),
+        ("../.env.prod", "non-private brain file"),
+        ("../.private.fish", "non-private brain file"),
+        ("../.mise.local.toml", "non-private brain file"),
+        ("../.git/config", "non-private brain file"),
+        ("../.bf/events.jsonl", "non-private brain file"),
+        ("../.ssh/id_ed25519", "non-private brain file"),
+        ("../.tls.key", "non-private brain file"),
+        ("../logs/events.jsonl", "non-private brain file"),
+        ("bf:///logs/events.jsonl", "non-private brain file"),
+        ("bf:///.env", "non-private brain file"),
+        ("../memories/gmail.jsonl", "non-private brain file"),
+        ("../Memories/gmail.jsonl", "non-private brain file"),
+        ("../usages/telemetry.jsonl", "non-private brain file"),
+        ("bf:///memories/gmail.jsonl", "non-private brain file"),
         ("bf://team-brain/.env", "invalid path in bf://"),
+        ("bf://team-brain/.env.example", "invalid path in bf://"),
         ("bf://team-brain/logs/events.jsonl", "private or runtime paths"),
         ("bf://team-brain/Logs/events.jsonl", "private or runtime paths"),
         ("bf://team-brain/Memories/mail.jsonl", "private or runtime paths"),
