@@ -18,6 +18,8 @@ jobs:
     permissions:
       contents: read
     with:
+      # Hold mise at 2026.11.14 until Fission-AI/OpenSpec aligns its attestation tag with the v2.2.0 release tag.
+      mise-version: "2026.11.14"
       timeout-minutes: 30
   install:
     name: Unlocked installation (Python ${{ matrix.python }})
