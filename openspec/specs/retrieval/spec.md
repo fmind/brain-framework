@@ -64,6 +64,11 @@ bf review --format text
 - **WHEN** a note dated `2026-11-15` links to a record ingested on `2026-11-20`
 - **THEN** `bf review` flags `newer_evidence` without mutating disk
 
+#### Scenario: Future-dated memory record falls back to ingested_at
+
+- **WHEN** a note dated `2026-11-29` links to a memory record with future `created: "2027-07-12"` and `ingested_at: "2026-11-28T10:00:00Z"`
+- **THEN** `bf review` compares against `ingested_at` instead of the future `created` date and does not flag `newer_evidence` until a newer ingestion updates it
+
 ### Requirement: Disposable Read-Only FTS5 Cache and Fallback
 
 `.bf/cache/index.sqlite3` MUST stay rebuildable, open `mode=ro` on reads, and fall back to JSONL when suspect.

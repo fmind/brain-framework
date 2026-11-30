@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -12,6 +13,41 @@ from bf.models import NOTES_FILE, Error, InputError, now_utc
 from bf.storage import Store
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
+
+
+def _is_future_ts(raw: str, today_iso: str, now_key: str) -> bool:
+    if not raw:
+        return False
+    return raw > today_iso if len(raw) == 10 else models.ts_key(raw) > now_key
+
+
+def _effective_record_time(obj: Mapping[str, Any], today_iso: str, now_key: str) -> str:
+    """Return comparison timestamp, falling back to `ingested_at` when `updated`/`created` is in the future."""
+    raw = str(obj.get("updated") or obj.get("created") or "")
+    if not raw:
+        return ""
+    if not _is_future_ts(raw, today_iso, now_key):
+        return models.ts_key(raw)
+    ing = str(obj.get("ingested_at") or "")
+    return models.ts_key(ing) if (ing and not _is_future_ts(ing, today_iso, now_key)) else ""
+
+
+def _record_indexed_ts(
+    r_ref: str,
+    r_src: str,
+    r_ts: object,
+    r_off: int,
+    r_len: int,
+    now_key: str,
+    idx_rec_time: dict[str, str],
+    future_rows: dict[str, tuple[str, str, str, int, int]],
+) -> None:
+    if not (ts := str(r_ts or "")):
+        return
+    if ts > now_key:
+        future_rows.setdefault(r_ref, (r_ref, r_src, "memory", r_off, r_len))
+    else:
+        idx_rec_time[r_ref] = max(idx_rec_time.get(r_ref, ""), ts)
 
 
 def _load_note_review_data(
@@ -63,40 +99,78 @@ def _collect_wanted_targets(
     return wanted_refs, wanted_incoming
 
 
+def _query_indexed_refs(
+    con: sqlite3.Connection,
+    fresh_set: set[str],
+    wanted_refs: set[str],
+    now_key: str,
+    idx_rec_time: dict[str, str],
+    future_rows: dict[str, tuple[str, str, str, int, int]],
+) -> None:
+    ref_list = sorted(wanted_refs)
+    for i in range(0, len(ref_list), 500):
+        chunk = ref_list[i : i + 500]
+        ph = ", ".join("?" for _ in chunk)
+        sql_ref = (
+            f"SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = 'memory' AND ref IN ({ph})"  # noqa: S608
+        )
+        for r_ref, r_src, r_ts, r_off, r_len in con.execute(sql_ref, chunk):
+            if str(r_src) in fresh_set:
+                _record_indexed_ts(
+                    str(r_ref), str(r_src), r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows
+                )
+
+
+def _query_indexed_incoming(
+    con: sqlite3.Connection,
+    fresh_set: set[str],
+    wanted_incoming: set[str],
+    now_key: str,
+    idx_rec_time: dict[str, str],
+    idx_incoming: dict[str, set[str]],
+    future_rows: dict[str, tuple[str, str, str, int, int]],
+) -> None:
+    inc_list = sorted(wanted_incoming)
+    for i in range(0, len(inc_list), 500):
+        chunk = inc_list[i : i + 500]
+        ph = ", ".join("?" for _ in chunk)
+        sql_inc = (
+            "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "  # noqa: S608
+            "FROM links l JOIN records r ON r.ref = l.src_ref "
+            f"WHERE r.kind = 'memory' AND l.to_ref IN ({ph})"
+        )
+        for src_ref, r_src, to_ref, r_ts, r_off, r_len in con.execute(sql_inc, chunk):
+            if str(r_src) in fresh_set:
+                idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
+                _record_indexed_ts(
+                    str(src_ref), str(r_src), r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows
+                )
+
+
 def _load_indexed_memory_times(
+    store: Store,
     con: sqlite3.Connection,
     fresh_set: set[str],
     wanted_refs: set[str],
     wanted_incoming: set[str],
+    today_iso: str,
+    now_key: str,
     rec_time: dict[str, str],
     incoming: dict[str, set[str]],
 ) -> None:
+    if not fresh_set:
+        return
     idx_rec_time: dict[str, str] = {}
     idx_incoming: dict[str, set[str]] = {}
-    if fresh_set and wanted_refs:
-        ref_list = sorted(wanted_refs)
-        for i in range(0, len(ref_list), 500):
-            chunk = ref_list[i : i + 500]
-            ph = ", ".join("?" for _ in chunk)
-            sql_ref = f"SELECT ref, source, sort_ts FROM records WHERE kind = 'memory' AND ref IN ({ph})"  # noqa: S608
-            for r_ref, r_src, r_ts in con.execute(sql_ref, chunk):
-                if str(r_src) in fresh_set and (ts := str(r_ts or "")):
-                    idx_rec_time[str(r_ref)] = max(idx_rec_time.get(str(r_ref), ""), ts)
-    if fresh_set and wanted_incoming:
-        inc_list = sorted(wanted_incoming)
-        for i in range(0, len(inc_list), 500):
-            chunk = inc_list[i : i + 500]
-            ph = ", ".join("?" for _ in chunk)
-            sql_inc = (
-                "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts "  # noqa: S608
-                "FROM links l JOIN records r ON r.ref = l.src_ref "
-                f"WHERE r.kind = 'memory' AND l.to_ref IN ({ph})"
-            )
-            for src_ref, r_src, to_ref, r_ts in con.execute(sql_inc, chunk):
-                if str(r_src) in fresh_set:
-                    idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
-                    if ts := str(r_ts or ""):
-                        idx_rec_time[str(src_ref)] = max(idx_rec_time.get(str(src_ref), ""), ts)
+    future_rows: dict[str, tuple[str, str, str, int, int]] = {}
+    if wanted_refs:
+        _query_indexed_refs(con, fresh_set, wanted_refs, now_key, idx_rec_time, future_rows)
+    if wanted_incoming:
+        _query_indexed_incoming(con, fresh_set, wanted_incoming, now_key, idx_rec_time, idx_incoming, future_rows)
+    if future_rows:
+        for r_ref, obj in index.hydrate_rows(con, store, list(future_rows.values())).items():
+            if eff := _effective_record_time(obj, today_iso, now_key):
+                idx_rec_time[r_ref] = max(idx_rec_time.get(r_ref, ""), eff)
     for rk, rt in idx_rec_time.items():
         rec_time[rk] = max(rec_time.get(rk, ""), rt)
     for ik, ivs in idx_incoming.items():
@@ -109,6 +183,8 @@ def _process_memory_review_obj(
     brain_name: str,
     wanted_refs: set[str],
     wanted_incoming: set[str],
+    today_iso: str,
+    now_key: str,
     rec_time: dict[str, str],
     incoming: dict[str, set[str]],
 ) -> None:
@@ -126,8 +202,8 @@ def _process_memory_review_obj(
             ):
                 incoming.setdefault(tgt, set()).add(ref_val)
                 matched_incoming = True
-    if (matched_incoming or ref_val in wanted_refs) and (ts := str(obj.get("updated") or obj.get("created") or "")):
-        rec_time[ref_val] = max(rec_time.get(ref_val, ""), models.ts_key(ts))
+    if (matched_incoming or ref_val in wanted_refs) and (eff := _effective_record_time(obj, today_iso, now_key)):
+        rec_time[ref_val] = max(rec_time.get(ref_val, ""), eff)
 
 
 def _scan_one_memory_source(
@@ -136,6 +212,8 @@ def _scan_one_memory_source(
     brain_name: str,
     wanted_refs: set[str],
     wanted_incoming: set[str],
+    today_iso: str,
+    now_key: str,
     rec_time: dict[str, str],
     incoming: dict[str, set[str]],
     problems: list[str],
@@ -155,7 +233,9 @@ def _scan_one_memory_source(
                     problems.append(str(err))
                     continue
                 if isinstance(obj, dict):
-                    _process_memory_review_obj(obj, src, brain_name, wanted_refs, wanted_incoming, rec_time, incoming)
+                    _process_memory_review_obj(
+                        obj, src, brain_name, wanted_refs, wanted_incoming, today_iso, now_key, rec_time, incoming
+                    )
     except (Error, OSError) as err:
         if isinstance(err, Error) and "total scan limit" in str(err):
             raise
@@ -217,9 +297,7 @@ def _evaluate_note(
     open_tasks = sum(1 for t in (entry.get("tasks") or ()) if isinstance(t, dict) and not t.get("done"))
     reasons: list[str] = []
     upd = str(entry.get("updated") or entry.get("created") or "")
-    if upd and (
-        (len(upd) == 10 and upd > today_iso) or (len(upd) > 10 and models.ts_key(upd) > models.ts_key(now_iso))
-    ):
+    if _is_future_ts(upd, today_iso, models.ts_key(now_iso)):
         reasons.append("future_updated")
     if _is_note_due(entry.get("stale_after"), upd, instant, now_iso):
         reasons.append("due")
@@ -243,6 +321,7 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
     cfg = config.load(store)
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
     today_iso, now_iso = instant.date().isoformat(), now_utc(instant)
+    now_key = models.ts_key(now_iso)
     problems: list[str] = []
 
     note_entries, note_time, incoming = _load_note_review_data(store, cfg.name, problems)
@@ -257,9 +336,11 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
     if con is not None:
         try:
             if wanted_refs or wanted_incoming:
-                _load_indexed_memory_times(con, set(fresh_meta), wanted_refs, wanted_incoming, rec_time, incoming)
+                _load_indexed_memory_times(
+                    store, con, set(fresh_meta), wanted_refs, wanted_incoming, today_iso, now_key, rec_time, incoming
+                )
                 scan_sources = [s for s in mem_sources if s in stale_buckets]
-        except sqlite3.Error:
+        except (sqlite3.Error, index.IndexStaleError, Error):
             scan_sources = list(mem_sources)
             stale_idx = True
         finally:
@@ -269,7 +350,17 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
         scanned_records = 0
         for src in scan_sources:
             scanned_records = _scan_one_memory_source(
-                store, src, cfg.name, wanted_refs, wanted_incoming, rec_time, incoming, problems, scanned_records
+                store,
+                src,
+                cfg.name,
+                wanted_refs,
+                wanted_incoming,
+                today_iso,
+                now_key,
+                rec_time,
+                incoming,
+                problems,
+                scanned_records,
             )
 
     stale: list[dict[str, Any]] = []

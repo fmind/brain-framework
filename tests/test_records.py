@@ -1197,7 +1197,7 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     assert con_ro_p is not None
     try:
         with pytest.raises(index.IndexStaleError, match="path mismatch"):
-            index._hydrate_rows(con_ro_p, brain, [("meetings:decision-1", "meetings", "memory", 0, 10)])  # noqa: SLF001
+            index.hydrate_rows(con_ro_p, brain, [("meetings:decision-1", "meetings", "memory", 0, 10)])
     finally:
         con_ro_p.close()
     index.sync_all(brain, "fixture", ["meetings"])

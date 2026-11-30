@@ -556,6 +556,100 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     assert idx_by_ref["concepts/created-only.md"] == stale_by_ref["concepts/created-only.md"]
 
 
+def test_review_future_dated_memory_records_fall_back_to_ingested_at(
+    brain: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    ingested_before = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
+    ingested_after = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+
+    brain.write(
+        "projects/retirements.md",
+        b"---\ntype: project\nstatus: active\nupdated: '2026-11-29'\nlinks:\n  - deadlines:model-a\n---\n# Retirements\n",
+    )
+    brain.write(
+        "projects/conference.md",
+        b"---\ntype: project\nstatus: active\nupdated: '2026-11-29'\n---\n# Conference\n",
+    )
+    brain.write(
+        "projects/today-ev.md",
+        b"---\ntype: project\nstatus: active\nupdated: '2026-11-25'\nlinks:\n  - events:today-date\n---\n# Today Ev\n",
+    )
+    brain.write(
+        "projects/past-ev.md",
+        b"---\ntype: project\nstatus: active\nupdated: '2026-11-20'\nlinks:\n  - past:item-1\n---\n# Past Ev\n",
+    )
+    records.ingest(
+        brain,
+        "past",
+        json.dumps([{"id": "item-1", "title": "Past item", "created": "2026-11-25T10:00:00Z"}]).encode(),
+        now=ingested_before,
+    )
+    records.ingest(
+        brain,
+        "deadlines",
+        json.dumps([{"id": "model-a", "title": "Model A retirement", "created": "2027-07-12"}]).encode(),
+        now=ingested_before,
+    )
+    records.ingest(
+        brain,
+        "events",
+        json.dumps(
+            [
+                {
+                    "id": "future-talk",
+                    "title": "Upcoming talk",
+                    "created": "2027-02-01T09:00:00Z",
+                    "links": [{"to": "bf:///projects/conference.md", "meta": {"rel": "about"}}],
+                },
+                {"id": "today-date", "title": "Date-only today", "created": "2026-11-30"},
+            ]
+        ).encode(),
+        now=ingested_before,
+    )
+    engine.build(brain)
+
+    for use_index in (True, False):
+        if not use_index:
+            brain.delete(f".bf/cache/{index.INDEX_NAME}")
+        rep = verify.review(brain, now=now)
+        stale_by_ref = {item["ref"]: item for item in rep["stale"]}
+        assert "projects/retirements.md" not in stale_by_ref
+        assert "projects/conference.md" not in stale_by_ref
+        assert stale_by_ref["projects/today-ev.md"]["reasons"] == ["newer_evidence"]
+        assert stale_by_ref["projects/past-ev.md"]["reasons"] == ["newer_evidence"]
+
+    # Mid-hydration IndexStaleError falls back atomically to full JSONL scan with `index_stale: True`.
+    engine.build(brain)
+
+    def _raise_stale(*_args: object, **_kwargs: object) -> dict[str, dict[str, object]]:
+        raise index.IndexStaleError("simulated concurrent change during hydration")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(index, "hydrate_rows", _raise_stale)
+        rep_stale = verify.review(brain, now=now)
+    assert rep_stale["ok"] is True
+    assert rep_stale["index_stale"] is True
+    stale_fallback = {item["ref"]: item for item in rep_stale["stale"]}
+    assert set(stale_fallback) == {"projects/today-ev.md", "projects/past-ev.md"}
+
+    # Re-ingesting the future-dated record with a change bumps `ingested_at` past the note's `updated`, flagging it.
+    records.ingest(
+        brain,
+        "deadlines",
+        json.dumps([{"id": "model-a", "title": "Model A retirement moved", "created": "2027-09-01"}]).encode(),
+        now=ingested_after,
+    )
+    engine.build(brain)
+    for use_index in (True, False):
+        if not use_index:
+            brain.delete(f".bf/cache/{index.INDEX_NAME}")
+        rep = verify.review(brain, now=now)
+        stale_by_ref = {item["ref"]: item for item in rep["stale"]}
+        assert stale_by_ref["projects/retirements.md"]["reasons"] == ["newer_evidence"]
+        assert stale_by_ref["projects/retirements.md"]["newer"] == ["deadlines:model-a"]
+
+
 def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
     created = engine.init_brain(tmp_path / "v20")
     store = Store(Path(created["path"]))

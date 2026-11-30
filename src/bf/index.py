@@ -41,6 +41,7 @@ __all__ = [
     "IndexStaleError",
     "build_fts_query",
     "get_meta",
+    "hydrate_rows",
     "is_source_fresh",
     "is_stale",
     "lookup_alias",
@@ -101,7 +102,7 @@ def _hydrate_bucket(
         raise IndexStaleError(f"{rel_path}: unreadable during hydration") from err
 
 
-def _hydrate_rows(
+def hydrate_rows(
     con: sqlite3.Connection, store: Store, rows: Sequence[tuple[str, str, str, int, int]]
 ) -> dict[str, dict[str, Any]]:
     """Batch-hydrate matched `(ref, source, kind, file_offset, byte_len)` rows via `os.pread` with stat verification."""
@@ -270,7 +271,7 @@ def search_fts(
     rows = con.execute(sql, exec_params).fetchall()
     truncated = limit is not None and len(rows) > limit
     picked = rows[:limit] if limit is not None else rows
-    hydrated = _hydrate_rows(con, store, [(str(r[0]), str(r[1]), str(r[2]), int(r[3]), int(r[4])) for r in picked])
+    hydrated = hydrate_rows(con, store, [(str(r[0]), str(r[1]), str(r[2]), int(r[3]), int(r[4])) for r in picked])
     out: list[tuple[dict[str, Any], float]] = []
     for ref_val, _, _, _, _, score in picked:
         if (rec := hydrated.get(str(ref_val))) is not None:
@@ -284,7 +285,7 @@ def lookup_ref(con: sqlite3.Connection, store: Store, ref: str) -> dict[str, Any
     ).fetchone()
     if row is None:
         return None
-    hydrated = _hydrate_rows(con, store, [(str(row[0]), str(row[1]), str(row[2]), int(row[3]), int(row[4]))])
+    hydrated = hydrate_rows(con, store, [(str(row[0]), str(row[1]), str(row[2]), int(row[3]), int(row[4]))])
     return hydrated.get(str(row[0]))
 
 
@@ -340,5 +341,5 @@ def lookup_alias(
         row = next((r for r in con.execute(sql, params) if str(r[1]) in allowed), None)
     if row is None:
         return None
-    hydrated = _hydrate_rows(con, store, [(str(row[0]), str(row[1]), str(row[2]), int(row[3]), int(row[4]))])
+    hydrated = hydrate_rows(con, store, [(str(row[0]), str(row[1]), str(row[2]), int(row[3]), int(row[4]))])
     return hydrated.get(str(row[0]))
