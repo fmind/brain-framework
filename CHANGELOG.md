@@ -4,6 +4,13 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.0.2](https://github.com/fmind/brain-framework/releases/tag/v35.0.2) - 2026-11-30
+
+### Fixed
+
+- **Fall back to `ingested_at` for future-dated memory records in `bf review`**: memory records carrying future `created` or `updated` timestamps (such as deadlines, upcoming events, model retirements, or domain expiries) now compare against `ingested_at` instead of permanently flagging citing notes as `newer_evidence`, while still flagging updates when a newer ingestion arrives and preserving today's date-only records across both the SQLite index path (via selective `os.pread` hydration with atomic `IndexStaleError`/`Error` fallback) and the JSONL scan fallback.
+- **Allowlist `XDG_RUNTIME_DIR` in child loop environments and align `docs/loops.md`**: `bf` now inherits `XDG_RUNTIME_DIR` from the host environment alongside `XDG_{CONFIG,DATA,CACHE,STATE}_HOME` (while keeping `XDG_*` blocked in `bf.yaml` `env:`/`env_from:` and `.env`), so collectors using RAM-backed runtime temp directories no longer fall back to `/tmp`; updated the structured stderr log example in `docs/loops.md` from `"msg"` to `"message"`.
+
 ## [v35.0.1](https://github.com/fmind/brain-framework/releases/tag/v35.0.1) - 2026-11-30
 
 ### Fixed

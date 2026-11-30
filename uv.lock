@@ -4,7 +4,7 @@ requires-python = ">=3.12"
 
 [[package]]
 name = "brain-framework"
-version = "35.0.1"
+version = "35.0.2"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema-rs" },
