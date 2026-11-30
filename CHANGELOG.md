@@ -4,6 +4,8 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.0.1](https://github.com/fmind/brain-framework/releases/tag/v35.0.1) - 2026-11-30
+
 ### Fixed
 
 - **Allow mixed-case environment variable names (`^[A-Za-z_][A-Za-z0-9_]*$`) and `PYTHONDONTWRITEBYTECODE`**: `bf.yaml` `env:`, `loops.<name>.env_from:`, `.env`, and `bf.schema.json` now accept valid mixed-case identifiers (such as Terraform's `TF_TOKEN_terraform_example_net`) and explicitly permit `PYTHONDONTWRITEBYTECODE` while keeping all other `PYTHON*` and protected keys blocked.

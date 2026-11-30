@@ -2,7 +2,7 @@
 
 import os
 
-__version__ = "35.0.0"
+__version__ = "35.0.1"
 
 
 def main() -> None:
