@@ -397,7 +397,7 @@ def test_env_from_least_privilege_secret_redaction_and_backoff(
     (root / "routines" / "env_probe.py").write_text(
         "import json, os, sys\n"
         "sys.stderr.write('Skipped feed x\\n')\n"
-        "keys = ('GWS_DIR', 'BASE_ONLY', 'GH_TOKEN', 'LOCAL_SECRET', 'UNLISTED_DOTENV', 'UNALLOW_HOST', 'BLANKED', 'BF_BRAIN')\n"
+        "keys = ('GWS_DIR', 'BASE_ONLY', 'GH_TOKEN', 'LOCAL_SECRET', 'UNLISTED_DOTENV', 'UNALLOW_HOST', 'BLANKED', 'XDG_RUNTIME_DIR', 'BF_BRAIN')\n"
         "val = '|'.join(os.environ.get(k, '') for k in keys)\n"
         "print(json.dumps([{'id': 'w1', 'title': val}]))\n"
     )
@@ -431,12 +431,16 @@ def test_env_from_least_privilege_secret_redaction_and_backoff(
     monkeypatch.setenv("GH_TOKEN", "gh_from_host")
     monkeypatch.setenv("UNALLOW_HOST", "secret-host-val")
     monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "ssh-agent.sock"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run-dir"))
 
-    # Precedence: .env > host > bf.yaml env; unlisted keys stay blocked, "" unsets.
+    # Precedence: .env > host > bf.yaml env; unlisted keys stay blocked, "" unsets, XDG_RUNTIME_DIR inherits from host.
     ok_res = loops.run_loops(store, ("warn-ok",))
     assert ok_res["ok"]
     warn_saved = _load_jsonl(store, records.memory_file("warn-ok"))[0]
-    assert warn_saved["title"] == f"/base/gws|/base/only|gh_from_dotenv|dotenv_secret_val||||{root.resolve()}"
+    assert (
+        warn_saved["title"]
+        == f"/base/gws|/base/only|gh_from_dotenv|dotenv_secret_val||||{tmp_path / 'run-dir'}|{root.resolve()}"
+    )
 
     lo_res = loops.run_loops(store, ("loop-override",), extra_args=("--lit",))
     assert lo_res["ok"]

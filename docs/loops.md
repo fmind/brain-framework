@@ -31,7 +31,7 @@ record = {
     "created": "2026-11-20T10:00:00Z",
 }
 print(json.dumps(record))
-print(json.dumps({"level": "info", "msg": "collected", "count": 1}), file=sys.stderr)
+print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sys.stderr)
 ```
 
 Declare the sensor in `bf.yaml`:

@@ -48,6 +48,7 @@ _ENV_ALLOWLIST = (
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
     *(f"XDG_{k}_HOME" for k in _S_XDG),
+    "XDG_RUNTIME_DIR",
     *(p for k in ("HTTP", "HTTPS", "NO", "ALL") for p in (f"{k}_PROXY", f"{k.lower()}_proxy")),
 )
 

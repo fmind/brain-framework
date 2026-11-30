@@ -1138,6 +1138,7 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         "GIT_SSH",
         "GIT_CONFIG_COUNT",
         "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
         "NPM_CONFIG_PREFIX",
         "SSL_CERT_FILE",
         "HTTPS_PROXY",
