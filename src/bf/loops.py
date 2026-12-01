@@ -273,6 +273,33 @@ def select_due_loops(
     return selected, failures
 
 
+def _select_failed_loops(
+    store: Store,
+    cfg: Config,
+    *,
+    sched_now: datetime,
+    dry_run: bool,
+    now: datetime | None,
+) -> tuple[list[_DueItem], list[dict[str, Any]]]:
+    selected: list[_DueItem] = []
+    failures: list[dict[str, Any]] = []
+    for name, loop in cfg.loops.items():
+        if not loop.enabled or loop.mode == "daemon" or (loop.events and not loop.schedules):
+            continue
+        try:
+            raw_doc = state.read_unit_state(store, name)
+        except Error as err:
+            if dry_run:
+                raise
+            failures.append(record_failure(store, name, "state", err, now=now))
+            continue
+        if raw_doc is None or state.is_paused(raw_doc, sched_now):
+            continue
+        if raw_doc.get("status") == "failed":
+            selected.append((loop, "manual", [], None, (), 0))
+    return selected, failures
+
+
 def _select_run_targets(
     store: Store,
     cfg: Config,
@@ -280,6 +307,7 @@ def _select_run_targets(
     *,
     due_only: bool,
     all_loops: bool,
+    failed_only: bool,
     extra_args: Sequence[str],
     has_passthrough: bool,
     dry_run: bool,
@@ -288,6 +316,8 @@ def _select_run_targets(
 ) -> tuple[list[_DueItem], list[dict[str, Any]]]:
     if due_only:
         return select_due_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
+    if failed_only:
+        return _select_failed_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
     if all_loops:
         return [(lp, "manual", [], None, (), 0) for lp in cfg.loops.values() if lp.enabled and lp.mode != "daemon"], []
     matched_names = config.expand_loop_selectors(cfg, names)
@@ -390,6 +420,7 @@ def run_loops(
     *,
     due_only: bool = False,
     all_loops: bool = False,
+    failed_only: bool = False,
     extra_args: Sequence[str] = (),
     has_passthrough: bool = False,
     dry_run: bool = False,
@@ -397,10 +428,10 @@ def run_loops(
     stop_event: StopFlag | None = None,
     term_event: StopFlag | None = None,
 ) -> dict[str, Any]:
-    """Run selected, glob-matched, `--all`, or `--due` cycle loops (never mutates notes implicitly)."""
-    if bool(names) + bool(due_only) + bool(all_loops) != 1:
-        raise InputError("specify loop names/patterns, --due, or --all (mutually exclusive)")
-    if (extra_args or has_passthrough) and (due_only or all_loops):
+    """Run selected, glob-matched, `--all`, `--due`, or `--failed` cycle loops (never mutates notes implicitly)."""
+    if bool(names) + bool(due_only) + bool(all_loops) + bool(failed_only) != 1:
+        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
+    if (extra_args or has_passthrough) and (due_only or all_loops or failed_only):
         raise InputError("passthrough -- arguments require a single loop")
     cfg, sched_now = config.load(store), datetime.now(UTC) if now is None else now.astimezone(UTC)
     selected, pre_fails = _select_run_targets(
@@ -409,6 +440,7 @@ def run_loops(
         names,
         due_only=due_only,
         all_loops=all_loops,
+        failed_only=failed_only,
         extra_args=extra_args,
         has_passthrough=has_passthrough,
         dry_run=dry_run,
@@ -416,7 +448,7 @@ def run_loops(
         now=now,
     )
     results: list[dict[str, Any]] = list(pre_fails)
-    multi_batch = due_only or all_loops or len(selected) > 1
+    multi_batch = due_only or all_loops or failed_only or len(selected) > 1
 
     def run_item(item: _DueItem, *, stop: StopFlag | None = stop_event) -> dict[str, Any]:
         return _run_selected_item(
@@ -432,7 +464,7 @@ def run_loops(
             term_event=term_event,
         )
 
-    if due_only and not dry_run and len(selected) > 1 and cfg.total_concurrency() > 1:
+    if (due_only or failed_only) and not dry_run and len(selected) > 1 and cfg.total_concurrency() > 1:
         results.extend(_run_pooled_items(selected, cfg, run_item, stop_event))
     else:
         for item in selected:

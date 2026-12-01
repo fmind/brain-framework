@@ -32,7 +32,7 @@ from bf.watch_ui import WatchOutput
 __all__ = ["_poll_changes", "_scan_watch_snapshot", "next_due_delay", "serve"]
 
 _BUSY_COOLDOWN = 5.0
-_LIVE_REFRESH_SECS = 1.0
+_LIVE_REFRESH_SECS = 5.0
 
 type _DueItem = tuple[LoopSpec, str, list[dict[str, Any]], int | None, tuple[ScheduleSpec, ...], int]
 

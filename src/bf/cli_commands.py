@@ -224,9 +224,9 @@ def _cmd_check(args: argparse.Namespace, brain_arg: str, _extra: list[str], _has
 def _cmd_run(args: argparse.Namespace, brain_arg: str, extra: list[str], has_passthrough: bool) -> int:
     from bf import config, loops
 
-    if bool(args.loops) + bool(args.due) + bool(args.all_loops) != 1:
-        raise InputError("specify loop names/patterns, --due, or --all (mutually exclusive)")
-    if (extra or has_passthrough) and (args.due or args.all_loops):
+    if bool(args.loops) + bool(args.due) + bool(args.all_loops) + bool(args.failed_only) != 1:
+        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
+    if (extra or has_passthrough) and (args.due or args.all_loops or args.failed_only):
         raise InputError("passthrough -- arguments require a single loop")
     store = config.select(brain_arg)
     stop_ev, term_ev = SigFlag(), SigFlag()
@@ -243,6 +243,7 @@ def _cmd_run(args: argparse.Namespace, brain_arg: str, extra: list[str], has_pas
             args.loops,
             due_only=args.due,
             all_loops=args.all_loops,
+            failed_only=args.failed_only,
             extra_args=extra,
             has_passthrough=has_passthrough,
             dry_run=args.dry_run,

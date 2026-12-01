@@ -15,7 +15,7 @@ from bf.config import Config, LoopSpec
 from bf.models import Error
 from bf.storage import Store, private_dir
 
-POLL_INTERVAL = 0.5
+POLL_INTERVAL = 2.0
 EVENT_RATE_WINDOW = 60.0
 EVENT_RATE_MAX = 10
 

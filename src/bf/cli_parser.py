@@ -177,12 +177,15 @@ def _register_loop_commands(sub: Any) -> None:
     a("--allow-removal", action="store_true", help="Allow --mode snapshot to empty/drop >50%% of 10+ records.")
     a("--dry-run", action="store_true", help="Validate and preview counts without writing files.")
 
-    run_h = "Execute named/glob, --all, or --due cycle loops."
+    run_h = "Execute named/glob, --all, --due, or --failed cycle loops."
     sp = _add_cmd(sub, "run", run_h, epilog="Pass extra args to one loop with `--`: bf run my-loop -- --verbose")
     sp.add_argument("loops", nargs="*", help="Enabled cycle loop names or glob patterns to run.")
     rgrp = sp.add_mutually_exclusive_group()
     rgrp.add_argument("--due", action="store_true", help="Run scheduled and event-triggered loops due now.")
     rgrp.add_argument("--all", dest="all_loops", action="store_true", help="Run all enabled cycle loops.")
+    rgrp.add_argument(
+        "--failed", dest="failed_only", action="store_true", help="Run enabled, unpaused cycle loops in failed state."
+    )
     sp.add_argument("--dry-run", action="store_true", help="Validate and preview actions without running.")
 
     sp = _add_cmd(

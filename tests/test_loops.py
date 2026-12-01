@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from bf import config, cron, daemon, engine, events, loops, models, proc, records, render, state, status, watch
+from bf import cli, config, cron, daemon, engine, events, loops, models, proc, records, render, state, status, watch
 from bf.models import FORMAT, NOTES_FILE, Error, InputError
 from bf.storage import Store
 
@@ -708,3 +708,73 @@ def test_dry_run_no_bf_dir_record_run_log_failure_and_dst_fallback(
         )
         != ()
     )
+
+
+def test_run_failed_loops_recovers_only_enabled_unpaused_failed_cycles(tmp_path: Path) -> None:
+    root = tmp_path / "failed-run"
+    engine.init_brain(root, name="failed-run")
+    store = Store(root)
+    flag = root / "allow-ok"
+    py = sys.executable
+    code = f"import pathlib, sys; sys.exit(0 if pathlib.Path({str(flag)!r}).exists() else 1)"
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: failed-run\n"
+            "concurrency: 2\n"
+            "loops:\n"
+            "  alpha:\n"
+            f"    run: {json.dumps([py, '-c', code])}\n"
+            "    when: 1h\n"
+            "  beta:\n"
+            f"    run: {json.dumps([py, '-c', code])}\n"
+            "    when: 1h\n"
+            "  healthy:\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "    when: 1h\n"
+            "  paused-fail:\n"
+            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            "    when: 1h\n"
+            "  disabled-fail:\n"
+            "    enabled: false\n"
+            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            "    when: 1h\n"
+            "  daemon-fail:\n"
+            "    mode: daemon\n"
+            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            "  event-only-fail:\n"
+            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            "    when:\n"
+            "      event:\n"
+            "        kind: loop.message\n"
+        ).encode(),
+    )
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    assert loops.run_loops(store, failed_only=True, now=t0)["ran"] == 0
+
+    loops.run_loops(store, all_loops=True, now=t0)
+    state.pause_loops(store, ("paused-fail",))
+    state.save_unit_state(store, {**state.default_unit_state("daemon-fail"), "status": "failed"})
+    state.save_unit_state(store, {**state.default_unit_state("disabled-fail"), "status": "failed"})
+    state.save_unit_state(store, {**state.default_unit_state("event-only-fail"), "status": "failed"})
+
+    dry = loops.run_loops(store, failed_only=True, dry_run=True, now=t0)
+    assert sorted(r["loop"] for r in dry["results"]) == ["alpha", "beta"]
+    assert cli.run(["--brain", str(root), "run", "--failed", "--dry-run"]) == 0
+    assert cli.run(["--brain", str(root), "run", "alpha", "--failed"]) == 2
+
+    with pytest.raises(InputError, match="mutually exclusive"):
+        loops.run_loops(store, ("alpha",), failed_only=True, now=t0)
+    with pytest.raises(InputError, match="mutually exclusive"):
+        loops.run_loops(store, due_only=True, failed_only=True, now=t0)
+    with pytest.raises(InputError, match="require a single loop"):
+        loops.run_loops(store, failed_only=True, extra_args=("--x",), now=t0)
+
+    flag.write_text("ok", encoding="utf-8")
+    recovered = loops.run_loops(store, failed_only=True, now=t0)
+    assert recovered["ok"] is True
+    assert sorted(r["loop"] for r in recovered["results"]) == ["alpha", "beta"]
+    assert state.load_unit_state(store, "alpha")["status"] == "ok"
+    assert state.load_unit_state(store, "beta")["status"] == "ok"
+    assert loops.run_loops(store, failed_only=True, now=t0)["ran"] == 0
