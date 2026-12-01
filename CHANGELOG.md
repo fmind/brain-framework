@@ -4,6 +4,16 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.1.0](https://github.com/fmind/brain-framework/releases/tag/v35.1.0) - 2026-12-01
+
+### Added
+
+- **Recover failed cycle loops on demand (`bf run --failed`)**: executes enabled, unpaused, non-daemon failed cycle loops (excluding event-only loops, which already retry on short `10s..60s` event backoff) concurrently under per-loop locks so sensors clear immediately after auth or network recovery instead of waiting out exponential failure backoff.
+
+### Changed
+
+- **Lower `bf watch` idle CPU usage**: slowed default filesystem polling from `0.5s` to `2.0s` (`POLL_INTERVAL`) and idle live-table repaints from `1.0s` to `5.0s` (`_LIVE_REFRESH_SECS`) while keeping immediate `render_dirty` repaints on note, config, event, and loop updates.
+
 ## [v35.0.2](https://github.com/fmind/brain-framework/releases/tag/v35.0.2) - 2026-11-30
 
 ### Fixed
