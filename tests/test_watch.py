@@ -1118,3 +1118,101 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
         with pytest.raises(KeyboardInterrupt):
             watch.serve(store, fmt="live", stop_event=ki_stop)
     assert ki_watch.raw.getvalue().endswith(render.ALT_EXIT)
+
+
+def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "wake-brain"
+    engine.init_brain(root, name="wake-brain")
+    store = Store(root)
+    (root / "sensors").mkdir(exist_ok=True)
+    (root / "sensors" / "ok.py").write_text("print('[]')\n", encoding="utf-8")
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\nname: wake-brain\nconcurrency: 1\nloops:\n"
+            f"  net:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n"
+            "    ingest:\n      source: net\n"
+            f"  net2:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n"
+            "    ingest:\n      source: net2\n"
+        ).encode(),
+    )
+    # Seed two failed loops deep inside backoff (failed 10s ago with 4 consecutive failures) under concurrency=1.
+    recent = (datetime.now(UTC) - timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+    for loop_name in ("net", "net2"):
+        loops.save_unit_state(
+            store,
+            {
+                "name": loop_name,
+                "status": "failed",
+                "updated": recent,
+                "last_start": recent,
+                "last_end": recent,
+                "last_schedule_end": recent,
+                "last_success": "",
+                "runs": 4,
+                "failures": 4,
+                "consecutive_failures": 4,
+                "schedule_failures": 4,
+                "event_failures": 0,
+                "duration_ms": 50,
+                "last_run": {},
+                "error": "URLError",
+            },
+        )
+
+    real_time = time.time
+    wall_offset = [0.0]
+    ticks = [0]
+
+    def fake_time() -> float:
+        return real_time() + wall_offset[0]
+
+    def fake_delay(*_a: object, **_kw: object) -> float:
+        ticks[0] += 1
+        return 0.05
+
+    monkeypatch.setattr(watch.time, "time", fake_time)
+    monkeypatch.setattr(watch, "_WAKE_JUMP_SECS", 30.0)
+    monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.05)
+    monkeypatch.setattr(watch, "next_due_delay", fake_delay)
+
+    stop_ev = threading.Event()
+    capsys.readouterr()
+    wt = threading.Thread(target=lambda: watch.serve(store, fmt="jsonl", stop_event=stop_ev), daemon=True)
+    wt.start()
+    try:
+        # Wait for two normal ticks and confirm both failed loops stay backed off before any wake jump.
+        t_wait = time.monotonic() + 15.0
+        while time.monotonic() < t_wait and ticks[0] < 2:
+            time.sleep(0.02)
+        assert ticks[0] >= 2
+        assert loops.load_unit_state(store, "net")["status"] == "failed"
+        assert loops.load_unit_state(store, "net2")["status"] == "failed"
+
+        # Simulate laptop waking after 2 hours of suspend (wall clock jumps while monotonic does not).
+        wall_offset[0] = 7200.0
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if (
+                loops.load_unit_state(store, "net")["status"] == "ok"
+                and loops.load_unit_state(store, "net2")["status"] == "ok"
+            ):
+                break
+            time.sleep(0.05)
+        assert loops.load_unit_state(store, "net")["status"] == "ok"
+        assert loops.load_unit_state(store, "net2")["status"] == "ok"
+    finally:
+        stop_ev.set()
+        wt.join(timeout=15.0)
+        assert not wt.is_alive()
+
+    events_out = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    wake_events = [e for e in events_out if e.get("message") == "watch.wake"]
+    assert wake_events
+    assert wake_events[0].get("slept_seconds", 0) >= 7000.0
+    line = render.format_watch_line("watch.wake", {"time": "2026-12-04T12:00:00Z", **wake_events[0]})
+    assert "wake" in line
+    assert "error" not in line
+    assert "resumed after 2h" in line

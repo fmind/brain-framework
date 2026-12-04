@@ -273,7 +273,7 @@ def select_due_loops(
     return selected, failures
 
 
-def _select_failed_loops(
+def select_failed_loops(
     store: Store,
     cfg: Config,
     *,
@@ -317,7 +317,7 @@ def _select_run_targets(
     if due_only:
         return select_due_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
     if failed_only:
-        return _select_failed_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
+        return select_failed_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
     if all_loops:
         return [(lp, "manual", [], None, (), 0) for lp in cfg.loops.values() if lp.enabled and lp.mode != "daemon"], []
     matched_names = config.expand_loop_selectors(cfg, names)

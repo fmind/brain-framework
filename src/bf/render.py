@@ -353,6 +353,15 @@ def format_watch_line(event: str, payload: Mapping[str, Any], *, color: bool = F
     if event in {"watch.started", "watch.stopped"}:
         lbl = "start  " if event == "watch.started" else "stop   "
         return f"{c_dim}{ts}{c_rst}  {c_cyn}{lbl}{c_rst}  {printable(str(payload.get('brain') or ''))}\n"
+    if event == "watch.wake":
+        slept = max(0, round(float(payload.get("slept_seconds") or 0)))
+        settle = max(0, round(float(payload.get("settle_seconds") or 0)))
+        dur = next(
+            f"{slept // size}{unit}"
+            for size, unit in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s"))
+            if slept >= size or size == 1
+        )
+        return f"{c_dim}{ts}{c_rst}  {c_cyn}wake   {c_rst}  resumed after {dur} (settling {settle}s)\n"
     msg = printable(str(payload.get("error") or payload.get("message") or event))
     if loop_name := printable(str(payload.get("loop") or "")):
         msg = f"{loop_name}: {msg}"

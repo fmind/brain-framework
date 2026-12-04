@@ -33,6 +33,8 @@ __all__ = ["_poll_changes", "_scan_watch_snapshot", "next_due_delay", "serve"]
 
 _BUSY_COOLDOWN = 5.0
 _LIVE_REFRESH_SECS = 5.0
+_WAKE_JUMP_SECS = 30.0
+_WAKE_SETTLE_SECS = 15.0
 
 type _DueItem = tuple[LoopSpec, str, list[dict[str, Any]], int | None, tuple[ScheduleSpec, ...], int]
 
@@ -61,6 +63,7 @@ class _WatchSupervisor:
         self.terminating_daemons: set[DaemonStream] = set()
         self.in_flight: dict[str, str] = {}
         self.busy_until: dict[str, float] = {}
+        self.wake_retry_names: set[str] = set()
         self.rate_limiter = EventRateLimiter()
         self.pause_cache = PauseCache(store)
         self.pool_closed = False
@@ -212,7 +215,7 @@ class _WatchSupervisor:
 
     def _submit_due_items(
         self, cur_cfg: config.Config, due_items: list[_DueItem]
-    ) -> tuple[frozenset[str], set[str], list[str]]:
+    ) -> tuple[frozenset[str], set[str], list[str], set[str]]:
         rate_limited: set[str] = set()
         pool_skipped: set[str] = set()
         rl_msgs: list[str] = []
@@ -242,9 +245,33 @@ class _WatchSupervisor:
                     pool_counts[p_name] -= 1
                     raise
             busy_after = frozenset(self.in_flight) | frozenset(self.busy_until) | rate_limited | pool_skipped
-        return busy_after, rate_limited, rl_msgs
+        return busy_after, rate_limited, rl_msgs, pool_skipped
 
-    def _run_one_tick(self, *, first: bool, dirty: bool) -> float | None:
+    def _append_wake_retries(
+        self,
+        cur_cfg: config.Config,
+        sched_now: datetime,
+        busy: frozenset[str],
+        due_items: list[_DueItem],
+        pre_fails: list[dict[str, Any]],
+        *,
+        wake_retry: bool,
+    ) -> None:
+        if not wake_retry and not self.wake_retry_names:
+            return
+        failed_items, failed_pre = loops.select_failed_loops(
+            self.store, cur_cfg, sched_now=sched_now, dry_run=False, now=None
+        )
+        pre_fails.extend(failed_pre)
+        failed_names = {it[0].name for it in failed_items}
+        if wake_retry:
+            self.wake_retry_names |= failed_names
+        else:
+            self.wake_retry_names &= failed_names
+        already = busy | {it[0].name for it in due_items}
+        due_items.extend(it for it in failed_items if it[0].name in self.wake_retry_names and it[0].name not in already)
+
+    def _run_one_tick(self, *, first: bool, dirty: bool, wake_retry: bool = False) -> float | None:
         cur_cfg = self.cfg
         built = engine.build(self.store) if (first or dirty) else None
         if self.stop_ev.is_set():
@@ -255,12 +282,16 @@ class _WatchSupervisor:
                 self.busy_until.pop(k, None)
             busy = frozenset(self.in_flight) | frozenset(self.busy_until)
             soonest_busy = min((exp - now_m for exp in self.busy_until.values()), default=None)
+        sched_now = datetime.now(UTC)
         due_items, pre_fails, due_snap = loops.select_due_with_snapshot(
-            self.store, cur_cfg, sched_now=datetime.now(UTC), exclude=busy
+            self.store, cur_cfg, sched_now=sched_now, exclude=busy
         )
+        self._append_wake_retries(cur_cfg, sched_now, busy, due_items, pre_fails, wake_retry=wake_retry)
         for pf in pre_fails:
             self._emit_event("watch.loop", {**pf, "ok": False})
-        busy_after, rate_limited, rl_msgs = self._submit_due_items(cur_cfg, due_items)
+        busy_after, rate_limited, rl_msgs, pool_skipped = self._submit_due_items(cur_cfg, due_items)
+        if self.wake_retry_names:
+            self.wake_retry_names &= pool_skipped | busy
         for rl_name in rl_msgs:
             self._emit_event(
                 "watch.error", {"ok": False, "loop": rl_name, "error": "event rate limit reached; pausing triggers"}
@@ -289,8 +320,25 @@ class _WatchSupervisor:
             )
         return nxt
 
+    def _wait_after_tick(self, wait_secs: float, last_wall: float, last_mono: float) -> tuple[bool, float, float]:
+        self.wake_event.wait(timeout=wait_secs)
+        now_wall, now_mono = time.time(), time.monotonic()
+        jump = (now_wall - last_wall) - (now_mono - last_mono)
+        if self.stop_ev.is_set() or jump < _WAKE_JUMP_SECS:
+            return False, now_wall, now_mono
+        self._emit_event(
+            "watch.wake",
+            {"ok": True, "slept_seconds": round(jump, 1), "settle_seconds": _WAKE_SETTLE_SECS},
+        )
+        with self.flight_lock:
+            self.busy_until.clear()
+        if _WAKE_SETTLE_SECS > 0 and self.stop_ev.wait(_WAKE_SETTLE_SECS):
+            return False, time.time(), time.monotonic()
+        return True, time.time(), time.monotonic()
+
     def run_ticks(self) -> None:
-        first = True
+        first, wake_retry = True, False
+        last_wall, last_mono = time.time(), time.monotonic()
         while not self.stop_ev.is_set():
             self.wake_event.clear()
             tick_now = datetime.now(UTC)
@@ -312,7 +360,7 @@ class _WatchSupervisor:
                 self.note_dirty.clear()
             tick_ok, wait_secs = True, 5.0
             try:
-                nxt = self._run_one_tick(first=first, dirty=dirty)
+                nxt = self._run_one_tick(first=first, dirty=dirty, wake_retry=wake_retry)
                 if nxt is None:
                     break
                 wait_secs = nxt
@@ -326,8 +374,9 @@ class _WatchSupervisor:
             if not tick_ok and dirty:
                 self.note_dirty.set()
             first = False if tick_ok else first
+            wake_retry = False
             if not self.stop_ev.is_set():
-                self.wake_event.wait(timeout=wait_secs)
+                wake_retry, last_wall, last_mono = self._wait_after_tick(wait_secs, last_wall, last_mono)
 
     def _shutdown(self, tick_thread: threading.Thread | None, files_thread: threading.Thread | None) -> None:
         alt_exited = False
