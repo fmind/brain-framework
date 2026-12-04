@@ -4,6 +4,12 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.1.2](https://github.com/fmind/brain-framework/releases/tag/v35.1.2) - 2026-12-04
+
+### Fixed
+
+- **Recover failed cycle loops cleanly after laptop suspend/wake in `bf watch`**: `bf watch` now detects wall-clock versus monotonic sleep jumps (`>= 30s`), emits a `watch.wake` event (formatted as `wake` in live/text output), clears transient busy cooldowns, settles briefly (`15s`, interruptible on shutdown) so networking can reconnect, and drains one recovery pass across failed cycle loops honoring pool concurrency caps without infinite retry loops.
+
 ## [v35.1.1](https://github.com/fmind/brain-framework/releases/tag/v35.1.1) - 2026-12-04
 
 ### Fixed
