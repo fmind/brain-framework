@@ -332,6 +332,10 @@ class _WatchSupervisor:
         )
         with self.flight_lock:
             self.busy_until.clear()
+        with self.reconcile_lock:
+            active_daemons = [d for _, _, d in self.daemons.values()]
+        for d_stream in active_daemons:
+            d_stream.wake_backoff()
         if _WAKE_SETTLE_SECS > 0 and self.stop_ev.wait(_WAKE_SETTLE_SECS):
             return False, time.time(), time.monotonic()
         return True, time.time(), time.monotonic()
@@ -374,9 +378,10 @@ class _WatchSupervisor:
             if not tick_ok and dirty:
                 self.note_dirty.set()
             first = False if tick_ok else first
-            wake_retry = False
+            wake_retry = False if tick_ok else wake_retry
             if not self.stop_ev.is_set():
-                wake_retry, last_wall, last_mono = self._wait_after_tick(wait_secs, last_wall, last_mono)
+                next_wake, last_wall, last_mono = self._wait_after_tick(wait_secs, last_wall, last_mono)
+                wake_retry = wake_retry or next_wake
 
     def _shutdown(self, tick_thread: threading.Thread | None, files_thread: threading.Thread | None) -> None:
         alt_exited = False

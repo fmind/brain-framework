@@ -296,7 +296,13 @@ def select_failed_loops(
         if raw_doc is None or state.is_paused(raw_doc, sched_now):
             continue
         if raw_doc.get("status") == "failed":
-            selected.append((loop, "manual", [], None, (), 0))
+            if loop.schedules:
+                matched_scheds = due_schedules(
+                    loop, raw_doc, sched_now, tz_name=cfg.timezone, ignore_backoff=True
+                ) or tuple(loop.schedules)
+                selected.append((loop, "schedule", [], None, matched_scheds, 0))
+            else:
+                selected.append((loop, "manual", [], None, (), 0))
     return selected, failures
 
 

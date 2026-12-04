@@ -265,19 +265,16 @@ def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(daemon, "_HEALTHY_SECS", 30.0)
     waits: list[float] = []
     spin_stop = threading.Event()
-    real_wait = spin_stop.wait
-
-    def spy_wait(timeout: float | None = None) -> bool:
-        if timeout is not None:
-            waits.append(timeout)
-        if len(waits) >= 10:
-            spin_stop.set()
-            return True
-        return real_wait(0.005)
-
-    monkeypatch.setattr(spin_stop, "wait", spy_wait)
     spin_unit = config.LoopSpec(name="spin0", run=(sys.executable, "-c", "pass"), mode="daemon")
     spin_d = daemon.DaemonStream(store, spin_unit, spin_stop, threading.Event())
+
+    def spy_wait_retry(wait_s: float) -> bool:
+        waits.append(wait_s)
+        if len(waits) >= 10:
+            spin_stop.set()
+        return False
+
+    monkeypatch.setattr(spin_d, "_wait_retry", spy_wait_retry)
     spin_d.start()
     spin_d.thread.join(timeout=10.0)
     assert len(waits) == 10
@@ -285,6 +282,37 @@ def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: p
     assert 1.7 <= waits[1] <= 2.0
     # Repeated failures back off past 30s and cap at 300s.
     assert 255.0 <= waits[-1] <= 300.0
+
+    # `wake_backoff()` interrupts an active retry sleep promptly and resets backoff to 1.0s.
+    wake_waits: list[float] = []
+    wake_stop = threading.Event()
+    entered_long_wait = threading.Event()
+    wake_unit = config.LoopSpec(name="wake0", run=(sys.executable, "-c", "pass"), mode="daemon")
+    wake_d = daemon.DaemonStream(store, wake_unit, wake_stop, threading.Event())
+    real_wait_retry = wake_d._wait_retry  # noqa: SLF001
+
+    def spy_wake_retry(wait_s: float) -> bool:
+        wake_waits.append(wait_s)
+        if len(wake_waits) == 1:
+            return False  # advance backoff from 1.0 -> 2.0
+        if len(wake_waits) == 2:
+            entered_long_wait.set()
+            return real_wait_retry(30.0)
+        wake_stop.set()
+        return False
+
+    monkeypatch.setattr(wake_d, "_wait_retry", spy_wake_retry)
+    wake_d.start()
+    assert entered_long_wait.wait(timeout=5.0)
+    t_wake = time.monotonic()
+    wake_d.wake_backoff()
+    wake_d.thread.join(timeout=5.0)
+    assert not wake_d.thread.is_alive()
+    assert time.monotonic() - t_wake < 2.0
+    assert len(wake_waits) == 3
+    assert 1.7 <= wake_waits[1] <= 2.0
+    # Waking early reset backoff back to 1.0s on the next retry.
+    assert 0.85 <= wake_waits[2] <= 1.0
 
     monkeypatch.setattr(models, "MAX_BATCH", 64)
     huge_unit = config.LoopSpec(
@@ -1203,6 +1231,13 @@ def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
             time.sleep(0.05)
         assert loops.load_unit_state(store, "net")["status"] == "ok"
         assert loops.load_unit_state(store, "net2")["status"] == "ok"
+        # Recovered scheduled loops advance schedule watermarks so they are not immediately due again.
+        net_st = loops.load_unit_state(store, "net")
+        assert net_st["last_scheduled"] != ""
+        assert net_st["schedule_last"].get("every:3600", "") != ""
+        cfg_now = config.load(store)
+        due_after, _ = loops.select_due_loops(store, cfg_now, sched_now=datetime.now(UTC))
+        assert due_after == []
     finally:
         stop_ev.set()
         wt.join(timeout=15.0)
@@ -1216,3 +1251,71 @@ def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
     assert "wake" in line
     assert "error" not in line
     assert "resumed after 2h" in line
+
+
+def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`watch.wake` wakes sleeping daemon backoffs and keeps `wake_retry` alive when a tick raises."""
+    root = tmp_path / "wake-err"
+    engine.init_brain(root, name="wake-err")
+    store = Store(root)
+    py = sys.executable
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: wake-err\n"
+            "loops:\n"
+            "  bot:\n"
+            "    mode: daemon\n"
+            f"    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
+            "  net:\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "    when: 1h\n"
+        ).encode(),
+    )
+    stop_ev = threading.Event()
+    cfg_loaded = config.load(store)
+    sup = watch._WatchSupervisor(store, cfg_loaded, fmt="jsonl", stop_event=stop_ev, color=False)  # noqa: SLF001
+
+    woken: list[str] = []
+    d_stop = threading.Event()
+    bot_stream = daemon.DaemonStream(store, cfg_loaded.loops["bot"], d_stop, sup.wake_event)
+    monkeypatch.setattr(bot_stream, "wake_backoff", lambda: woken.append("bot"))
+    sup.daemons["bot"] = ((), d_stop, bot_stream)
+    monkeypatch.setattr(watch, "_WAKE_JUMP_SECS", 30.0)
+    monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.0)
+    monkeypatch.setattr(watch.time, "time", lambda: 10000.0)
+    monkeypatch.setattr(watch.time, "monotonic", lambda: 100.0)
+    sup.wake_event.set()
+    woke, _, _ = sup._wait_after_tick(0.01, last_wall=5000.0, last_mono=99.0)  # noqa: SLF001
+    assert woke is True
+    assert woken == ["bot"]
+
+    # When the tick immediately following a wake raises, `wake_retry` must be preserved for the next tick.
+    seen_wake_flags: list[bool] = []
+    call_n = [0]
+
+    def fake_run_one_tick(*, first: bool, dirty: bool, wake_retry: bool = False) -> float | None:
+        del first, dirty
+        call_n[0] += 1
+        seen_wake_flags.append(wake_retry)
+        if call_n[0] == 2:
+            raise OSError("transient disk error")
+        if call_n[0] >= 3:
+            stop_ev.set()
+            return None
+        return 0.01
+
+    waits_n = [0]
+
+    def fake_wait_after_tick(wait_secs: float, last_wall: float, last_mono: float) -> tuple[bool, float, float]:
+        del wait_secs
+        waits_n[0] += 1
+        return (waits_n[0] == 1), last_wall, last_mono
+
+    monkeypatch.setattr(sup, "_run_one_tick", fake_run_one_tick)
+    monkeypatch.setattr(sup, "_wait_after_tick", fake_wait_after_tick)
+    sup.run_ticks()
+    assert seen_wake_flags == [False, True, True]

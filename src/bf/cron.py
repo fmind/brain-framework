@@ -127,10 +127,15 @@ def schedule_window_start(
 
 
 def due_schedules(
-    loop: _ScheduledLoop, state_doc: Mapping[str, object], now: datetime, *, tz_name: str = "UTC"
+    loop: _ScheduledLoop,
+    state_doc: Mapping[str, object],
+    now: datetime,
+    *,
+    tz_name: str = "UTC",
+    ignore_backoff: bool = False,
 ) -> tuple[ScheduleSpec, ...]:
     """Return all currently due `ScheduleSpec`s for `loop` (empty when backed off or none due)."""
-    if not loop.schedules or backoff_remaining(state_doc, backoff_cap(loop), now) > 0:
+    if not loop.schedules or (not ignore_backoff and backoff_remaining(state_doc, backoff_cap(loop), now) > 0):
         return ()
     tz, local_now, due = None, None, []
     for sched in loop.schedules:

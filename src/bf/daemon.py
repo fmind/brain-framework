@@ -40,6 +40,7 @@ class DaemonStream:
         self.store, self.unit = store, unit
         self.base_env = dict(base_env or {})
         self.stop_event, self.wake_event, self.on_event = stop_event, wake_event, on_event
+        self.retry_wake = threading.Event()
         self.emit = unit.emit
         self._lock, self.proc = threading.Lock(), None
         self.thread = threading.Thread(target=self._loop, name=f"bf-loop-{unit.name}", daemon=True)
@@ -47,8 +48,13 @@ class DaemonStream:
     def start(self) -> None:
         self.thread.start()
 
+    def wake_backoff(self) -> None:
+        """Interrupt retry backoff (e.g. after laptop suspend/wake) so the daemon restarts promptly."""
+        self.retry_wake.set()
+
     def signal_stop(self) -> None:
         """Send SIGTERM to the active daemon process group without blocking."""
+        self.retry_wake.set()
         with self._lock:
             child = self.proc
         if child is not None and child.poll() is None:
@@ -56,6 +62,7 @@ class DaemonStream:
                 os.killpg(child.pid, signal.SIGTERM)
 
     def terminate(self) -> None:
+        self.retry_wake.set()
         with self._lock:
             child = self.proc
         if child is not None and child.poll() is None:
@@ -202,10 +209,22 @@ class DaemonStream:
             state.mark_unit_state(self.store, self.unit.name, status="stopped", updated=t_stop, last_end=t_stop)
         self._notify("stopped")
 
+    def _wait_retry(self, wait_s: float) -> bool:
+        deadline = time.monotonic() + wait_s
+        while not self.stop_event.is_set():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            if self.retry_wake.wait(min(0.1, rem)):
+                self.retry_wake.clear()
+                return not self.stop_event.is_set()
+        return False
+
     def _loop(self) -> None:
         st, u, name = self.store, self.unit, self.unit.name
         backoff, label = 1.0, f"loops.{name}"
         while not self.stop_event.is_set():
+            self.retry_wake.clear()
             now_dt = datetime.now(UTC)
             now_iso, t0, healthy = now_utc(now_dt), time.monotonic(), False
             run_id = f"{name}-{int(now_dt.timestamp())}-{os.urandom(3).hex()}"
@@ -246,6 +265,7 @@ class DaemonStream:
                 with self._lock:
                     self.proc = None
             wait_s = 1.0 if healthy else backoff * (0.85 + 0.15 * random.random())  # noqa: S311 - retry jitter
-            if self.stop_event.wait(wait_s):
+            woke = self._wait_retry(wait_s)
+            if self.stop_event.is_set():
                 break
-            backoff = 1.0 if healthy else min(backoff * 2.0, _DAEMON_MAX_BACKOFF)
+            backoff = 1.0 if (healthy or woke) else min(backoff * 2.0, _DAEMON_MAX_BACKOFF)

@@ -49,8 +49,13 @@ Only one `bf watch` process MUST supervise a brain at a time using stdlib pollin
 `bf watch` MUST support live pause/resume, config hot-reload, daemon backoff, and clean `SIGTERM` drain.
 
 - **Problem**: editing `bf.yaml` pollutes Git, crash loops thrash CPU, abrupt kills orphan daemons.
-- **Solution**: honor `pause`/`resume`, reconcile config/script edits live, back off daemons, drain on `SIGTERM` (`143`).
+- **Solution**: honor `pause`/`resume`, reconcile config/script edits live, back off daemons, recover failed loops and wake daemon backoffs after suspend/wake, drain on `SIGTERM` (`143`).
 - **Limits**: backoff `1s..300s` (resets after `30s` healthy).
+
+#### Scenario: Suspend/wake wakes daemon backoff and retries failed scheduled loops
+
+- **WHEN** a suspend/wake clock jump (`>= 30s`) occurs while daemons are in backoff and scheduled loops are failed
+- **THEN** `bf watch` wakes daemon retry backoffs immediately, retries failed scheduled loops with `trigger="schedule"`, and preserves `wake_retry` across tick errors
 
 #### Scenario: Clean shutdown on `SIGTERM`
 
