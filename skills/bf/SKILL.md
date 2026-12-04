@@ -64,6 +64,7 @@ duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union
   bf state show <loop>                                     # O(1) checkpoint, safe mid-run
   bf events --timers --format text                         # Pending delayed wakeups
   bf run <loop> --dry-run                                  # Preview argv, env, and window
+  bf run --failed --dry-run                                # Preview/rerun enabled, unpaused failed loops
   bf pause <loop> --for 2h && bf resume <loop>             # Mute without editing bf.yaml
   bf emit loop.wake --in 15m --data '{"id":"w1"}' --dedupe
   ```

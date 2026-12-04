@@ -56,13 +56,18 @@ bf review --format text
 `bf review` and `bf status` MUST surface staleness, open tasks, and loop health read-only.
 
 - **Problem**: notes go stale against new evidence, and health checks must never mutate disk.
-- **Solution**: flag `newer_evidence`, `due`, `future_updated`, tasks in `review`; report counts, `index_stale`, attention, orphans in `status`.
+- **Solution**: flag `newer_evidence` (skipping `rel=related-to` navigation links), `due`, `future_updated`, tasks in `review`; report counts, `index_stale`, attention, orphans in `status`.
 - **Limits**: `5` newer/note; `--watch` `0.5..3600s` (default `2s`).
 
 #### Scenario: Newer linked record flags stale note
 
-- **WHEN** a note dated `2026-11-15` links to a record ingested on `2026-11-20`
+- **WHEN** a note dated `2026-11-15` links to a record ingested on `2026-11-20` (unmarked or `rel=cites`, `depends-on`, `follows`)
 - **THEN** `bf review` flags `newer_evidence` without mutating disk
+
+#### Scenario: Cross-navigation related-to link skips staleness cascade
+
+- **WHEN** a note dated `2026-11-15` links to or receives a link from a newer note or record with `rel=related-to`
+- **THEN** `bf review` does not flag `newer_evidence`, while `bf query --links-to` and `bf check` continue to index and validate the link
 
 #### Scenario: Future-dated memory record falls back to ingested_at
 

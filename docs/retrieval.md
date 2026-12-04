@@ -19,7 +19,7 @@ bf review --limit 10 --format text
 ```
 
 - **`bf status`** summarizes note and memory counts, unbuilt notes, orphaned state, and any loops needing attention. Pass `--watch` for a live-refreshing terminal dashboard, `--loops` for per-loop JSON details, or `--check` in scripts to exit `1` when attention items exist.
-- **`bf review`** lists stale notes (either newer linked evidence or a past `stale_after` window) alongside open checklist tasks.
+- **`bf review`** lists stale notes (either newer linked evidence, including linked notes as well as ingested records, or a past `stale_after` window, skipping `rel=related-to` cross-navigation links) alongside open checklist tasks.
 
 ## 2. Search and follow backlinks (`bf query`)
 

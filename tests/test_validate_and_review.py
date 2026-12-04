@@ -650,6 +650,97 @@ def test_review_future_dated_memory_records_fall_back_to_ingested_at(
         assert stale_by_ref["projects/retirements.md"]["newer"] == ["deadlines:model-a"]
 
 
+def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> None:
+    """`rel=related-to` links stay indexed/validated for query & check without cascading `newer_evidence`."""
+    now = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+
+    brain.write(
+        "concepts/hub.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-20\n---\n\n# Hub\n\n"
+        b"See [Older Nav](older-nav.md){rel=related-to}.\n",
+    )
+    brain.write(
+        "concepts/older-nav.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n"
+        b"entity: topic:nav\n"
+        b"links:\n"
+        b"  - bf:///concepts/hub.md?rel=related-to\n"
+        b"  - { to: 'feed:m1', meta: { rel: related-to } }\n"
+        b"---\n\n# Older Nav\n\n"
+        b"Also see [M2](feed:m2){rel=related-to}.\n",
+    )
+    brain.write(
+        "projects/cited-note.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+        b"entity: topic:cited\n"
+        b"links:\n"
+        b"  - bf:///concepts/hub.md?rel=depends-on\n"
+        b"---\n\n# Cited Note\n\n"
+        b"Evidence: [M1](feed:m1){rel=cites} and [Hub](../concepts/hub.md){rel=follows}.\n",
+    )
+    brain.write(
+        "projects/unmarked-note.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n---\n\n# Unmarked Note\n\n"
+        b"Links to [Hub](../concepts/hub.md) and [M2](feed:m2).\n",
+    )
+
+    records.ingest(
+        brain,
+        "feed",
+        json.dumps(
+            [
+                {
+                    "id": "m1",
+                    "title": "Shared Evidence M1",
+                    "updated": "2026-11-21T10:00:00Z",
+                    "links": [
+                        {"to": "bf:///concepts/older-nav.md", "meta": {"rel": "related-to"}},
+                        {"to": "urn:topic:nav", "meta": {"rel": "related-to"}},
+                    ],
+                },
+                {
+                    "id": "m2",
+                    "title": "Evidence M2",
+                    "updated": "2026-11-22T10:00:00Z",
+                    "links": [
+                        {"to": "bf:///projects/cited-note.md", "meta": {"rel": "cites"}},
+                        {"to": "urn:topic:cited"},
+                    ],
+                },
+            ]
+        ).encode(),
+        now=now,
+    )
+
+    assert engine.build(brain)["ok"] is True
+    assert verify.validate(brain)["ok"] is True
+
+    for use_index in (True, False):
+        if not use_index:
+            brain.delete(f".bf/cache/{index.INDEX_NAME}")
+        rep = verify.review(brain, now=now)
+        assert rep["ok"] is True
+        stale_by_ref = {item["ref"]: item for item in rep["stale"]}
+
+        # `related-to` links (note->note, note->record, and memory->note/alias) never trigger `newer_evidence`.
+        assert "concepts/older-nav.md" not in stale_by_ref
+        assert "concepts/hub.md" not in stale_by_ref
+
+        # `cites`, `depends-on`, `follows`, and unmarked links still trigger `newer_evidence`.
+        assert stale_by_ref["projects/cited-note.md"]["reasons"] == ["newer_evidence"]
+        assert stale_by_ref["projects/cited-note.md"]["newer"] == ["concepts/hub.md", "feed:m1", "feed:m2"]
+        assert stale_by_ref["projects/unmarked-note.md"]["reasons"] == ["newer_evidence"]
+        assert stale_by_ref["projects/unmarked-note.md"]["newer"] == ["concepts/hub.md", "feed:m2"]
+
+        # `bf query --links-to` keeps returning `related-to` links in both SQLite and JSONL fallback.
+        hub_backlinks = {item["ref"] for item in query.query(brain, links_to="concepts/hub.md")["items"]}
+        assert "concepts/older-nav.md" in hub_backlinks
+        m1_backlinks = {item["ref"] for item in query.query(brain, links_to="feed:m1")["items"]}
+        assert {"concepts/older-nav.md", "projects/cited-note.md"} <= m1_backlinks
+        nav_backlinks = {item["ref"] for item in query.query(brain, links_to="concepts/older-nav.md")["items"]}
+        assert {"concepts/hub.md", "feed:m1"} <= nav_backlinks
+
+
 def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
     created = engine.init_brain(tmp_path / "v20")
     store = Store(Path(created["path"]))

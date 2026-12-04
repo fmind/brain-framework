@@ -88,6 +88,11 @@ Attach relationship metadata in three interchangeable ways:
 - In YAML frontmatter `links:`: append `?rel=follows` to the link URI, or use a `{to, meta}` object.
 - In sensor JSON records: emit `{to, meta}` objects inside `links`.
 
+Relationship metadata also controls `bf review` staleness tracking:
+
+- **Evidence links (`rel=cites`, `rel=depends-on`, `rel=follows`, or unmarked)**: `bf review` flags `newer_evidence` whenever a linked note or record has a newer timestamp.
+- **Cross-navigation (`rel=related-to`)**: `bf query --links-to` and `bf check` still index and validate the link, while `bf review` skips it so routine navigation links do not cascade `newer_evidence` staleness.
+
 ## Optional domain schemas
 
 Every note and ingested record is always validated against the built-in `record` schema (`bf schema record`).

@@ -15,6 +15,11 @@ from bf.storage import Store
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
 
 
+def _is_related_link(lk: Mapping[str, Any]) -> bool:
+    meta = lk.get("meta")
+    return isinstance(meta, Mapping) and str(meta.get("rel") or "") == "related-to"
+
+
 def _is_future_ts(raw: str, today_iso: str, now_key: str) -> bool:
     if not raw:
         return False
@@ -68,7 +73,7 @@ def _load_note_review_data(
                 if upd := str(obj.get("updated") or obj.get("created") or ""):
                     note_time[ref_val] = models.ts_key(upd)
                 for lk in obj.get("links") or ():
-                    if isinstance(lk, dict) and isinstance(lk.get("to"), str):
+                    if isinstance(lk, dict) and isinstance(lk.get("to"), str) and not _is_related_link(lk):
                         tgt = refs.strip_local_uri(str(lk["to"]), brain_name)
                         if tgt and tgt != ref_val:
                             incoming.setdefault(tgt, set()).add(ref_val)
@@ -90,7 +95,12 @@ def _collect_wanted_targets(
             continue
         wanted_incoming.add(n_ref)
         for lk in entry.get("links") or ():
-            if isinstance(lk, dict) and lk.get("kind") == "record" and isinstance(lk.get("to"), str):
+            if (
+                isinstance(lk, dict)
+                and lk.get("kind") == "record"
+                and isinstance(lk.get("to"), str)
+                and not _is_related_link(lk)
+            ):
                 wanted_refs.add(refs.strip_local_uri(str(lk["to"]), brain_name))
         aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
         for raw_id in (entry.get("entity"), *aliases):
@@ -137,7 +147,7 @@ def _query_indexed_incoming(
         sql_inc = (
             "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "  # noqa: S608
             "FROM links l JOIN records r ON r.ref = l.src_ref "
-            f"WHERE r.kind = 'memory' AND l.to_ref IN ({ph})"
+            f"WHERE r.kind = 'memory' AND l.rel <> 'related-to' AND l.to_ref IN ({ph})"
         )
         for src_ref, r_src, to_ref, r_ts, r_off, r_len in con.execute(sql_inc, chunk):
             if str(r_src) in fresh_set:
@@ -198,6 +208,7 @@ def _process_memory_review_obj(
             if (
                 isinstance(lk, dict)
                 and isinstance(lk.get("to"), str)
+                and not _is_related_link(lk)
                 and (tgt := refs.strip_local_uri(str(lk["to"]), brain_name)) in wanted_incoming
             ):
                 incoming.setdefault(tgt, set()).add(ref_val)
@@ -270,7 +281,10 @@ def _find_newer_evidence(
     outs = {
         refs.strip_local_uri(str(lk["to"]), brain_name)
         for lk in (entry.get("links") or ())
-        if isinstance(lk, dict) and lk.get("kind") in {"note", "record"} and lk.get("to") != ref
+        if isinstance(lk, dict)
+        and lk.get("kind") in {"note", "record"}
+        and lk.get("to") != ref
+        and not _is_related_link(lk)
     }
     linked = outs | incoming.get(ref, set())
     aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
