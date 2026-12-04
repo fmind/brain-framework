@@ -64,7 +64,7 @@ bf status --format text
 
     Every loop uses the same contract: matched events arrive on `stdin`, JSONL records (`ingest:`) or events (`emit:`) go to `stdout`, and `stderr` is redacted and saved to `logs/<loop>.jsonl`.
 
-- **Ingestion modes (`ingest:`)**: Use `upsert` to merge records by `id`, or `snapshot` to replace the full source set on each run (protected against accidental mass removals by `--allow-removal` and `.forgotten`).
+- **Ingestion modes (`ingest:`)**: Use `upsert` to merge records by `id`, or `snapshot` to replace the full source set on each run (protected against accidental mass removals by `--allow-removal` and `.forgotten`). Sensors may emit JSONL lines, a JSON array, or a batch envelope `{"records": [...], "incomplete": true | {"missed": N}}`; streaming JSONL sensors can signal partial collection without buffering by emitting a trailing `{"incomplete": true}` or `{"incomplete": {"missed": N}}` line (`bf` holds watermarks and surfaces `degraded` with any missed count).
 - **Time windows (`window:`)**: `bf` passes `BF_START` and `BF_END` on every cycle. `window.backfill` (default `1d`) sets the first-run lookback, and `window.overlap` (default `0s`) rewinds later runs slightly to catch late-arriving edits.
 
 A complete runnable offline brain with sensors, routines, event-triggered agents, and schemas lives in [examples/brain/](https://github.com/fmind/brain-framework/tree/main/examples/brain).

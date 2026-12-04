@@ -286,8 +286,22 @@ def _collect_loop_attention(
             {"name": v.name, "mode": v.mode, "reason": "events_missed", "status": v.st, "events_missed": v.ev_missed}
         )
     elif primary == "degraded":
-        problems.append(f"loops.{v.name}: degraded (incomplete collection)")
-        attention.append({"name": v.name, "mode": v.mode, "reason": "degraded", "status": v.st})
+        missed = v.lr.get("incomplete_missed") if isinstance(v.lr, dict) else None
+        has_missed = type(missed) is int and missed > 0
+        problems.append(
+            f"loops.{v.name}: degraded (incomplete: {missed} missed)"
+            if has_missed
+            else f"loops.{v.name}: degraded (incomplete collection)"
+        )
+        attention.append(
+            {
+                "name": v.name,
+                "mode": v.mode,
+                "reason": "degraded",
+                "status": v.st,
+                **({"incomplete_missed": missed} if has_missed else {}),
+            }
+        )
     elif primary == "overdue":
         problems.append(f"loops.{v.name}: overdue schedule")
         attention.append({"name": v.name, "mode": v.mode, "reason": "overdue", "status": v.st})
@@ -302,6 +316,7 @@ def _build_loop_entry(v: _LoopView) -> dict[str, Any]:
         "paused_until": v.paused_until,
         "last_start": v.doc.get("last_start", ""),
         "last_end": v.doc.get("last_end", ""),
+        "last_change": v.doc.get("last_change", ""),
         "duration_ms": state.int_field(v.doc, "duration_ms") or None,
         "last_run": v.lr,
         "error": v.err_s,

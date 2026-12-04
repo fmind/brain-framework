@@ -56,8 +56,13 @@ bf review --format text
 `bf review` and `bf status` MUST surface staleness, open tasks, and loop health read-only.
 
 - **Problem**: notes go stale against new evidence, and health checks must never mutate disk.
-- **Solution**: flag `newer_evidence` (skipping `rel=related-to` navigation links), `due`, `future_updated`, tasks in `review`; report counts, `index_stale`, attention, orphans in `status`.
+- **Solution**: flag `newer_evidence` (with navigation/identity/exclusion filters), `due`, `future_updated`, and tasks in `review`; report counts, `index_stale`, attention, and orphans in `status`.
 - **Limits**: `5` newer/note; `--watch` `0.5..3600s` (default `2s`).
+
+#### Scenario: Identity aliases and search-excluded feeds skip incoming review churn
+
+- **WHEN** a note declares `entity: person:alice` or `review_aliases: false`, or an incoming memory belongs to `search.exclude`
+- **THEN** `bf review` ignores those incoming alias/excluded-source edges for `newer_evidence` while direct citations still apply
 
 #### Scenario: Newer linked record flags stale note
 

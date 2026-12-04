@@ -772,9 +772,102 @@ def test_run_failed_loops_recovers_only_enabled_unpaused_failed_cycles(tmp_path:
         loops.run_loops(store, failed_only=True, extra_args=("--x",), now=t0)
 
     flag.write_text("ok", encoding="utf-8")
+    assert all(r["trigger"] == "schedule" for r in dry["results"])
     recovered = loops.run_loops(store, failed_only=True, now=t0)
     assert recovered["ok"] is True
     assert sorted(r["loop"] for r in recovered["results"]) == ["alpha", "beta"]
-    assert state.load_unit_state(store, "alpha")["status"] == "ok"
-    assert state.load_unit_state(store, "beta")["status"] == "ok"
+    alpha_st = state.load_unit_state(store, "alpha")
+    beta_st = state.load_unit_state(store, "beta")
+    assert alpha_st["status"] == "ok"
+    assert beta_st["status"] == "ok"
+    assert alpha_st["last_scheduled"] != ""
+    assert alpha_st["schedule_last"].get("every:3600", "") != ""
+    # Advancing schedule watermarks means neither recovered loop is immediately due or overdue.
+    due_now, _ = loops.select_due_loops(store, config.load(store), sched_now=t0 + timedelta(seconds=5))
+    assert not ({"alpha", "beta"} & {it[0].name for it in due_now})
     assert loops.run_loops(store, failed_only=True, now=t0)["ran"] == 0
+
+
+def test_dry_run_diagnostics_last_change_and_incomplete_missed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--dry-run` exposes window/env_keys/missing_env_from; `last_change` and `incomplete_missed` surface in status."""
+    root = tmp_path / "diag-brain"
+    engine.init_brain(root, name="diag-brain")
+    store = Store(root)
+    py = sys.executable
+    change_flag = root / "emit-new"
+    (root / "sensors").mkdir(exist_ok=True)
+    (root / "sensors" / "feed.py").write_text(
+        f"import json, pathlib\n"
+        f"if pathlib.Path({str(change_flag)!r}).exists():\n"
+        "    print(json.dumps({'id': 'r1', 'title': 'One', 'text': 'hello'}))\n"
+        "    print(json.dumps({'incomplete': {'missed': 3}}))\n"
+        "else:\n"
+        "    print(json.dumps([]))\n",
+        encoding="utf-8",
+    )
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: diag-brain\n"
+            "loops:\n"
+            "  feed:\n"
+            f"    run: {json.dumps([py, 'sensors/feed.py'])}\n"
+            "    when: 1h\n"
+            "    env:\n"
+            "      PUBLIC_OPT: 'yes'\n"
+            "    env_from: [PRESENT_TOKEN, MISSING_TOKEN]\n"
+            "    ingest:\n"
+            "      source: feed\n"
+            "      mode: upsert\n"
+        ).encode(),
+    )
+    monkeypatch.setenv("PRESENT_TOKEN", "super-secret-value-42")
+    monkeypatch.delenv("MISSING_TOKEN", raising=False)
+    t0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+    dry = loops.run_loops(store, ("feed",), dry_run=True, now=t0)
+    res0 = dry["results"][0]
+    assert res0["status"] == "dry_run"
+    assert res0["window"] == {"start": "2026-11-30T09:00:00Z", "end": "2026-12-01T09:00:00Z"}
+    assert "PRESENT_TOKEN" in res0["env_keys"]
+    assert "PUBLIC_OPT" in res0["env_keys"]
+    assert "MISSING_TOKEN" not in res0["env_keys"]
+    assert res0["missing_env_from"] == ["MISSING_TOKEN"]
+    assert "super-secret-value-42" not in json.dumps(dry)
+
+    monkeypatch.setenv("MISSING_TOKEN", "now-present")
+    dry_present = loops.run_loops(store, ("feed",), dry_run=True, now=t0)["results"][0]
+    assert "missing_env_from" not in dry_present
+
+    # Zero-change run leaves `last_change` empty.
+    t1 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    assert loops.run_loops(store, ("feed",), now=t1)["ok"] is True
+    assert state.load_unit_state(store, "feed")["last_change"] == ""
+
+    # Changing + incomplete(missed=3) run sets `last_change` and surfaces `incomplete_missed` in status & render.
+    change_flag.write_text("1", encoding="utf-8")
+    t2 = datetime(2026, 12, 1, 11, 0, tzinfo=UTC)
+    run2 = loops.run_loops(store, ("feed",), now=t2)
+    assert run2["ok"] is True
+    st2 = state.load_unit_state(store, "feed")
+    first_change_ts = st2["last_change"]
+    assert first_change_ts != ""
+    assert st2["last_run"]["incomplete"] is True
+    assert st2["last_run"]["incomplete_missed"] == 3
+
+    sm = status.status_summary(store, include_loops=True, now=t2)
+    assert sm["loops"]["feed"]["last_change"] == first_change_ts
+    assert any(
+        a["name"] == "feed" and a["reason"] == "degraded" and a.get("incomplete_missed") == 3 for a in sm["attention"]
+    )
+    assert any("incomplete: 3 missed" in p for p in sm["problems"])
+    txt = render.format_status_text(sm, color=False, now=t2)
+    assert "incomplete: 3 missed" in txt
+    assert "incomplete: 3 missed" in render._format_run_detail(st2["last_run"])  # noqa: SLF001
+
+    # Subsequent zero-change run preserves previous `last_change`.
+    change_flag.unlink()
+    t3 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    assert loops.run_loops(store, ("feed",), now=t3)["ok"] is True
+    assert state.load_unit_state(store, "feed")["last_change"] == first_change_ts

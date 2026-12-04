@@ -1,4 +1,4 @@
-"""Human text formatters for `bf check`, `bf review`, `bf query`, and `bf events`."""
+"""Human text formatters for `bf check`, `bf review`, `bf query`, `bf read`, and `bf events`."""
 
 from __future__ import annotations
 
@@ -136,4 +136,39 @@ def format_events_text(res: dict[str, Any], *, color: bool = False) -> str:
             lines.append(f"{row}  {preview}".rstrip())
     if res.get("truncated"):
         lines.append(f"  {c_dim}(truncated; pass -n/--limit or --all){c_rst}")
+    return "\n".join(lines) + "\n"
+
+
+def format_read_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a compact, calm human view for `bf read --format text`."""
+    c_bold, _, _, _, _, c_cyn, c_dim, c_rst = ansi_codes(color)
+    kind = str(res.get("kind") or "")
+    ref = printable(str(res.get("ref") or ""))
+    if kind == "section":
+        anchor = printable(str(res.get("anchor") or ""))
+        raw_h = res.get("heading")
+        heading: Mapping[str, Any] = raw_h if isinstance(raw_h, Mapping) else {}
+        h_title = printable(str(heading.get("title") or ""))
+        head = f"{c_bold}{h_title}{c_rst}  {c_cyn}{ref}#{anchor}{c_rst}" if h_title else f"{c_cyn}{ref}#{anchor}{c_rst}"
+        body = str(res.get("text") or "").rstrip()
+        return f"{head}\n\n{body}\n" if body else f"{head}\n"
+    if kind == "file":
+        body = str(res.get("text") or "").rstrip()
+        return f"{c_cyn}{ref}{c_rst}\n\n{body}\n" if body else f"{c_cyn}{ref}{c_rst}\n"
+    raw_rec = res.get("record")
+    rec: Mapping[str, Any] = raw_rec if isinstance(raw_rec, Mapping) else {}
+    title = printable(str(rec.get("title") or ref))
+    lines = [f"{c_bold}{title}{c_rst}  {c_cyn}{ref}{c_rst}"]
+    meta_parts = [f"{key}={printable(str(val))}" for key in ("kind", "type", "status") if (val := rec.get(key))]
+    if ts := (rec.get("updated") or rec.get("created")):
+        meta_parts.append(f"updated={printable(str(ts))}")
+    if isinstance(tags := rec.get("tags"), list) and tags:
+        meta_parts.append(f"tags={','.join(printable(str(t)) for t in tags)}")
+    if meta_parts:
+        lines.append(f"  {c_dim}{'  '.join(meta_parts)}{c_rst}")
+    if url := rec.get("url"):
+        lines.append(f"  {c_dim}url={printable(str(url))}{c_rst}")
+    body = str(rec.get("text") or "").rstrip()
+    if body:
+        lines.extend(["", body])
     return "\n".join(lines) + "\n"

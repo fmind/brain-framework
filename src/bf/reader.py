@@ -245,8 +245,8 @@ def _read_note_file(
 
 def validate_read_args(raw_target: str, *, fmt: str = "json", max_bytes: int | None = None) -> str:
     """Validate brain-independent `bf read` arguments and return the stripped, control-free target."""
-    if fmt not in {"json", "raw"}:
-        raise InputError("format must be 'json' or 'raw'")
+    if fmt not in {"json", "raw", "text"}:
+        raise InputError("format must be 'json', 'raw', or 'text'")
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise InputError("--max-bytes must be at least 1")
     if not (target := raw_target.strip()):
@@ -360,7 +360,13 @@ def _read_record_target(
 
 @overload
 def read_target(
-    store: Store, raw_target: str, *, fmt: Literal["raw"], max_bytes: int | None = None, warn_raw_trunc: bool = False
+    store: Store,
+    raw_target: str,
+    *,
+    fmt: Literal["raw", "text"],
+    max_bytes: int | None = None,
+    warn_raw_trunc: bool = False,
+    color: bool = False,
 ) -> str: ...
 @overload
 def read_target(
@@ -370,16 +376,35 @@ def read_target(
     fmt: Literal["json"] = "json",
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
+    color: bool = False,
 ) -> dict[str, Any]: ...
 @overload
 def read_target(
-    store: Store, raw_target: str, *, fmt: str = "json", max_bytes: int | None = None, warn_raw_trunc: bool = False
+    store: Store,
+    raw_target: str,
+    *,
+    fmt: str = "json",
+    max_bytes: int | None = None,
+    warn_raw_trunc: bool = False,
+    color: bool = False,
 ) -> dict[str, Any] | str: ...
 def read_target(
-    store: Store, raw_target: str, *, fmt: str = "json", max_bytes: int | None = None, warn_raw_trunc: bool = False
+    store: Store,
+    raw_target: str,
+    *,
+    fmt: str = "json",
+    max_bytes: int | None = None,
+    warn_raw_trunc: bool = False,
+    color: bool = False,
 ) -> dict[str, Any] | str:
     """Strictly read-only allowlisted resolver for notes, `#anchor` sections, `source:id` records, aliases, or `bf://` URIs."""
     target = validate_read_args(raw_target, fmt=fmt, max_bytes=max_bytes)
+    if fmt == "text":
+        from bf.render_text import format_read_text
+
+        res_doc = read_target(store, raw_target, fmt="json", max_bytes=None, warn_raw_trunc=False)
+        rendered = format_read_text(res_doc, color=color)
+        return _cap_raw_bytes(rendered, max_bytes, warn=warn_raw_trunc) if max_bytes is not None else rendered
     cfg = config.load(store)
 
     # Resolve bare alias (with optional #anchor) before path/URI parsing.

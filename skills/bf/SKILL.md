@@ -37,7 +37,7 @@ bf query "search terms" --kind note
 bf query --links-to concepts/welcome.md --format text
 bf query --kind memory --since 2026-09-01 --all-sources --format text
 bf read concepts/welcome.md | jq '.record.headings'
-bf read "bf:///concepts/welcome.md#conventions"
+bf read "bf:///concepts/welcome.md#conventions" --format text
 bf read "workspace:brief" --format raw --max-bytes 4000
 duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union_by_name=true) GROUP BY 1"
 ```

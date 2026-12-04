@@ -48,7 +48,7 @@ Hard ingest batch and JSONL byte caps live in [storage/spec.md](../storage/spec.
 `bf ingest` MUST honor `.forgotten` exclusions and hold watermarks on incomplete batches.
 
 - **Problem**: deleted records reappear on reruns, and advancing cursors on partial failures silently skips missing windows.
-- **Solution**: drop IDs listed in `memories/<source>.forgotten` and hold watermarks as `degraded` when `incomplete` is set.
+- **Solution**: drop IDs listed in `memories/<source>.forgotten`, accept `incomplete` (`bool` or `{"missed": N}`) in batch envelopes or trailing JSONL control lines, preserve `incomplete_missed` when `> 0`, and hold watermarks as `degraded`.
 
 #### Scenario: Forgotten record stays suppressed
 

@@ -42,6 +42,7 @@ _UNIT_STR_FIELDS = (
     "last_schedule_end",
     "last_event_end",
     "last_success",
+    "last_change",
     "last_scheduled",
     "error",
     "paused_until",

@@ -294,6 +294,12 @@ def _check_authored_notes(
             note_errs.append(f"{NOTES_FILE}: out of sync with {ref}; run bf build")
         if note_errs:
             issues.add(issues.errors, "note", *note_errs)
+        if "summary" in item and not item.get("description"):
+            issues.add(
+                issues.warnings,
+                "note",
+                f"{ref}: warning: frontmatter uses retired 'summary' without 'description'; rename to 'description'",
+            )
     return anchors, note_links
 
 
@@ -347,6 +353,15 @@ def _run_scoped_checks(
         lazy_schemas=scope == "memories",
         max_total_files=MAX_TOTAL_FILES,
     )
+    if scope == "all":
+        used_schemas = set(cfg.notes) | set(source_schema_map.values()) | set(source_refs) | set(forgotten_map)
+        for stem in sorted(validators):
+            if validators[stem] is not None and stem not in used_schemas:
+                issues.add(
+                    issues.warnings,
+                    "schema",
+                    f"schemas/{stem}.json: warning: unused schema (no matching note folder, loop, or memories/{stem}.jsonl)",
+                )
     if check_notes:
         anchors, note_links = _check_authored_notes(store, cfg, authored_list, validators, built_notes, issues)
         check_note_links(

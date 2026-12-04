@@ -94,7 +94,12 @@ def _register_core_commands(sub: Any) -> None:
     sp = _add_cmd(sub, "read", read_h, epilog="Example: bf read concepts/welcome.md#conventions --format raw")
     a = sp.add_argument
     a("target", help="Note path, note#anchor, source:id, alias, or bf:// URI.")
-    a("--format", choices=("json", "raw"), default="json", help="Output format: json (default) or raw UTF-8 text.")
+    a(
+        "--format",
+        choices=("json", "raw", "text"),
+        default="json",
+        help="Output format: json (default), raw UTF-8 text, or calm human text.",
+    )
     a("--max-bytes", type=int, default=None, metavar="N", help="Maximum UTF-8 response size in bytes.")
 
     sp = _add_cmd(

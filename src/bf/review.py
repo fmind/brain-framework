@@ -13,6 +13,23 @@ from bf.models import NOTES_FILE, Error, InputError, now_utc
 from bf.storage import Store
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
+_IDENTITY_ALIAS_PREFIXES = ("person:", "actor:", "urn:person:", "urn:actor:")
+
+
+def _is_identity_alias(raw_id: str) -> bool:
+    return raw_id.lower().startswith(_IDENTITY_ALIAS_PREFIXES)
+
+
+def _review_alias_ids(entry: Mapping[str, Any], brain_name: str) -> list[str]:
+    """Return non-identity entity/alias identifiers eligible for incoming `newer_evidence` checks."""
+    if entry.get("review_aliases") is False:
+        return []
+    aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
+    return [
+        refs.strip_local_uri(raw_id, brain_name)
+        for raw_id in (entry.get("entity"), *aliases)
+        if isinstance(raw_id, str) and raw_id and not _is_identity_alias(raw_id)
+    ]
 
 
 def _is_related_link(lk: Mapping[str, Any]) -> bool:
@@ -102,10 +119,8 @@ def _collect_wanted_targets(
                 and not _is_related_link(lk)
             ):
                 wanted_refs.add(refs.strip_local_uri(str(lk["to"]), brain_name))
-        aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
-        for raw_id in (entry.get("entity"), *aliases):
-            if isinstance(raw_id, str) and raw_id:
-                wanted_incoming.update(refs.alias_variants(refs.strip_local_uri(raw_id, brain_name)))
+        for norm_id in _review_alias_ids(entry, brain_name):
+            wanted_incoming.update(refs.alias_variants(norm_id))
     return wanted_refs, wanted_incoming
 
 
@@ -134,6 +149,7 @@ def _query_indexed_refs(
 def _query_indexed_incoming(
     con: sqlite3.Connection,
     fresh_set: set[str],
+    excluded_sources: frozenset[str],
     wanted_incoming: set[str],
     now_key: str,
     idx_rec_time: dict[str, str],
@@ -150,10 +166,11 @@ def _query_indexed_incoming(
             f"WHERE r.kind = 'memory' AND l.rel <> 'related-to' AND l.to_ref IN ({ph})"
         )
         for src_ref, r_src, to_ref, r_ts, r_off, r_len in con.execute(sql_inc, chunk):
-            if str(r_src) in fresh_set:
+            src_s = str(r_src)
+            if src_s in fresh_set and src_s not in excluded_sources:
                 idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
                 _record_indexed_ts(
-                    str(src_ref), str(r_src), r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows
+                    str(src_ref), src_s, r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows
                 )
 
 
@@ -161,6 +178,7 @@ def _load_indexed_memory_times(
     store: Store,
     con: sqlite3.Connection,
     fresh_set: set[str],
+    excluded_sources: frozenset[str],
     wanted_refs: set[str],
     wanted_incoming: set[str],
     today_iso: str,
@@ -176,7 +194,9 @@ def _load_indexed_memory_times(
     if wanted_refs:
         _query_indexed_refs(con, fresh_set, wanted_refs, now_key, idx_rec_time, future_rows)
     if wanted_incoming:
-        _query_indexed_incoming(con, fresh_set, wanted_incoming, now_key, idx_rec_time, idx_incoming, future_rows)
+        _query_indexed_incoming(
+            con, fresh_set, excluded_sources, wanted_incoming, now_key, idx_rec_time, idx_incoming, future_rows
+        )
     if future_rows:
         for r_ref, obj in index.hydrate_rows(con, store, list(future_rows.values())).items():
             if eff := _effective_record_time(obj, today_iso, now_key):
@@ -203,7 +223,7 @@ def _process_memory_review_obj(
     if not ref_val:
         return
     matched_incoming = False
-    if isinstance(lks := obj.get("links"), list):
+    if isinstance(lks := obj.get("links"), list) and wanted_incoming:
         for lk in lks:
             if (
                 isinstance(lk, dict)
@@ -287,10 +307,8 @@ def _find_newer_evidence(
         and not _is_related_link(lk)
     }
     linked = outs | incoming.get(ref, set())
-    aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
-    for raw_id in (entry.get("entity"), *aliases):
-        if isinstance(raw_id, str) and raw_id:
-            linked.update(*(incoming.get(k, ()) for k in refs.alias_variants(refs.strip_local_uri(raw_id, brain_name))))
+    for norm_id in _review_alias_ids(entry, brain_name):
+        linked.update(*(incoming.get(k, ()) for k in refs.alias_variants(norm_id)))
     linked.discard(ref)
     return [t for t in sorted(linked) if (rec_time.get(t) or note_time.get(t) or "") > note_time[ref]]
 
@@ -342,6 +360,7 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
     wanted_refs, wanted_incoming = _collect_wanted_targets(note_entries, note_time, cfg.name)
     rec_time: dict[str, str] = {}
 
+    excluded_sources = frozenset(cfg.search_exclude)
     mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources, skipped=problems)
     con, fresh_meta, stale_buckets, stale_idx = index.open_with_freshness(
         store, mem_sources, include_notes=False, exact_sources=True
@@ -351,7 +370,16 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
         try:
             if wanted_refs or wanted_incoming:
                 _load_indexed_memory_times(
-                    store, con, set(fresh_meta), wanted_refs, wanted_incoming, today_iso, now_key, rec_time, incoming
+                    store,
+                    con,
+                    set(fresh_meta),
+                    excluded_sources,
+                    wanted_refs,
+                    wanted_incoming,
+                    today_iso,
+                    now_key,
+                    rec_time,
+                    incoming,
                 )
                 scan_sources = [s for s in mem_sources if s in stale_buckets]
         except (sqlite3.Error, index.IndexStaleError, Error):
@@ -368,7 +396,7 @@ def review(store: Store, *, now: datetime | None = None, limit: int = 20, all_it
                 src,
                 cfg.name,
                 wanted_refs,
-                wanted_incoming,
+                set() if src in excluded_sources else wanted_incoming,
                 today_iso,
                 now_key,
                 rec_time,

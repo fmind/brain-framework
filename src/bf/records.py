@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from bf import events, index, models, schemas
 from bf.models import Error, InputError, decode, encode, failure, now_utc, printable, redact_secrets
+from bf.records_parse import parse_batch as parse_batch
 from bf.records_parse import parse_batch_envelope as parse_batch_envelope
 from bf.records_parse import prepare_record
 from bf.storage import Store, memory_file, source_lock, valid_memory_sources
@@ -203,6 +204,7 @@ def _write_and_sync_source(
     stats: _MergeStats,
     *,
     incomplete: bool,
+    incomplete_missed: int = 0,
 ) -> tuple[str, dict[str, Any]]:
     row_offsets: dict[str, tuple[int, int]] = {}
     surviving = len(stats.next_lines)
@@ -253,6 +255,7 @@ def _write_and_sync_source(
         "updated": stats.updated,
         "removed": len(stats.removed_ids),
         "incomplete": incomplete,
+        **({"incomplete_missed": incomplete_missed} if incomplete_missed > 0 else {}),
         **({"added_refs": added_out} if added_out else {}),
         **({"updated_refs": updated_out} if updated_out else {}),
         **({"refs_truncated": True} if (added_trunc or updated_trunc) else {}),
@@ -284,7 +287,7 @@ def ingest(
     if schema_name and user_validator is None:
         raise Error(f"schemas/{schema_name}.json: explicitly requested schema not found")
 
-    raw_items, incomplete = parse_batch_envelope(data)
+    raw_items, incomplete, incomplete_missed = parse_batch(data)
     stamp = now_utc(now)
     prepared, seen_ids = _prepare_and_validate_batch(raw_items, source, cfg.name, cfg.notes, stamp, user_validator)
 
@@ -305,7 +308,15 @@ def ingest(
         )
         if not dry_run and (stats.added or stats.updated or stats.removed_ids):
             index_warning, emitted_event_data = _write_and_sync_source(
-                store, cfg.name, cfg.reserved_sources, source, target_file, pre_stat, stats, incomplete=incomplete
+                store,
+                cfg.name,
+                cfg.reserved_sources,
+                source,
+                target_file,
+                pre_stat,
+                stats,
+                incomplete=incomplete,
+                incomplete_missed=incomplete_missed,
             )
 
     if emitted_event_data is not None:
@@ -323,6 +334,7 @@ def ingest(
         "removed": len(stats.removed_ids),
         "forgotten": stats.skipped_forgotten,
         "incomplete": incomplete,
+        **({"incomplete_missed": incomplete_missed} if incomplete_missed > 0 else {}),
         "dry_run": dry_run,
     }
     if not dry_run and index_warning:

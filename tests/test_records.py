@@ -1713,3 +1713,44 @@ def test_memories_private_modes_under_default_umask(tmp_path: Path) -> None:
         assert stat.S_IMODE((ingested / "memories" / "demo.jsonl").stat().st_mode) == 0o600
     finally:
         os.umask(prev_umask)
+
+
+def test_streaming_jsonl_incomplete_trailer_and_missed_count(brain: Store) -> None:
+    """Streaming JSONL accepts `{"incomplete": true | {"missed": N}}` trailers and preserves snapshot records."""
+    assert records.ingest(brain, "feed", b'[{"id":"old","title":"Old","text":"keep"}]', mode="snapshot")["ok"]
+
+    # Streaming JSONL with boolean incomplete trailer guards snapshot removals.
+    stream_bool = b'{"id":"new","title":"New","text":"fresh"}\n{"incomplete":true}\n'
+    items, inc, missed = records.parse_batch(stream_bool)
+    assert ([it["id"] for it in items], inc, missed) == (["new"], True, 0)
+    res_bool = records.ingest(brain, "feed", stream_bool, mode="snapshot")
+    assert (res_bool["added"], res_bool["removed"], res_bool["incomplete"]) == (1, 0, True)
+    assert "incomplete_missed" not in res_bool
+
+    # Streaming JSONL with counted missed trailer propagates `incomplete_missed` to output and event.
+    stream_cnt = b'{"id":"two","title":"Two","text":"ok"}\n{"incomplete":{"missed":3}}\n'
+    items2, inc2, missed2 = records.parse_batch(stream_cnt)
+    assert ([it["id"] for it in items2], inc2, missed2) == (["two"], True, 3)
+    res_cnt = records.ingest(brain, "feed", stream_cnt, mode="upsert")
+    assert (res_cnt["added"], res_cnt["incomplete"], res_cnt["incomplete_missed"]) == (1, True, 3)
+    ev_rows = events.list_events(brain, "fixture", kind="records.ingested")
+    assert ev_rows["items"][-1]["data"]["incomplete"] is True
+    assert ev_rows["items"][-1]["data"]["incomplete_missed"] == 3
+
+    # Single-line trailer with zero records (both missed>0 and false) and envelope missed object.
+    assert records.parse_batch(b'{"incomplete":{"missed":2}}\n') == ([], True, 2)
+    assert records.parse_batch(b'{"incomplete":false}\n') == ([], False, 0)
+    assert records.parse_batch(b'{"incomplete":{"missed":0}}\n') == ([], False, 0)
+    env_items, env_inc, env_missed = records.parse_batch(
+        b'{"records":[{"id":"e1","title":"E","text":"x"}],"incomplete":{"missed":4}}'
+    )
+    assert ([it["id"] for it in env_items], env_inc, env_missed) == (["e1"], True, 4)
+
+    for bad in (
+        b'{"incomplete":"yes"}\n',
+        b'{"incomplete":{"missed":-1}}\n',
+        b'{"incomplete":{"missed":true}}\n',
+        b'{"id":"a","title":"A"}\n{"incomplete":{"missed":"2"}}\n',
+    ):
+        with pytest.raises(Error, match="incomplete"):
+            records.parse_batch(bad)

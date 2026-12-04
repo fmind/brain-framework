@@ -200,6 +200,19 @@ def _collect_proxy_secrets(val: str, secret_vals: list[str]) -> None:
                 secret_vals.append(unq)
 
 
+def find_missing_env_from(store: Store, unit_env_from: Sequence[str]) -> list[str]:
+    """Return sorted `env_from` keys absent from both `.env` and the host environment (never returning values)."""
+    allowed_keys = tuple(dict.fromkeys(unit_env_from))
+    if not allowed_keys:
+        return []
+    dotenv = config.load_dotenv(store)
+    return sorted(
+        key
+        for key in allowed_keys
+        if not config.is_blocked_env_key(key) and key not in dotenv and os.environ.get(key) is None
+    )
+
+
 def _apply_env_from(store: Store, unit_env_from: Sequence[str], env: dict[str, str], secret_vals: list[str]) -> None:
     # Precedence: private .env > host env > bf.yaml env.
     allowed_keys = tuple(dict.fromkeys(unit_env_from))

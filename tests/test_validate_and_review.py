@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import engine, index, markdown, models, query, reader, records, refs, render, status, verify
+from bf import engine, index, markdown, models, query, reader, records, refs, render, review, status, verify
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, encode
 from bf.storage import Store
 
@@ -1521,4 +1521,141 @@ def test_forgotten_files_default_to_0600_and_loose_mode_warns_strict(tmp_path: P
     assert verify.validate(store, strict=True)["ok"] is False
 
     fg_path.chmod(0o600)
+    assert verify.validate(store, strict=True)["ok"] is True
+
+
+def test_review_skips_identity_aliases_opt_out_and_search_excluded_incoming(tmp_path: Path) -> None:
+    """`bf review` skips `person:`/`actor:` aliases, `review_aliases: false`, and `search.exclude` incoming memories."""
+    root = tmp_path / "rev-noise"
+    engine.init_brain(root, name="rev-noise")
+    store = Store(root)
+    store.write(
+        "bf.yaml",
+        (f"version: {FORMAT}\nname: rev-noise\nsearch:\n  exclude: [telemetry]\nloops: {{}}\n").encode(),
+    )
+    (root / "concepts" / "person-hub.md").write_text(
+        "---\n"
+        "type: concept\n"
+        "status: stable\n"
+        "updated: 2026-11-01\n"
+        "entity: person:alice\n"
+        "aliases: [actor:alice, urn:person:alice]\n"
+        "---\n# Alice\n",
+        encoding="utf-8",
+    )
+    (root / "concepts" / "opt-out-hub.md").write_text(
+        "---\n"
+        "type: concept\n"
+        "status: stable\n"
+        "updated: 2026-11-01\n"
+        "aliases: [repo:acme/app]\n"
+        "review_aliases: false\n"
+        "---\n# Opt-out Hub\n",
+        encoding="utf-8",
+    )
+    (root / "projects" / "tracked-repo.md").write_text(
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\naliases: [repo:acme/app]\n---\n# Tracked Repo\n",
+        encoding="utf-8",
+    )
+    (root / "projects" / "only-excluded.md").write_text(
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\naliases: [repo:acme/noisy]\n---\n# Only Excluded\n",
+        encoding="utf-8",
+    )
+    (root / "projects" / "direct-cite.md").write_text(
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\nlinks:\n  - telemetry:t1\n---\n# Direct Cite\n",
+        encoding="utf-8",
+    )
+    t_ing = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+    assert records.ingest(
+        store,
+        "issues",
+        encode(
+            [
+                {
+                    "id": "i1",
+                    "title": "Issue 1",
+                    "text": "updated",
+                    "updated": "2026-11-10T12:00:00Z",
+                    "links": ["person:alice", "actor:alice", "urn:person:alice", "repo:acme/app"],
+                }
+            ]
+        ),
+        now=t_ing,
+    )["ok"]
+    assert records.ingest(
+        store,
+        "telemetry",
+        encode(
+            [
+                {
+                    "id": "t1",
+                    "title": "Telemetry 1",
+                    "text": "noise",
+                    "updated": "2026-11-10T12:00:00Z",
+                    "links": ["repo:acme/noisy"],
+                }
+            ]
+        ),
+        now=t_ing,
+    )["ok"]
+    assert engine.build(store)["ok"]
+
+    now_rev = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+    for use_fallback in (False, True):
+        if use_fallback:
+            (root / ".bf" / "cache" / index.INDEX_NAME).unlink()
+        rev = review.review(store, now=now_rev)
+        stale_refs = {item["ref"] for item in rev["stale"]}
+        assert "concepts/person-hub.md" not in stale_refs
+        assert "concepts/opt-out-hub.md" not in stale_refs
+        assert "projects/only-excluded.md" not in stale_refs
+        assert "projects/tracked-repo.md" in stale_refs
+        assert "projects/direct-cite.md" in stale_refs
+
+
+def test_check_warns_on_unused_schema_and_retired_summary_frontmatter(tmp_path: Path) -> None:
+    """`bf check` warns on unused `schemas/*.json` (scope=all) and retired `summary:` without `description:`."""
+    root = tmp_path / "check-warns"
+    engine.init_brain(root, name="check-warns")
+    store = Store(root)
+    store.write("schemas/orphan.json", OBJ_SCHEMA)
+    store.write("schemas/mapped.json", OBJ_SCHEMA)
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: check-warns\n"
+            "loops:\n"
+            "  feed-2026:\n"
+            "    run: [echo, '[]']\n"
+            "    ingest:\n"
+            "      source: feed-2026\n"
+            "      schema: mapped\n"
+        ).encode(),
+    )
+    (root / "concepts" / "legacy.md").write_text(
+        "---\ntype: concept\nstatus: stable\nsummary: Legacy summary\n---\n# Legacy\n",
+        encoding="utf-8",
+    )
+    assert engine.build(store)["ok"]
+
+    res_all = verify.validate(store)
+    assert res_all["ok"] is True
+    assert any("schemas/orphan.json" in p and "unused schema" in p for p in res_all["problems"])
+    assert not any("schemas/mapped.json" in p for p in res_all["problems"])
+    assert any("concepts/legacy.md" in p and "retired 'summary'" in p for p in res_all["problems"])
+    assert verify.validate(store, strict=True)["ok"] is False
+
+    # `--only notes` skips the unused-schema warning while still catching retired `summary:`.
+    res_notes = verify.validate(store, only="notes")
+    assert not any("schemas/orphan.json" in p for p in res_notes["problems"])
+    assert any("concepts/legacy.md" in p and "retired 'summary'" in p for p in res_notes["problems"])
+
+    # Fixing both makes `bf check --strict` clean.
+    (root / "schemas" / "orphan.json").unlink()
+    (root / "concepts" / "legacy.md").write_text(
+        "---\ntype: concept\nstatus: stable\ndescription: Current description\n---\n# Legacy\n",
+        encoding="utf-8",
+    )
+    assert engine.build(store)["ok"]
     assert verify.validate(store, strict=True)["ok"] is True

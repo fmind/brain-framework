@@ -292,7 +292,8 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str, _extra: list[str], _has_
         args.target,
         fmt=args.format,
         max_bytes=args.max_bytes,
-        warn_raw_trunc=args.format == "raw",
+        warn_raw_trunc=args.format in {"raw", "text"},
+        color=use_color(args),
     )
     if isinstance(res_r, str):
         write_text(res_r)

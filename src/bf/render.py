@@ -22,6 +22,9 @@ from bf.render_text import (
     format_query_text as format_query_text,
 )
 from bf.render_text import (
+    format_read_text as format_read_text,
+)
+from bf.render_text import (
     format_review_text as format_review_text,
 )
 
@@ -56,7 +59,12 @@ def _format_run_detail(last_run: Mapping[str, Any], *, compact: bool = False) ->
             if (val := last_run.get(key))
         )
         total = printable(str(last_run.get("records") or 0))[:16]
-        inc = " [incomplete]" if last_run.get("incomplete") else ""
+        missed = last_run.get("incomplete_missed")
+        inc = (
+            f" [incomplete: {missed} missed]"
+            if last_run.get("incomplete") and type(missed) is int and missed > 0
+            else (" [incomplete]" if last_run.get("incomplete") else "")
+        )
         if diffs:
             return (f"{diffs} · {total} records{inc}") if compact else f"{diffs} ({total} total){inc}"
         return f"{total} unchanged{inc}"
@@ -106,6 +114,10 @@ def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None) -> str
     if "events_missed" in reasons or ev_m:
         return f"{pool_tag}missed {ev_m} compacted event(s)"
     if "degraded" in reasons:
+        lr = entry.get("last_run")
+        missed = lr.get("incomplete_missed") if isinstance(lr, Mapping) else None
+        if type(missed) is int and missed > 0:
+            return f"{pool_tag}degraded (incomplete: {missed} missed)"
         return f"{pool_tag}degraded (incomplete collection)"
     if "overdue" in reasons:
         return f"{pool_tag}overdue schedule"

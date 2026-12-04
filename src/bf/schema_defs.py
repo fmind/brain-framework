@@ -235,6 +235,7 @@ _RECORD_PROPS: dict[str, Any] = {
     "updated": _desc({"type": "string", "minLength": 10, "pattern": _ISO_DT}, "Last-updated ISO date/timestamp."),
     "ingested_at": _desc({"type": "string", "minLength": 10, "pattern": _ISO_DT}, "UTC ingestion timestamp."),
     "stale_after": _desc({"anyOf": _STALE_ANY}, "Review freshness threshold (explicit duration like 90d or ISO date)."),
+    "review_aliases": _desc(_BOOL, "Set false on hub notes to skip incoming alias matching in bf review."),
     "tags": _desc(_TAG_ITEMS, "Unique tags without whitespace or slashes."),
     "aliases": _desc(_arr(_str(1024, min_len=1), max_items=200), "Alternate identifiers resolved by bf read/review."),
     "attributes": _desc({"type": "object"}, "Optional sensor-specific domain attributes."),

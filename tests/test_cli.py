@@ -923,3 +923,83 @@ def test_cli_state_show_read_only_and_exit_codes(tmp_path: Path, capsys: pytest.
     st_file.chmod(0o600)
     assert cli.run(["state", "show", "alpha", "--brain", str(b)]) == 1
     assert "expected a JSON object" in capsys.readouterr().err
+
+
+def test_cli_read_format_text_and_max_bytes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`bf read --format text` renders notes, `#anchor` sections, memory records, and attachments within `--max-bytes`."""
+    b = tmp_path / "read-text"
+    assert cli.run(["init", str(b), "--name", "read-text"]) == 0
+    capsys.readouterr()
+
+    (b / "concepts" / "guide.md").write_text(
+        "---\n"
+        "type: guide\n"
+        "status: stable\n"
+        "updated: 2026-12-01\n"
+        "tags: [alpha, beta]\n"
+        "url: https://example.test/guide\n"
+        "---\n"
+        "# Guide Title\n\n"
+        "Intro paragraph.\n\n"
+        "## Details {#details}\n\n"
+        "Detailed section text.\n",
+        encoding="utf-8",
+    )
+    bundle = b / "actions" / "demo-bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "index.md").write_text(
+        "---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# Bundle\n", encoding="utf-8"
+    )
+    (bundle / "notes.txt").write_text("Raw attachment body.\n", encoding="utf-8")
+    assert cli.run(["build", "--brain", str(b)]) == 0
+    capsys.readouterr()
+
+    rec_file = tmp_path / "memos.json"
+    rec_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "m1",
+                    "title": "Memo One",
+                    "text": "Memory body text.",
+                    "tags": ["ops"],
+                    "url": "https://example.test/m1",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert cli.run(["ingest", "memos", "--input", str(rec_file), "--brain", str(b)]) == 0
+    capsys.readouterr()
+
+    assert cli.run(["read", "concepts/guide.md", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    note_out = capsys.readouterr().out
+    assert "Guide Title  concepts/guide.md" in note_out
+    assert "kind=note  type=guide  status=stable  updated=2026-12-01  tags=alpha,beta" in note_out
+    assert "url=https://example.test/guide" in note_out
+    assert "Intro paragraph." in note_out
+
+    assert cli.run(["read", "concepts/guide.md#details", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    sec_out = capsys.readouterr().out
+    assert "Details  concepts/guide.md#details" in sec_out
+    assert "Detailed section text." in sec_out
+
+    assert cli.run(["read", "actions/demo-bundle/notes.txt", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    file_out = capsys.readouterr().out
+    assert "actions/demo-bundle/notes.txt" in file_out
+    assert "Raw attachment body." in file_out
+
+    assert cli.run(["read", "memos:m1", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    rec_out = capsys.readouterr().out
+    assert "Memo One  memos:m1" in rec_out
+    assert "kind=memory" in rec_out
+    assert "tags=ops" in rec_out
+    assert "Memory body text." in rec_out
+
+    assert (
+        cli.run(["read", "concepts/guide.md", "--format", "text", "--max-bytes", "32", "--no-color", "--brain", str(b)])
+        == 0
+    )
+    cap = capsys.readouterr()
+    assert len(cap.out.encode("utf-8")) <= 32
+    assert "truncated output to 32 bytes" in cap.err

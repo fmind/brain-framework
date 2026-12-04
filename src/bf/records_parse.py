@@ -9,19 +9,26 @@ from bf import models, refs
 from bf.models import DEFAULT_NOTES, Error, clean, decode, encode, sanitize_record_strings
 
 
-def _parse_envelope_dict(whole: dict[str, Any], label: str) -> tuple[list[dict[str, Any]], bool]:
+def _parse_incomplete_flag(inc: object, label: str) -> tuple[bool, int]:
+    if isinstance(inc, dict) and set(inc) == {"missed"} and type(m := inc["missed"]) is int and m >= 0:
+        return m > 0, m
+    if inc is None or isinstance(inc, bool):
+        return bool(inc), 0
+    raise Error(f"{label}.incomplete: expected a boolean or {{'missed': non-negative integer}}")
+
+
+def _parse_envelope_dict(whole: dict[str, Any], label: str) -> tuple[list[dict[str, Any]], bool, int]:
+    if "id" not in whole and set(whole) == {"incomplete"}:
+        inc_flag, missed = _parse_incomplete_flag(whole.get("incomplete"), label)
+        return [], inc_flag, missed
     if "records" not in whole or "id" in whole:
-        return [dict(whole)], False
+        return [dict(whole)], False, 0
     if extra := sorted(set(whole) - {"records", "incomplete"}):
         raise Error(f"{label}: unknown batch envelope keys {', '.join(extra)}")
     if not isinstance(recs := whole["records"], list) or not all(isinstance(x, dict) for x in recs):
         raise Error(f"{label}.records: expected a JSON array of record objects")
-    inc = whole.get("incomplete")
-    if isinstance(inc, dict) and set(inc) == {"missed"} and type(m := inc["missed"]) is int and m >= 0:
-        return [dict(x) for x in recs], m > 0
-    if inc is None or isinstance(inc, bool):
-        return [dict(x) for x in recs], bool(inc)
-    raise Error(f"{label}.incomplete: expected a boolean or {{'missed': non-negative integer}}")
+    inc_flag, missed = _parse_incomplete_flag(whole.get("incomplete"), label)
+    return [dict(x) for x in recs], inc_flag, missed
 
 
 def _try_decode_whole_object(text: str, label: str) -> dict[str, Any] | None:
@@ -34,8 +41,8 @@ def _try_decode_whole_object(text: str, label: str) -> dict[str, Any] | None:
     return whole if isinstance(whole, dict) else None
 
 
-def parse_batch_envelope(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]], bool]:
-    """Parse a JSON array, `{"records": [...], "incomplete"?}` envelope, single object, or JSONL."""
+def parse_batch(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]], bool, int]:
+    """Parse JSON array, `{"records": [...], "incomplete"?}` envelope, single object, or streaming JSONL with `{"incomplete": ...}` trailer."""
     if len(data) > models.MAX_BATCH:
         raise Error(f"{label} exceeds {models.MAX_BATCH} bytes; split the batch")
     try:
@@ -43,20 +50,34 @@ def parse_batch_envelope(data: bytes, label: str = "input") -> tuple[list[dict[s
     except UnicodeDecodeError as error:
         raise Error(f"{label} is not valid UTF-8") from error
     if not text:
-        return [], False
+        return [], False, 0
     if text.startswith("["):
         if not isinstance(parsed := decode(text, label), list) or not all(isinstance(x, dict) for x in parsed):
             raise Error(f"{label}: expected a JSON array of record objects")
-        return [dict(x) for x in parsed], False
+        return [dict(x) for x in parsed], False, 0
     if text.startswith("{") and (whole := _try_decode_whole_object(text, label)) is not None:
         return _parse_envelope_dict(whole, label)
     items: list[dict[str, Any]] = []
+    incomplete = False
+    missed_total = 0
     for num, ln in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
         if stripped := ln.strip():
-            if not isinstance(parsed := decode(stripped, f"{label} line {num}"), dict):
-                raise Error(f"{label} line {num}: expected a JSON object")
-            items.append(dict(parsed))
-    return items, False
+            line_lbl = f"{label} line {num}"
+            if not isinstance(parsed := decode(stripped, line_lbl), dict):
+                raise Error(f"{line_lbl}: expected a JSON object")
+            if "id" not in parsed and set(parsed) == {"incomplete"}:
+                line_inc, line_missed = _parse_incomplete_flag(parsed.get("incomplete"), line_lbl)
+                incomplete = incomplete or line_inc
+                missed_total += line_missed
+            else:
+                items.append(dict(parsed))
+    return items, incomplete, missed_total
+
+
+def parse_batch_envelope(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]], bool]:
+    """Parse a JSON array, `{"records": [...], "incomplete"?}` envelope, single object, or JSONL."""
+    items, incomplete, _ = parse_batch(data, label)
+    return items, incomplete
 
 
 def _unpack_link_dict(

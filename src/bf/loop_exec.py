@@ -88,6 +88,15 @@ def _build_state_doc(
 ) -> tuple[dict[str, Any], bool]:
     advance_watermark = ok and not is_incomplete
     last_ok = started_iso if advance_watermark else str(latest.get("last_success") or "")
+    has_change = (
+        ok
+        and isinstance(safe_sum, Mapping)
+        and any(
+            type(val := safe_sum.get(k)) is int and val > 0
+            for k in ("added", "updated", "removed", "emitted", "written")
+        )
+    )
+    last_change = ended_iso if has_change else str(latest.get("last_change") or "")
     last_sched = started_iso if advance_watermark and trigger == "schedule" else str(latest.get("last_scheduled") or "")
     sched_last = dict(latest.get("schedule_last") or {}) if isinstance(latest.get("schedule_last"), dict) else {}
     if advance_watermark and schedule_keys:
@@ -115,6 +124,7 @@ def _build_state_doc(
         "last_schedule_end": last_sched_end,
         "last_event_end": last_ev_end,
         "last_success": last_ok,
+        "last_change": last_change,
         "last_scheduled": last_sched,
         "schedule_last": sched_last,
         "event_seq": seq,
@@ -301,12 +311,13 @@ def execute_one_loop(
     eff_missed = events_missed or (state.int_field(state_doc, "pending_events_missed") if trigger == "manual" else 0)
     resolved_run, ingest_src, ingest_mode, ingest_schema, timeout = resolve_loop(store, loop, cfg.reserved_sources)
 
+    win_start_iso = now_utc(win_start)
     argv, env, stdin_bytes, secret_vals = prepare_unit(
         store,
         loop.name,
         resolved_run,
         run_id,
-        now_utc(win_start),
+        win_start_iso,
         end_iso=started_iso,
         trigger=trigger,
         events=events,
@@ -319,7 +330,18 @@ def execute_one_loop(
     )
     if dry_run:
         ing = {"ingest": {"source": ingest_src, "mode": ingest_mode, "schema": ingest_schema}} if ingest_src else {}
-        return {"loop": loop.name, "run": run_id, "status": "dry_run", "trigger": trigger, "argv": argv, **ing}
+        missing_env = proc.find_missing_env_from(store, loop.env_from)
+        return {
+            "loop": loop.name,
+            "run": run_id,
+            "status": "dry_run",
+            "trigger": trigger,
+            "argv": argv,
+            "window": {"start": win_start_iso, "end": started_iso},
+            "env_keys": sorted(env),
+            **({"missing_env_from": missing_env} if missing_env else {}),
+            **ing,
+        }
 
     with loop_lock(store, loop.name, wait=0.05):
         t0, summary, err_msg, err_txt, recorded = time.monotonic(), {}, "", "", False
