@@ -4,6 +4,17 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.2.0](https://github.com/fmind/brain-framework/releases/tag/v35.2.0) - 2026-12-04
+
+### Added
+
+- **Public confined I/O and harness-agnostic loop runner helpers (`bf.safe_io` and `bf.runner`)**: added `bf.safe_io` (`parse_frontmatter`, `read_confined_bytes`, `read_confined_text`, `open_private_dir_fd`, `write_atomic_bytes`, `read_private_json`, `write_private_json`, `private_lock`) for safe symlink-free reads and atomic owner-only state persistence, and `bf.runner` (`parse_duration`, `parse_invocation_stdin`, `read_invocation_stdin`, `resolve_state_dir`, `render_prompt_template`, `ThreadStore`, `run_subprocess_bounded`) so brain agents and routines share standard `BF_*` invocation parsing, bounded subprocess capture, and private thread-state locking without duplicating boilerplate.
+
+### Fixed
+
+- **Trim long Markdown task items at word boundaries**: `_truncate_task_text()` in `bf.markdown_syntax` now preserves whole words when capping compiled task items at 512 characters (falling back to a hard slice only when no whitespace precedes the limit), avoiding mid-word chops in `bf review` and `_notes.jsonl`.
+- **Default `memories/` writes to owner-only permissions and warn on loose `memories/*.forgotten` files**: `Store.write_atomic()` now defaults `memories/*` writes to `0600` files inside `0700` directories even when callers omit explicit modes, and `bf check` now emits a `memory` warning whenever a `memories/*.forgotten` file is not owned by the effective user or grants group/other permissions (`0600`).
+
 ## [v35.1.2](https://github.com/fmind/brain-framework/releases/tag/v35.1.2) - 2026-12-04
 
 ### Fixed
