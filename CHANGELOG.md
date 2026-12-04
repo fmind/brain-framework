@@ -4,6 +4,19 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.3.0](https://github.com/fmind/brain-framework/releases/tag/v35.3.0) - 2026-12-04
+
+### Added
+
+- **Streaming JSONL `incomplete` trailers and missed-item counts (`bf ingest`, `bf status`)**: `bf ingest` now accepts streaming JSONL batches ending with a standalone `{"incomplete": true | {"missed": N}}` trailer (in addition to single-object batch envelopes), propagates `incomplete_missed` into ingestion results, `records.ingested` events, `last_run`, and `bf status` degraded attention/detail lines while preserving existing snapshot records.
+- **Calm human text output for `bf read` (`--format text`)**: `bf read` now supports `--format text` across notes, `#anchor` sections, memory records, and bundle attachments while honoring `--max-bytes` and `--no-color`.
+- **Richer loop diagnostics (`bf run --dry-run`, `last_change`, `bf check`)**: `bf run --dry-run` now reports the resolved `window` (`start`/`end`), redacted `env_keys`, and any `missing_env_from` keys; loop state and `bf status --loops` now persist `last_change` on data-changing runs; and `bf check` now warns on unused `schemas/<name>.json` files (full scope) and retired `summary:` note frontmatter without `description:`.
+- **Lower `bf review` staleness noise**: `bf review` now skips incoming `newer_evidence` matches from `person:`/`actor:` identity aliases, notes declaring `review_aliases: false` (added to the published `record` JSON Schema), and incoming memories from `search.exclude` sources across both the SQLite index and JSONL fallback paths while keeping direct citations intact.
+
+### Fixed
+
+- **Complete suspend/wake recovery for scheduled loops and daemons (`bf watch`, `bf run --failed`)**: `select_failed_loops()` now runs failed scheduled loops with `trigger="schedule"` (advancing `schedule_last` and `last_scheduled` so recovered loops clear `overdue` and do not double-run immediately), `bf watch` now wakes sleeping `DaemonStream` retry backoffs on `watch.wake` and resets backoff to `1s`, and transient tick errors right after wake preserve `wake_retry` instead of dropping the recovery pass.
+
 ## [v35.2.0](https://github.com/fmind/brain-framework/releases/tag/v35.2.0) - 2026-12-04
 
 ### Added
