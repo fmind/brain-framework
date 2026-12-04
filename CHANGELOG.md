@@ -4,6 +4,12 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v35.1.1](https://github.com/fmind/brain-framework/releases/tag/v35.1.1) - 2026-12-04
+
+### Fixed
+
+- **Exclude `rel=related-to` navigation links from `bf review` `newer_evidence` staleness**: `bf review` now skips outgoing and incoming `rel=related-to` links across both the SQLite index path and the JSONL fallback so routine cross-navigation links do not cascade `newer_evidence` staleness, while `bf query --links-to` and `bf check` continue indexing and validating them; also documented `bf run --failed --dry-run` in `skills/bf/SKILL.md`.
+
 ## [v35.1.0](https://github.com/fmind/brain-framework/releases/tag/v35.1.0) - 2026-12-01
 
 ### Added
