@@ -295,6 +295,17 @@ def _handle_heading(tokens: list[Any], idx: int, state: _BodyWalkState, path: st
         state.plain_lines.append(title)
 
 
+def _truncate_task_text(text: str, limit: int = 512) -> str:
+    """Trim task text to at most `limit` characters without chopping mid-word when whitespace exists."""
+    cleaned = text.strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    if cleaned[limit].isspace():
+        return cleaned[:limit].rstrip()
+    parts = cleaned[:limit].rsplit(None, 1)
+    return parts[0] if len(parts) == 2 and parts[0] else cleaned[:limit]
+
+
 def _handle_inline(tok: Any, state: _BodyWalkState, path: str) -> None:
     children = list(tok.children or ())
     for fn_ref in _FOOTNOTE_REF.finditer(tok.content or ""):
@@ -307,7 +318,7 @@ def _handle_inline(tok: Any, state: _BodyWalkState, path: str) -> None:
         and not state.list_item_stack[-1][0]
         and has_plain_box
         and (tm := _TASK.match(text))
-        and (t_body := tm[2].strip()[:512])
+        and (t_body := _truncate_task_text(tm[2]))
     ):
         task_obj: dict[str, Any] = {"text": t_body, "done": tm[1] != " ", "section": state.cur_sec, "meta": tail_meta}
         state.list_item_stack[-1][0] = True

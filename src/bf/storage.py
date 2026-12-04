@@ -145,10 +145,12 @@ class Store:
         self, name: str, data: bytes, *, mode: int | None = None, dir_mode: int | None = None, durable: bool = True
     ) -> None:
         """Write `data` to a temporary sibling and replace `name` atomically."""
-        eff_mode = (0o600 if self._private else 0o644) if mode is None else mode
+        is_mem = name.startswith("memories/")
+        eff_mode = (0o600 if self._private or is_mem else 0o644) if mode is None else mode
+        eff_dir_mode = (0o700 if is_mem and not self._private else None) if dir_mode is None else dir_mode
         if self._private and (eff_mode & 0o077):
             raise Error(f"{name}: private store files require mode 600")
-        with self.parent(name, create=True, dir_mode=dir_mode) as (parent, leaf):
+        with self.parent(name, create=True, dir_mode=eff_dir_mode) as (parent, leaf):
             tmp = ".write-" + os.urandom(16).hex()
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, eff_mode, dir_fd=parent)
             try:

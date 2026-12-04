@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import closing
 from typing import Any
 
@@ -183,6 +184,13 @@ def _check_forgotten_file(
         return
     try:
         forgotten_map.setdefault(src, set()).update(f"{src}:{fid}" for fid in records.forgotten_ids(store, src))
+        with store.open_for_reads(rec_path) as (_, info):
+            if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+                issues.add(
+                    issues.warnings,
+                    "memory",
+                    f"{rec_path}: warning: permissions should be 0600 (run chmod 600 {rec_path})",
+                )
     except Error as err:
         issues.add(issues.errors, "memory", str(err))
 

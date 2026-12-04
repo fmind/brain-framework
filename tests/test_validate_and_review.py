@@ -1500,3 +1500,25 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert plain_b == b"line1\nline2\n"
     tty_b = render.paint_frame("line1\nline2\n", tty=True)
     assert tty_b == b"\033[Hline1\033[K\nline2\033[K\033[J"
+
+
+def test_forgotten_files_default_to_0600_and_loose_mode_warns_strict(tmp_path: Path) -> None:
+    root = tmp_path / "perm-brain"
+    engine.init_brain(root, name="perm-brain")
+    store = Store(root)
+    store.write("memories/feed.forgotten", b"item-1\n")
+    fg_path = root / "memories" / "feed.forgotten"
+    assert (root / "memories").stat().st_mode & 0o777 == 0o700
+    assert fg_path.stat().st_mode & 0o777 == 0o600
+    engine.build(store)
+    assert verify.validate(store, strict=True)["ok"] is True
+
+    fg_path.chmod(0o644)
+    loose = verify.validate(store)
+    assert loose["ok"] is True
+    assert loose["summary"]["warnings"] == 1
+    assert any("memories/feed.forgotten" in p and "0600" in p for p in loose["problems"])
+    assert verify.validate(store, strict=True)["ok"] is False
+
+    fg_path.chmod(0o600)
+    assert verify.validate(store, strict=True)["ok"] is True

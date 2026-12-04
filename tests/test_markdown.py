@@ -650,3 +650,24 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     assert len(spec_links) == 1
     assert spec_links[0]["section"] == "spec"
     assert "Continued after blanks" in reg_comp["text"]
+
+
+def test_task_text_truncates_on_word_boundaries() -> None:
+    prose = ("alpha beta gamma delta epsilon zeta " * 20).strip()
+    assert len(prose) > 512
+    exact = ("word " * 102 + "ab")[:512]
+    unbroken = "x" * 600
+    raw = (
+        "---\ntype: project\nstatus: active\n---\n\n# Tasks\n\n"
+        f"- [ ] {prose}\n"
+        f"- [ ] {exact} trailing\n"
+        f"- [ ] {unbroken}\n"
+    ).encode()
+    compiled = markdown.compile_note("projects/long-tasks.md", raw, brain_name="demo")
+    t_prose, t_exact, t_unbroken = (task["text"] for task in compiled["tasks"])
+    assert len(t_prose) <= 512
+    assert prose.startswith(t_prose)
+    assert prose[len(t_prose)].isspace()
+    assert t_exact == exact.rstrip()
+    assert len(t_unbroken) == 512
+    assert t_unbroken == "x" * 512
