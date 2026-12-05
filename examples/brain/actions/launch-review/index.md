@@ -1,6 +1,6 @@
 ---
 type: action
-status: active
+status: open
 created: 2026-09-26
 updated: 2026-09-27
 tags: [launch, review]

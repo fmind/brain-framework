@@ -101,9 +101,9 @@ Output:
 ```text
 Query (fts5): 2 result(s) for 'product page'
 
-  projects/launch.md#decision  Launch site
+  projects/launch.md#decision  Launch site  [active, 2026-11-15]
     Launch site Decision Ship one product page first (brief).
-  workspace:brief  Website brief
+  workspace:brief  Website brief  [2026-11-10]
     Start with one clear product page before signup.
 
 Review: brain  [STALE (1)]
@@ -154,16 +154,17 @@ See the full layout and runtime folders (`memories/`, `logs/`, `.bf/`) in the [r
 Brain Framework works with Claude Code, Codex, GitHub Copilot, Antigravity, Gemini CLI, OpenCode, and any terminal agent without running an MCP server.
 
 - **Inside a brain**: Agents read the folder's `AGENTS.md`, check health and stale notes, edit Markdown directly, and verify changes with `bf build` and `bf check`.
-- **From any repository**: Export `BF_BRAIN` to point to your brain folder and install the optional [`/bf` skill](https://github.com/fmind/brain-framework/blob/main/skills/bf/SKILL.md) with `npx skills add fmind/brain-framework --skill bf`.
+- **From any repository**: Export `BF_BRAIN` to point to your brain folder and install the optional [`/bf` skill](https://github.com/fmind/brain-framework/blob/main/skills/bf/SKILL.md) pinned to your `bf` release tag (see [Getting started](https://fmind.github.io/brain-framework/getting-started/#5-connect-your-ai-coding-agent)).
 
 A typical read-only lookup from another repository:
 
 ```bash
-bf status --format text                     # Orient: health, counts, and attention items
-bf query "product page" --kind note         # Search curated notes first
-bf read "projects/launch.md#decision"       # Load one cited section without extra noise
-bf query --links-to "workspace:brief"       # Follow backlinks to every citing note
-bf review --format text                     # Spot stale decisions and open tasks
+bf status --format text                             # Orient: counts, attention, and scope (--loops for all)
+bf query "product page" --kind note --format text   # Search curated notes first (shows [status, date])
+bf read "projects/launch.md#decision" --format text # Jump straight to the #anchor hit (lossless Markdown)
+bf read projects/launch.md --outline --format text  # Or inspect heading sizes first on unfamiliar notes
+bf query --links-to "workspace:brief" --format text # Follow backlinks to every citing note
+bf review --format text                             # Spot stale decisions and open tasks
 ```
 
 ## Run continuous loops and always-on agents

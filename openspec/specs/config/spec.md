@@ -56,7 +56,7 @@ Full config keys live in [bf.schema.json](../../../docs/bf.schema.json) and [ref
 Loop environments MUST merge in the 5-tier order above with owner-only `.env` protection.
 
 - **Problem**: global `.env` loading silently leaks credentials across unrelated loops.
-- **Solution**: load `.env` (`0600`, cap in [storage](../storage/spec.md)) only for `env_from:` keys while protecting `BF_*` and `C.UTF-8`.
+- **Solution**: load `.env` (`0600`, cap in [storage](../storage/spec.md)) only for `env_from:` keys while protecting `BF_*`, `C.UTF-8`, and blocking `UV_*`/`PIP_*` and loader/proxy overrides. Set `env:` keys to `""` to unset inherited host variables.
 
 #### Scenario: Unallowlisted `.env` secret withheld
 

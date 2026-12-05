@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import nullcontext, suppress
+from typing import Any
 
 from bf.models import NOTES_FILE, Error
 from bf.storage import Store, open_regular, private_dir, writer
@@ -14,7 +15,7 @@ from bf.storage import Store, open_regular, private_dir, writer
 CACHE_PARTS = (".bf", "cache")
 INDEX_NAME = "index.sqlite3"
 CORPUS_LOCK = "corpus.lock"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _CORRUPT_CODES = frozenset({11, 24, 26})  # SQLITE_CORRUPT, SQLITE_FORMAT, SQLITE_NOTADB
 _EXPECTED_TABLES = frozenset({"meta", "sources", "records", "aliases", "links", "fts"})
 _ALLOWED_PLAIN_TABLES = frozenset(
@@ -69,7 +70,6 @@ CREATE TABLE IF NOT EXISTS aliases (
     ref TEXT NOT NULL,
     PRIMARY KEY (alias, ref)
 );
-CREATE INDEX IF NOT EXISTS idx_aliases_alias ON aliases(alias);
 CREATE INDEX IF NOT EXISTS idx_aliases_ref ON aliases(ref);
 CREATE TABLE IF NOT EXISTS links (
     src_ref TEXT NOT NULL,
@@ -191,6 +191,8 @@ def _connect_rw(store: Store, brain_name: str) -> tuple[sqlite3.Connection, bool
                 rebuilt = row is None or str(row[0]) != brain_name
             if rebuilt:
                 con.executescript(_DROP_ALL)
+                con.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                con.execute("VACUUM")
                 con.executescript(_DDL)
                 with con:
                     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('brain', ?)", (brain_name,))
@@ -357,6 +359,24 @@ def open_with_freshness(
         checked_keys = ({"_notes"} if include_notes else set()) | src_set
         extra_deleted = any(k in all_indexed and k not in desired for k in checked_keys)
     return con, fresh_meta, stale_buckets, bool(stale_buckets) or extra_deleted
+
+
+SQL_CHUNK_SIZE = 500
+
+
+def iter_sql_chunks(
+    con: sqlite3.Connection,
+    sql_prefix: str,
+    items: Sequence[str],
+    *,
+    head_params: Sequence[Any] = (),
+    chunk_size: int = SQL_CHUNK_SIZE,
+) -> Iterator[tuple[Any, ...]]:
+    """Execute a chunked `IN (?, ...)` query safely within SQLite's bind-parameter limit."""
+    for i in range(0, len(items), chunk_size):
+        chunk = items[i : i + chunk_size]
+        ph = ", ".join("?" for _ in chunk)
+        yield from con.execute(f"{sql_prefix}({ph})", [*head_params, *chunk])
 
 
 def is_stale(

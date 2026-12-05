@@ -63,6 +63,20 @@ def tail_lines(lines: Sequence[bytes], max_lines: int, budget: int) -> list[byte
     return kept
 
 
+def pread_exact(fd: int, length: int, offset: int) -> bytes:
+    """Read up to `length` bytes from `fd` at `offset`, looping across short POSIX `os.pread` returns."""
+    chunks: list[bytes] = []
+    rem, pos = length, offset
+    while rem > 0:
+        piece = os.pread(fd, min(rem, 1 << 20), pos)
+        if not piece:
+            break
+        chunks.append(piece)
+        pos += len(piece)
+        rem -= len(piece)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
 def read_fd(fd: int, name: str, limit: int, *, private: bool = False) -> bytes:
     """Read up to `limit` bytes from an already-opened regular-file descriptor and close it."""
     try:
@@ -197,9 +211,11 @@ def remove_tree_fd(dir_fd: int, name: str, depth: int = 0) -> None:
             os.rmdir(entry.name, dir_fd=dir_fd)
 
 
-def iter_lines_fd(fd: int, name: str, limit: int, *, private: bool = False) -> Generator[tuple[int, bytes]]:
+def iter_lines_fd(
+    fd: int, name: str, limit: int, *, private: bool = False, closefd: bool = True
+) -> Generator[tuple[int, bytes]]:
     """Stream `(byte_offset, raw_line)` from `fd` enforcing regular-file checks and a `limit`-byte total cap."""
-    with os.fdopen(fd, "rb") as stream:
+    with os.fdopen(fd, "rb", closefd=closefd) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise Error(f"{name}: expected a regular file")

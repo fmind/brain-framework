@@ -10,7 +10,7 @@ from typing import Any
 
 from bf import models
 from bf.models import Error, clean, decode, encode, now_utc
-from bf.storage import Store, append_regular, private_dir, tail_lines, writer
+from bf.storage import Store, append_regular, pread_exact, private_dir, tail_lines, writer
 
 MAX_EVENTS = 10_000
 COMPACT_BYTES = 16 << 20
@@ -38,22 +38,9 @@ def _parse_event(raw: bytes) -> dict[str, Any] | None:
     return None
 
 
-def _pread_all(fd: int, length: int, offset: int) -> bytes:
-    chunks: list[bytes] = []
-    rem, pos = length, offset
-    while rem > 0:
-        piece = os.pread(fd, min(rem, 1 << 20), pos)
-        if not piece:
-            break
-        chunks.append(piece)
-        pos += len(piece)
-        rem -= len(piece)
-    return b"".join(chunks)
-
-
 def _tail_from_fd(fd: int, size: int, span: int) -> tuple[bytes, int]:
     off = max(0, size - span)
-    raw = _pread_all(fd, size - off, off)
+    raw = pread_exact(fd, size - off, off)
     return (raw.split(b"\n", 1)[1] if b"\n" in raw else b"") if off else raw, off
 
 
@@ -76,7 +63,7 @@ def _latest_seq_fd(fd: int, size: int) -> tuple[int, bool]:
 
 def _first_seq_fd(fd: int, size: int) -> int:
     min_off = max(0, size - MAX_EVENTS_FILE)
-    head = _pread_all(fd, min(size - min_off, 65536), min_off)
+    head = pread_exact(fd, min(size - min_off, 65536), min_off)
     if min_off > 0:
         head = head.split(b"\n", 1)[1] if b"\n" in head else b""
     for ln in head.splitlines():
@@ -120,55 +107,75 @@ def latest_event_seq(store: Store) -> int:
     return 0
 
 
-def read_events_meta(
+def _scan_events_backward(fd: int, size: int, floor: int) -> tuple[list[dict[str, Any]], list[int]]:
+    # Scan backward from EOF so steady-state reads stay O(delta).
+    min_off = max(0, size - MAX_EVENTS_FILE)
+    pos = size
+    carry = b""
+    rev_matched: list[dict[str, Any]] = []
+    rev_sizes: list[int] = []
+    done = False
+    while pos > min_off and not done:
+        step = min(65536, pos - min_off)
+        pos -= step
+        buf = pread_exact(fd, step, pos) + carry
+        lines = buf.splitlines()
+        if pos > min_off:
+            carry = lines[0] if lines else buf
+            lines = lines[1:]
+        else:
+            carry = b""
+            if min_off > 0 and lines:
+                lines = lines[1:]
+        for ln in reversed(lines):
+            if parsed := _parse_event(ln):
+                if int(parsed["seq"]) <= floor:
+                    done = True
+                    break
+                rev_matched.append(parsed)
+                rev_sizes.append(len(ln) + 1)
+    rev_matched.reverse()
+    rev_sizes.reverse()
+    return rev_matched, rev_sizes
+
+
+def read_events_window(
     store: Store, *, after_seq: int = 0, heal_cursor: bool = True
-) -> tuple[list[dict[str, Any]], int, int]:
-    """Read valid events from `.bf/state/events.jsonl` on a single fd, returning `(events, latest_seq, first_seq)`."""
+) -> tuple[list[dict[str, Any]], int, int, list[int]]:
+    """Read valid events from `.bf/state/events.jsonl` on one fd, returning `(events, latest_seq, first_seq, line_bytes)`."""
     with suppress(FileNotFoundError):
         st_dir = state_dir(store, create=False)
         with st_dir.open_for_reads(EVENTS_FILE) as (fd, info):
             size = info.st_size
             if size <= 0:
-                return [], 0, 0
+                return [], 0, 0, []
             latest, _ = _latest_seq_fd(fd, size)
             if latest <= 0:
-                return [], 0, 0
+                return [], 0, 0, []
             first = _first_seq_fd(fd, size) or latest
             floor = 0 if (heal_cursor and after_seq > latest) else after_seq
             if floor >= latest:
-                return [], latest, first
+                return [], latest, first, []
             if floor > 0:
-                # Scan backward from EOF so steady-state reads stay O(delta).
-                min_off = max(0, size - MAX_EVENTS_FILE)
-                pos = size
-                carry = b""
-                rev_matched: list[dict[str, Any]] = []
-                done = False
-                while pos > min_off and not done:
-                    step = min(65536, pos - min_off)
-                    pos -= step
-                    buf = _pread_all(fd, step, pos) + carry
-                    lines = buf.splitlines()
-                    if pos > min_off:
-                        carry = lines[0] if lines else buf
-                        lines = lines[1:]
-                    else:
-                        carry = b""
-                        if min_off > 0 and lines:
-                            lines = lines[1:]
-                    for ln in reversed(lines):
-                        if parsed := _parse_event(ln):
-                            seq = int(parsed["seq"])
-                            if seq <= floor:
-                                done = True
-                                break
-                            rev_matched.append(parsed)
-                rev_matched.reverse()
-                return rev_matched, latest, first
+                evs, sizes = _scan_events_backward(fd, size, floor)
+                return evs, latest, first, sizes
             tail, _ = _tail_from_fd(fd, size, MAX_EVENTS_FILE)
-            all_events = [parsed for ln in tail.splitlines() if (parsed := _parse_event(ln))]
-            return all_events, latest, first
-    return [], 0, 0
+            all_events: list[dict[str, Any]] = []
+            all_sizes: list[int] = []
+            for ln in tail.splitlines():
+                if parsed := _parse_event(ln):
+                    all_events.append(parsed)
+                    all_sizes.append(len(ln) + 1)
+            return all_events, latest, first, all_sizes
+    return [], 0, 0, []
+
+
+def read_events_meta(
+    store: Store, *, after_seq: int = 0, heal_cursor: bool = True
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Read valid events from `.bf/state/events.jsonl` on a single fd, returning `(events, latest_seq, first_seq)`."""
+    evs, latest, first, _ = read_events_window(store, after_seq=after_seq, heal_cursor=heal_cursor)
+    return evs, latest, first
 
 
 def read_events(store: Store, *, after_seq: int = 0) -> tuple[list[dict[str, Any]], int]:
@@ -192,6 +199,34 @@ def _maybe_compact_events(st_dir: Store, size_after: int, prev_seq: int, seq: in
             st_dir.write(EVENTS_FILE, b"".join(kept), mode=0o600, durable=True)
 
 
+def _scan_dedupe_lines(
+    lines: Sequence[bytes],
+    wanted_keys: set[tuple[str, str, str]],
+    ids: set[str],
+    id_needles: list[bytes] | None,
+    src_needles: list[bytes],
+    existing_by_key: dict[tuple[str, str, str], dict[str, Any]],
+) -> bool:
+    for ln in reversed(lines):
+        if id_needles is not None:
+            if not any(n in ln for n in id_needles):
+                continue
+        elif not any(s in ln for s in src_needles):
+            continue
+        if (
+            (parsed := _parse_event(ln))
+            and isinstance(pd := parsed.get("data"), dict)
+            and isinstance(mid := pd.get("id"), str)
+            and mid in ids
+        ):
+            key = (str(parsed.get("source") or ""), str(parsed.get("kind") or ""), mid)
+            if key in wanted_keys:
+                existing_by_key.setdefault(key, parsed)
+                if len(existing_by_key) == len(wanted_keys):
+                    return True
+    return False
+
+
 def _find_dedupe_hits(
     st_dir: Store, wanted_keys: set[tuple[str, str, str]]
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
@@ -202,25 +237,36 @@ def _find_dedupe_hits(
     ids = {mid for _, _, mid in wanted_keys}
     src_needles = [encode(s).rstrip(b"\n") for s in sources]
     id_needles = [encode(wid).rstrip(b"\n") for wid in ids] if len(ids) <= 16 else None
-    with suppress(FileNotFoundError):
-        tail, _ = st_dir.read_tail(EVENTS_FILE, MAX_EVENTS_FILE, label=f".bf/state/{EVENTS_FILE}")
-        for ln in reversed(tail.splitlines()):
-            if id_needles is not None:
-                if not any(n in ln for n in id_needles):
+    chunk_needles = id_needles if id_needles is not None else src_needles
+    with suppress(FileNotFoundError), st_dir.open_for_reads(EVENTS_FILE) as (fd, info):
+        size = info.st_size
+        if size <= 0:
+            return existing_by_key
+        min_off = max(0, size - MAX_EVENTS_FILE)
+        pos = size
+        carry = b""
+        while pos > min_off:
+            step = min(65536, pos - min_off)
+            pos -= step
+            buf = pread_exact(fd, step, pos) + carry
+            if pos > min_off:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    carry = buf
                     continue
-            elif not any(s in ln for s in src_needles):
+                carry = buf[:nl]
+                segment = buf[nl + 1 :]
+            else:
+                carry = b""
+                if min_off > 0:
+                    nl = buf.find(b"\n")
+                    segment = buf[nl + 1 :] if nl >= 0 else b""
+                else:
+                    segment = buf
+            if not segment or not any(n in segment for n in chunk_needles):
                 continue
-            if (
-                (parsed := _parse_event(ln))
-                and isinstance(pd := parsed.get("data"), dict)
-                and isinstance(mid := pd.get("id"), str)
-                and mid in ids
-            ):
-                key = (str(parsed.get("source") or ""), str(parsed.get("kind") or ""), mid)
-                if key in wanted_keys:
-                    existing_by_key.setdefault(key, parsed)
-                    if len(existing_by_key) == len(wanted_keys):
-                        break
+            if _scan_dedupe_lines(segment.splitlines(), wanted_keys, ids, id_needles, src_needles, existing_by_key):
+                break
     return existing_by_key
 
 
@@ -230,6 +276,7 @@ def _plan_events(
     prepared: Sequence[tuple[str, str, Any, bool]],
     *,
     ts: str,
+    return_existing: bool = False,
 ) -> tuple[list[dict[str, Any]], list[bytes], int, bool]:
     """Plan new/deduped events in one shared pass used by both locked writes and `dry_run` previews."""
     seq = prev_seq
@@ -241,7 +288,7 @@ def _plan_events(
             dk = (src, ev_k, msg_id)
             if dk in existing_by_key:
                 deduped_any = True
-                if len(prepared) == 1 and existing_by_key[dk]:
+                if return_existing and len(prepared) == 1 and existing_by_key[dk]:
                     return [existing_by_key[dk]], [], seq, True
                 continue
             existing_by_key[dk] = {}
@@ -268,6 +315,7 @@ def append_mixed_events_locked(
     prepared: Sequence[tuple[str, str, Any, bool]],
     *,
     ts: str,
+    return_existing: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Append mixed `(source, kind, safe_data, dedupe)` items in one combined dedupe scan + single durable write."""
     wanted_keys: set[tuple[str, str, str]] = {
@@ -281,7 +329,9 @@ def append_mixed_events_locked(
         prev_seq = _event_tail(st_dir)[0]
 
     existing_by_key = _find_dedupe_hits(st_dir, wanted_keys) if wanted_keys else {}
-    written_events, batch_bytes, seq, deduped_any = _plan_events(prev_seq, existing_by_key, prepared, ts=ts)
+    written_events, batch_bytes, seq, deduped_any = _plan_events(
+        prev_seq, existing_by_key, prepared, ts=ts, return_existing=return_existing
+    )
     if batch_bytes:
         size_after = append_regular(
             st_dir, EVENTS_FILE, b"".join(batch_bytes), label=f".bf/state/{EVENTS_FILE}", durable=True
@@ -299,6 +349,7 @@ def _append_events_batch(
     dry_run: bool = False,
     now: datetime | None = None,
     secrets: Collection[str] = (),
+    return_existing: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Atomically append one or more validated events to `.bf/state/events.jsonl` under `write.lock`."""
     if not entries:
@@ -329,12 +380,14 @@ def _append_events_batch(
             prev_seq = _event_tail(st_dir)[0]
             if wanted_keys:
                 existing_by_key = _find_dedupe_hits(st_dir, wanted_keys)
-        preview, _, _, deduped_any = _plan_events(prev_seq, existing_by_key, prepared, ts=ts)
+        preview, _, _, deduped_any = _plan_events(
+            prev_seq, existing_by_key, prepared, ts=ts, return_existing=return_existing
+        )
         return preview, deduped_any
 
     with writer(store):
         st_dir = state_dir(store)
-        return append_mixed_events_locked(st_dir, prepared, ts=ts)
+        return append_mixed_events_locked(st_dir, prepared, ts=ts, return_existing=return_existing)
 
 
 def append_event(
@@ -350,7 +403,14 @@ def append_event(
 ) -> tuple[dict[str, Any], bool]:
     """Append (or dry-run validate) one durable event in `.bf/state/events.jsonl`; return `(event_dict, was_deduped)`."""
     events, deduped = _append_events_batch(
-        store, source, [(kind, dict(data or {}))], dedupe=dedupe, dry_run=dry_run, now=now, secrets=secrets
+        store,
+        source,
+        [(kind, dict(data or {}))],
+        dedupe=dedupe,
+        dry_run=dry_run,
+        now=now,
+        secrets=secrets,
+        return_existing=True,
     )
     return events[0], deduped
 

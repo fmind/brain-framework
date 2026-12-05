@@ -29,6 +29,7 @@ from bf.events_log import (
     state_dir,
 )
 from bf.models import Error, InputError, clean, decode, encode, now_utc
+from bf.models import parse_iso_utc as parse_iso
 from bf.storage import Store, writer
 
 __all__ = [
@@ -56,6 +57,7 @@ __all__ = [
     "read_events_meta",
     "read_timers",
     "schedule_event",
+    "state_dir",
     "validate_list_events_args",
 ]
 
@@ -63,14 +65,6 @@ TIMERS_FILE = "timers.jsonl"
 MAX_TIMERS = 1000
 MAX_TIMERS_FILE = 4 << 20
 _MAX_DT = datetime.max.replace(tzinfo=UTC)
-
-
-def parse_iso(raw: str) -> datetime | None:
-    """Parse an aware ISO-8601 timestamp to UTC, or return `None` when missing/invalid."""
-    with suppress(ValueError, OverflowError):
-        if raw and (dt := datetime.fromisoformat(raw)).tzinfo is not None:
-            return dt.astimezone(UTC)
-    return None
 
 
 def _timer_sort_key(item: Mapping[str, Any]) -> tuple[datetime, str]:

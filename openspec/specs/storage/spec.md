@@ -48,7 +48,7 @@ All brain reads and writes MUST stay confined via `O_NOFOLLOW`, atomic writes, a
 `.bf/` and `logs/` MUST enforce owner-only access, `memories/` writes MUST default to owner-only modes, and `logs/` MUST stay private.
 
 - **Problem**: runtime state, logs, and memories hold personal metadata other local users or queries must never see.
-- **Solution**: enforce `0700`/`0600` + UID on `.bf/` and `logs/`, write `memories/` `0700`/`0600`, block `logs/` from retrieval/links.
+- **Solution**: enforce `0700`/`0600` + UID on `.bf/` and `logs/`, write `memories/` `0700`/`0600`, warn on loose permissions across `memories/`, `.bf/`, and `logs/` in `bf check`, and block `logs/` from retrieval/links.
 
 #### Scenario: Private log read blocked
 

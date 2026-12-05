@@ -8,7 +8,6 @@ hydrate matched records via `os.pread` from canonical JSONL, and fall back grace
 
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
 import unicodedata
@@ -25,12 +24,13 @@ from bf.index_db import (
     get_meta,
     is_source_fresh,
     is_stale,
+    iter_sql_chunks,
     open_readonly,
     open_with_freshness,
 )
 from bf.index_sync import sync_all, sync_source_delta
-from bf.models import NOTES_FILE, InputError, decode
-from bf.storage import Store
+from bf.models import NOTES_FILE, Error, InputError, decode
+from bf.storage import Store, pread_exact
 
 __all__ = [
     "CACHE_PARTS",
@@ -38,6 +38,7 @@ __all__ = [
     "INDEX_NAME",
     "NOTE_BOOST",
     "SCHEMA_VERSION",
+    "WORD_RE",
     "IndexStaleError",
     "build_fts_query",
     "get_meta",
@@ -59,7 +60,7 @@ NOTE_BOOST = 2.5
 _MAX_QUERY_CHARS = 1024
 _MAX_QUERY_CLAUSES = 64
 _FTS_TOKEN_RE = re.compile(r'"([^"]+)"|(\S+)')
-_FTS_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def _expected_bucket_path(bucket: str) -> str:
@@ -93,8 +94,13 @@ def _hydrate_bucket(
             for ref, offset, byte_len in entries:
                 if offset < 0 or byte_len <= 0 or byte_len > models.MAX_FILE or offset + byte_len > info.st_size:
                     raise IndexStaleError(f"{rel_path}: out-of-range offset for {ref}")
-                raw = os.pread(fd, byte_len, offset).strip()
-                parsed = decode(raw, rel_path, check_duplicates=False)
+                raw_full = pread_exact(fd, byte_len, offset)
+                if len(raw_full) != byte_len:
+                    raise IndexStaleError(f"{rel_path}: short read at offset {offset}")
+                try:
+                    parsed = decode(raw_full.strip(), rel_path, check_duplicates=False)
+                except Error as err:
+                    raise IndexStaleError(f"{rel_path}: decode mismatch at offset {offset}") from err
                 if not isinstance(parsed, dict) or str(parsed.get("ref") or "") != ref:
                     raise IndexStaleError(f"{rel_path}: ref mismatch at offset {offset}")
                 out[ref] = parsed
@@ -140,13 +146,13 @@ def parse_query_clauses(raw: str, *, fold: Callable[[str], str] = _fold_marks) -
     for m in _FTS_TOKEN_RE.finditer(stripped):
         phrase, word = m.group(1), m.group(2)
         if phrase is not None:
-            words = _FTS_WORD_RE.findall(fold(phrase))
+            words = WORD_RE.findall(fold(phrase))
             if words:
                 clauses.append(("phrase", " ".join(words)))
         elif word:
             prefix = word.endswith("*") and len(word) > 1
             core = word[:-1] if prefix else word
-            parts = _FTS_WORD_RE.findall(fold(core))
+            parts = WORD_RE.findall(fold(core))
             if not parts:
                 continue
             if prefix:
@@ -291,14 +297,8 @@ def lookup_ref(con: sqlite3.Connection, store: Store, ref: str) -> dict[str, Any
 
 def lookup_existing_refs(con: sqlite3.Connection, source: str, wanted_refs: Collection[str]) -> set[str]:
     """Return the subset of `wanted_refs` present in `records` for memory `source`."""
-    found: set[str] = set()
-    ref_list = sorted(wanted_refs)
-    for i in range(0, len(ref_list), 500):
-        chunk = ref_list[i : i + 500]
-        ph = ", ".join("?" for _ in chunk)
-        sql = f"SELECT ref FROM records WHERE kind = 'memory' AND source = ? AND ref IN ({ph})"  # noqa: S608
-        found.update(str(row[0]) for row in con.execute(sql, [source, *chunk]))
-    return found
+    sql = "SELECT ref FROM records WHERE kind = 'memory' AND source = ? AND ref IN "
+    return {str(row[0]) for row in iter_sql_chunks(con, sql, sorted(wanted_refs), head_params=(source,))}
 
 
 def lookup_alias(

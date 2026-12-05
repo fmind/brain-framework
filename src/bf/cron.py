@@ -22,14 +22,12 @@ from bf.cron_expr import (
     parse_cron as parse_cron,
 )
 from bf.cron_expr import (
-    parse_dt as parse_dt,
-)
-from bf.cron_expr import (
     prev_cron as prev_cron,
 )
 from bf.cron_expr import (
     resolve_tz as resolve_tz,
 )
+from bf.models import parse_iso_utc
 
 
 @dataclass(frozen=True)
@@ -67,7 +65,7 @@ def backoff_cap(loop: _ScheduledLoop) -> int:
 def _jittered_backoff_remaining(
     seed_prefix: str, attempts: int, last_end: str, *, base_secs: int, max_shift: int, cap: int, now: datetime
 ) -> float:
-    last_dt = parse_dt(last_end) if attempts > 0 else None
+    last_dt = parse_iso_utc(last_end) if attempts > 0 else None
     if last_dt is None:
         return 0.0
     raw_wait = min(base_secs * (1 << min(attempts - 1, max_shift)), cap)
@@ -119,10 +117,10 @@ def schedule_window_start(
         for sched in schedules:
             bf_s = loop.backfill if sched.backfill is None else sched.backfill
             ov_s = loop.overlap if sched.overlap is None else sched.overlap
-            last_dt = parse_dt(sched_anchor(state_doc, sched))
+            last_dt = parse_iso_utc(sched_anchor(state_doc, sched))
             starts.append(min((last_dt or instant) - timedelta(seconds=ov_s if last_dt else bf_s), cap))
         return min(starts)
-    last_dt = parse_dt(str(state_doc.get("last_success") or ""))
+    last_dt = parse_iso_utc(str(state_doc.get("last_success") or ""))
     return min((last_dt or instant) - timedelta(seconds=loop.overlap if last_dt else loop.backfill), cap)
 
 
@@ -139,7 +137,7 @@ def due_schedules(
         return ()
     tz, local_now, due = None, None, []
     for sched in loop.schedules:
-        last_dt = parse_dt(sched_anchor(state_doc, sched))
+        last_dt = parse_iso_utc(sched_anchor(state_doc, sched))
         if sched.every is not None:
             if last_dt is None or (now - last_dt).total_seconds() >= sched.every:
                 due.append(sched)
@@ -166,7 +164,7 @@ def next_schedule_delay(
     local_now: datetime | None = None
     soonest: float | None = None
     for sched in loop.schedules:
-        if (last_dt := parse_dt(sched_anchor(state_doc, sched))) is None:
+        if (last_dt := parse_iso_utc(sched_anchor(state_doc, sched))) is None:
             return 0.5
         if sched.every is not None:
             rem = max(0.5, sched.every - (now - last_dt).total_seconds())
@@ -189,11 +187,11 @@ def is_schedule_overdue(
     """Return True when an enabled scheduled loop missed >= max(3*every, every+1h) or >= 2h past a missed cron fire."""
     if not loop.enabled or loop.mode == "daemon" or not loop.schedules:
         return False
-    last_ok = parse_dt(str(state_doc.get("last_success") or ""))
+    last_ok = parse_iso_utc(str(state_doc.get("last_success") or ""))
     utc_now = now.astimezone(UTC)
     tz: tzinfo | None = None
     for sched in loop.schedules:
-        anchor = parse_dt(sched_anchor(state_doc, sched)) or last_ok
+        anchor = parse_iso_utc(sched_anchor(state_doc, sched)) or last_ok
         if anchor is None:
             continue
         anchor_utc = anchor.astimezone(UTC)

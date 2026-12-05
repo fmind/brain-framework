@@ -20,7 +20,6 @@ from bf.config_env import (
     load_dotenv,
     normalize_brain_script,
     parse_env_map,
-    resolve_loop,
     validate_loop_scripts,
 )
 from bf.config_loops import (
@@ -29,6 +28,7 @@ from bf.config_loops import (
     check_ident,
     parse_concurrency,
     parse_loop,
+    resolve_loop,
 )
 from bf.config_loops import (
     check_tz as _check_tz,
@@ -72,6 +72,7 @@ class Config:
     env: dict[str, str] = field(default_factory=dict)
     loops: dict[str, LoopSpec] = field(default_factory=dict)
     pools: dict[str, int] = field(default_factory=dict)
+    top_search_exclude: tuple[str, ...] = ()
 
     @property
     def reserved_sources(self) -> frozenset[str]:
@@ -151,7 +152,7 @@ def _parse_config(raw: dict[str, object]) -> Config:
         for alias, target in raw_brains.items()
     }
     reserved = RESERVED_SOURCES | frozenset(notes)
-    search_exclude = _parse_search_exclude(raw.get("search"), reserved)
+    top_search_exclude = _parse_search_exclude(raw.get("search"), reserved)
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
     concurrency, pools = parse_concurrency(raw.get("concurrency"))
     base_env = parse_env_map(raw.get("env"), "bf.yaml env")
@@ -160,7 +161,21 @@ def _parse_config(raw: dict[str, object]) -> Config:
         str(k): parse_loop(str(k), v if isinstance(v, dict) else {}, reserved=reserved) for k, v in raw_loops.items()
     }
     _check_loop_cross_refs(loops, pools or {"default": concurrency})
-    return Config(brain_name, description, notes, brains, search_exclude, tz, concurrency, base_env, loops, pools)
+    loop_excludes = [lp.ingest for lp in loops.values() if lp.ingest and lp.search_exclude]
+    search_exclude = tuple(dict.fromkeys((*top_search_exclude, *loop_excludes)))
+    return Config(
+        brain_name,
+        description,
+        notes,
+        brains,
+        search_exclude,
+        tz,
+        concurrency,
+        base_env,
+        loops,
+        pools,
+        top_search_exclude,
+    )
 
 
 def load(store: Store) -> Config:

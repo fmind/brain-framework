@@ -32,12 +32,12 @@ See [Security and runtime rules](reference.md#security-and-runtime-rules) for th
 
 Bounded reads and atomic writes protect your brain against malformed inputs, runaway scans, and accidental data loss:
 
-| Resource                          | Limit                                                                                     |
-| :-------------------------------- | :---------------------------------------------------------------------------------------- |
-| `bf.yaml` / `schemas/*.json`      | `1 MiB` (`.env`: `64 KiB`)                                                                |
-| Markdown note / `bf ingest` batch | `4 MiB` note / `16 MiB` batch                                                             |
-| Single JSONL file                 | `256 MiB` hard cap (`<= 20k` records sweet spot; partition by year with `ingest.schema:`) |
-| Tree scan                         | `100,000` entries per source, `1,000,000` total records, `64` directory levels            |
+| Resource                          | Limit                                                                                                |
+| :-------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| `bf.yaml` / `schemas/*.json`      | `1 MiB` (`.env`: `64 KiB`)                                                                           |
+| Markdown note / `bf ingest` batch | `4 MiB` note / `16 MiB` batch                                                                        |
+| Single JSONL file                 | `256 MiB` hard cap (`<= 20k` records / `64 MiB` sweet spot; partition by year with `ingest.schema:`) |
+| Tree scan                         | `100,000` entries per source, `1,000,000` total records, `64` directory levels                       |
 
 `bf ingest` writes atomically under per-source locks and blocks snapshot runs that would empty a source or drop more than 50% of 10+ records unless you pass `--allow-removal`.
 

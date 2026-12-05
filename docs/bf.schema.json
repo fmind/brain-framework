@@ -123,6 +123,12 @@
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
+        "search": {
+          "default": "include",
+          "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+          "enum": ["include", "exclude"],
+          "type": "string"
+        },
         "source": {
           "description": "Target memories/<source>.jsonl stem (defaults to loop name).",
           "not": {
@@ -184,7 +190,7 @@
         },
         "env": {
           "additionalProperties": { "maxLength": 4096, "type": "string" },
-          "description": "Explicit loop environment variable values (blocks linker/interpreter hijack keys).",
+          "description": "Explicit loop environment variable values (empty string unsets inherited keys; blocks linker/interpreter hijack keys).",
           "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
           "type": ["object", "null"]
         },
@@ -197,7 +203,7 @@
         },
         "ingest": {
           "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
-          "description": "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?})."
+          "description": "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?, search?})."
         },
         "mode": {
           "default": "cycle",
@@ -342,7 +348,7 @@
         }
       ],
       "default": 4,
-      "description": "Max concurrent cycle loops (1..32) or named concurrency pools ({default: 4, agents: 2})."
+      "description": "Max concurrent cycle loops (1..32) or named concurrency pools ({default: 4, agents: 2}; omitted default pool defaults to 4)."
     },
     "description": {
       "description": "Short description of this brain's scope for humans and AI agents.",
@@ -351,7 +357,7 @@
     },
     "env": {
       "additionalProperties": { "maxLength": 4096, "type": "string" },
-      "description": "Shared explicit environment variables for loops.",
+      "description": "Shared explicit environment variables for loops (empty string unsets inherited keys).",
       "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
       "type": ["object", "null"]
     },
@@ -404,7 +410,7 @@
       "minProperties": 1,
       "properties": {
         "exclude": {
-          "description": "Memory sources excluded from unscoped bf query by default (override via --scope or --all-sources).",
+          "description": "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops may also set ingest.search: exclude).",
           "items": {
             "not": {
               "enum": [

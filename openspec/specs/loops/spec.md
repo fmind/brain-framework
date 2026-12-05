@@ -35,7 +35,7 @@ bf state show github-issues      # inspect prior checkpoint in O(1) read-only
 Folder conventions MUST locate scripts only when `run:` is omitted, and `ingest:` MUST be explicit.
 
 - **Problem**: hidden folder magic makes `bf.yaml` hard to audit.
-- **Solution**: resolve `sensors/`, `routines/`, `agents/` only without `run:`; forbid `ingest:` with `emit:` and cycle keys (`when:`, `window:`, `ingest:`, `timeout:`, `pool:`) on `mode: daemon`.
+- **Solution**: resolve `sensors/`, `routines/`, `agents/` only without `run:`; allow per-loop `ingest.search: include | exclude`; forbid `ingest:` with `emit:` and cycle keys (`when:`, `window:`, `ingest:`, `timeout:`, `pool:`) on `mode: daemon`.
 - **Limit**: default `mode:` `cycle`; default `timeout:` `5m` (`1s..24h`).
 
 #### Scenario: Daemon with ingest rejected
@@ -61,7 +61,7 @@ Loops MUST execute without a shell and keep data on `stdout`, logs on `stderr`.
 Loops MUST block unsafe runtime env overrides and redact secrets from saved logs.
 
 - **Problem**: linker, TLS, or interpreter overrides hijack child processes, and raw `stderr` leaks tokens.
-- **Solution**: reject `LD_*`, `PYTHON*`, `PATH`, and TLS/proxy overrides; scrub `env_from:` values (`>= 8` chars) and token/PEM patterns in `logs/`.
+- **Solution**: reject `LD_*`, `PYTHON*`, `UV_*`, `PIP_*`, `PATH`, and TLS/proxy overrides; strip relative `PATH` segments; validate `.bf/state/<loop>` confinement; scrub `env_from:` values (`>= 8` chars) and token/PEM patterns in `logs/`.
 
 #### Scenario: Secret written to stderr is redacted
 
@@ -91,7 +91,7 @@ Cycle loops MUST honor named concurrency pools and never overlap with themselves
 `bf state show <loop>` MUST inspect one loop's state in O(1) without mutating disk or scanning the corpus.
 
 - **Problem**: `bf status --loops` scans the whole brain just to read one loop.
-- **Solution**: read `.bf/state/<loop>.json` via `O_NOFOLLOW` into normalized fields (`exists`, `last_success`, `last_run`, `paused`).
+- **Solution**: read `.bf/state/<loop>.json` via `O_NOFOLLOW` into normalized fields (`exists`, `last_success`, `last_change`, `last_run` capped at `4 KiB`, `paused`).
 - **Failure**: exit `2` on unknown loops; `1` on corrupt/unsafe files.
 
 #### Scenario: Unknown loop exits 2
@@ -103,6 +103,18 @@ Cycle loops MUST honor named concurrency pools and never overlap with themselves
 
 - **WHEN** `bf state show broken` runs against invalid JSON in `.bf/state/broken.json`
 - **THEN** exit `1` without modifying `.bf/state/broken.json` on disk
+
+### Requirement: Dry-Run Previews and Failed Loop Recovery
+
+`bf run --dry-run` MUST preview resolved execution metadata read-only, and `bf run --failed` MUST retry failed cycle loops cleanly.
+
+- **Problem**: debugging env/window wiring risks side effects, and backoff delays recovery after transient outages.
+- **Solution**: report `window`, redacted `env_keys`, and `missing_env_from` on `--dry-run`; retry enabled, unpaused failed cycle loops (excluding event-only loops) on `--failed`.
+
+#### Scenario: Event-only failed loop skipped by failed recovery
+
+- **WHEN** an event-only loop and a scheduled loop are both failed and `bf run --failed` runs
+- **THEN** only the scheduled loop executes while the event-only loop stays on event retry backoff
 
 ### Requirement: Orphaned Loop Artifact Pruning
 

@@ -18,8 +18,7 @@ from bf import __version__, config, events, index, markdown, models, records, sc
 from bf.markdown import authored_notes
 from bf.models import DEFAULT_NOTES, FORMAT, NOTES_FILE, Error, InputError, digest, encode
 from bf.storage import Store, expand, private_dir, writer
-
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+from bf.storage_fs import DIR_FLAGS
 
 
 @dataclass
@@ -70,7 +69,7 @@ def _create_empty_brain_dir(exp: Path, target: Path) -> Store:
     except OSError as err:
         raise Error(f"{target}: cannot create directory ({err.strerror or type(err).__name__})") from err
     try:
-        dir_fd = os.open(exp, _DIR_FLAGS)
+        dir_fd = os.open(exp, DIR_FLAGS)
     except OSError as err:
         if err.errno in {errno.ELOOP, errno.ENOTDIR}:
             raise Error(f"{target}: destination exists and is not a real directory") from err
@@ -172,6 +171,7 @@ def unbuilt_note_dirs(
     authored: Iterable[str] | None = None,
     *,
     fast: bool = False,
+    cfg: config.Config | None = None,
 ) -> list[str]:
     """Return sorted note folders whose compiled entries in `memories/_notes.jsonl` are missing or out of sync."""
     dirs = tuple(dict.fromkeys(folders))
@@ -184,6 +184,12 @@ def unbuilt_note_dirs(
     if not all_authored:
         return list(dirs) if has_file else []
     if not has_file:
+        return sorted(d for d, ps in by_dir.items() if ps)
+    if (
+        cfg is not None
+        and (stored_sig := index.get_meta(store, "build_sig"))
+        and stored_sig != _schema_fingerprint(store, cfg)
+    ):
         return sorted(d for d, ps in by_dir.items() if ps)
     if fast:
         if (fast_ok := _fast_notes_in_sync(store, all_authored)) is None:

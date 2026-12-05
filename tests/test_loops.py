@@ -673,7 +673,19 @@ def test_dry_run_no_bf_dir_record_run_log_failure_and_dst_fallback(
     assert ran["ok"] is True
     assert state.load_unit_state(store, "echo")["status"] == "ok"
     evs, _ = events.read_events(store)
-    assert any(e["kind"] == "loop.succeeded" and e["source"] == "echo" for e in evs)
+    assert not any(e["kind"] == "loop.succeeded" and e["source"] == "echo" for e in evs)
+
+    # Subscribed loop enables loop.succeeded emission for its target source.
+    store.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: dry\nloops:\n"
+        f"  echo:\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+        f"  watcher:\n    when:\n      event:\n        kind: loop.succeeded\n        source: echo\n"
+        f"    run: [{sys.executable!r}, -c, 'print(2)']\n".encode(),
+    )
+    assert loops.run_loops(store, ["echo"])["ok"] is True
+    evs_sub, _ = events.read_events(store)
+    assert any(e["kind"] == "loop.succeeded" and e["source"] == "echo" for e in evs_sub)
 
     # DST fall-back: America/New_York repeated 01:00 on 2026-11-01 still triggers.
     dst_loop = config.LoopSpec(

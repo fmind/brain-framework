@@ -21,7 +21,7 @@ def main() -> int:
     poll = float(os.environ.get("EXAMPLE_INBOX_POLL", "0.2"))
     offset = inbox.stat().st_size if inbox.is_file() else 0
 
-    sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.listening", "path": inbox.name}) + "\n")
+    sys.stderr.write(json.dumps({"level": "info", "message": "inbox.listening", "path": inbox.name}) + "\n")
     sys.stderr.flush()
 
     while not stop.is_set():
@@ -41,17 +41,17 @@ def main() -> int:
                     try:
                         payload = json.loads(stripped)
                     except json.JSONDecodeError:
-                        sys.stderr.write(json.dumps({"level": "warning", "msg": "inbox.invalid_json"}) + "\n")
+                        sys.stderr.write(json.dumps({"level": "warning", "message": "inbox.invalid_json"}) + "\n")
                         sys.stderr.flush()
                         continue
                     if isinstance(payload, dict):
                         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
                         sys.stdout.flush()
-                        sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.emitted"}) + "\n")
+                        sys.stderr.write(json.dumps({"level": "info", "message": "inbox.emitted"}) + "\n")
                         sys.stderr.flush()
         stop.wait(poll)
 
-    sys.stderr.write(json.dumps({"level": "info", "msg": "inbox.stopped"}) + "\n")
+    sys.stderr.write(json.dumps({"level": "info", "message": "inbox.stopped"}) + "\n")
     sys.stderr.flush()
     return 0
 

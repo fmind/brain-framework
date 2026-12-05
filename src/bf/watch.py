@@ -12,7 +12,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from bf import config, engine, loops, models, render
+from bf import config, engine, loops, models, render, state
 from bf.config import LoopSpec
 from bf.cron import ScheduleSpec
 from bf.daemon import DaemonStream
@@ -35,6 +35,7 @@ _BUSY_COOLDOWN = 5.0
 _LIVE_REFRESH_SECS = 5.0
 _WAKE_JUMP_SECS = 30.0
 _WAKE_SETTLE_SECS = 15.0
+_RECOVERY_COOLDOWN = 300.0
 
 type _DueItem = tuple[LoopSpec, str, list[dict[str, Any]], int | None, tuple[ScheduleSpec, ...], int]
 
@@ -70,6 +71,9 @@ class _WatchSupervisor:
         self.pool: ThreadPoolExecutor | None = None
         self.init_snap: dict[str, tuple[int, int, int]] | None = None
         self.term_hit = False
+        self.recover_hit = False
+        self.recovered_loop: str | None = None
+        self.last_recover_mono: float | None = None
         self.out = WatchOutput(
             store,
             cfg,
@@ -86,6 +90,30 @@ class _WatchSupervisor:
 
     def _emit_event(self, kind: str, payload: dict[str, Any]) -> None:
         self.out.emit_event(self.cfg.name, kind, payload)
+
+    def _wake_daemons(self) -> None:
+        with self.reconcile_lock:
+            active_daemons = [d for _, _, d in self.daemons.values()]
+        for d_stream in active_daemons:
+            d_stream.wake_backoff()
+
+    def _has_backoff_daemons(self) -> bool:
+        with self.reconcile_lock:
+            return any(d.in_backoff for _, _, d in self.daemons.values())
+
+    def _trigger_signal_recovery(self) -> None:
+        with self.flight_lock:
+            self.busy_until.clear()
+        self._wake_daemons()
+        self._emit_event("watch.recover", {"ok": True, "reason": "signal"})
+
+    def _was_loop_failed(self, name: str) -> bool:
+        with suppress(models.Error, OSError):
+            raw = state.read_unit_state(self.store, name)
+            return raw is not None and (
+                state.int_field(raw, "consecutive_failures") >= 1 or raw.get("status") == "failed"
+            )
+        return False
 
     def reconcile_config(self) -> bool:
         prev_key = (self.cfg.name, self.cfg.notes)
@@ -185,7 +213,9 @@ class _WatchSupervisor:
 
     def _run_bg(self, item: _DueItem, base_env: Mapping[str, str]) -> None:
         loop, trig, evs, seq_target, scheds, missed = item
+        recovered = False
         try:
+            was_failed = self._was_loop_failed(loop.name)
             try:
                 res = loops.execute_one_loop(
                     self.store,
@@ -206,10 +236,13 @@ class _WatchSupervisor:
             except models.FAILURES as err:
                 res = loops.record_failure(self.store, loop.name, trig, err)
             ok_r = res["status"] in {"ok", "dry_run", "stopped"}
+            recovered = was_failed and res["status"] == "ok"
             self.out.record_summary(self.cfg.name, loops_ran=1, ok=ok_r)
             self._emit_event("watch.loop", {**res, "ok": ok_r, "trigger": trig})
         finally:
             with self.flight_lock:
+                if recovered and self.recovered_loop is None:
+                    self.recovered_loop = loop.name
                 self.in_flight.pop(loop.name, None)
             self.wake_event.set()
 
@@ -256,19 +289,36 @@ class _WatchSupervisor:
         pre_fails: list[dict[str, Any]],
         *,
         wake_retry: bool,
+        in_flight: frozenset[str] = frozenset(),
+        recovered_by: str | None = None,
+        now_m: float = 0.0,
     ) -> None:
-        if not wake_retry and not self.wake_retry_names:
+        allow_loop_recover = (
+            bool(recovered_by)
+            and not wake_retry
+            and (self.last_recover_mono is None or (now_m - self.last_recover_mono) >= _RECOVERY_COOLDOWN)
+        )
+        if not wake_retry and not self.wake_retry_names and not allow_loop_recover:
             return
         failed_items, failed_pre = loops.select_failed_loops(
-            self.store, cur_cfg, sched_now=sched_now, dry_run=False, now=None
+            self.store, cur_cfg, sched_now=sched_now, dry_run=False, now=None, scheduled_only=True
         )
         pre_fails.extend(failed_pre)
         failed_names = {it[0].name for it in failed_items}
+        due_names = {it[0].name for it in due_items}
         if wake_retry:
+            self.last_recover_mono = now_m
             self.wake_retry_names |= failed_names
         else:
             self.wake_retry_names &= failed_names
-        already = busy | {it[0].name for it in due_items}
+            if allow_loop_recover and recovered_by:
+                new_targets = failed_names - self.wake_retry_names - in_flight - due_names
+                if new_targets or self._has_backoff_daemons():
+                    self.last_recover_mono = now_m
+                    self.wake_retry_names |= new_targets
+                    self._wake_daemons()
+                    self._emit_event("watch.recover", {"ok": True, "reason": "loop_recovered", "loop": recovered_by})
+        already = busy | due_names
         due_items.extend(it for it in failed_items if it[0].name in self.wake_retry_names and it[0].name not in already)
 
     def _run_one_tick(self, *, first: bool, dirty: bool, wake_retry: bool = False) -> float | None:
@@ -280,13 +330,29 @@ class _WatchSupervisor:
         with self.flight_lock:
             for k in [k for k, exp in self.busy_until.items() if exp <= now_m]:
                 self.busy_until.pop(k, None)
-            busy = frozenset(self.in_flight) | frozenset(self.busy_until)
+            in_flight_snap = frozenset(self.in_flight)
+            busy = in_flight_snap | frozenset(self.busy_until)
             soonest_busy = min((exp - now_m for exp in self.busy_until.values()), default=None)
+            recovered_by = self.recovered_loop
         sched_now = datetime.now(UTC)
         due_items, pre_fails, due_snap = loops.select_due_with_snapshot(
             self.store, cur_cfg, sched_now=sched_now, exclude=busy
         )
-        self._append_wake_retries(cur_cfg, sched_now, busy, due_items, pre_fails, wake_retry=wake_retry)
+        self._append_wake_retries(
+            cur_cfg,
+            sched_now,
+            busy,
+            due_items,
+            pre_fails,
+            wake_retry=wake_retry,
+            in_flight=in_flight_snap,
+            recovered_by=recovered_by,
+            now_m=now_m,
+        )
+        if recovered_by is not None:
+            with self.flight_lock:
+                if self.recovered_loop == recovered_by:
+                    self.recovered_loop = None
         for pf in pre_fails:
             self._emit_event("watch.loop", {**pf, "ok": False})
         busy_after, rate_limited, rl_msgs, pool_skipped = self._submit_due_items(cur_cfg, due_items)
@@ -332,10 +398,7 @@ class _WatchSupervisor:
         )
         with self.flight_lock:
             self.busy_until.clear()
-        with self.reconcile_lock:
-            active_daemons = [d for _, _, d in self.daemons.values()]
-        for d_stream in active_daemons:
-            d_stream.wake_backoff()
+        self._wake_daemons()
         if _WAKE_SETTLE_SECS > 0 and self.stop_ev.wait(_WAKE_SETTLE_SECS):
             return False, time.time(), time.monotonic()
         return True, time.time(), time.monotonic()
@@ -360,6 +423,10 @@ class _WatchSupervisor:
                     self.cfg_dirty.set()
             if self.stop_ev.is_set():
                 break
+            if self.recover_hit:
+                self.recover_hit = False
+                self._trigger_signal_recovery()
+                wake_retry = True
             if dirty := self.note_dirty.is_set():
                 self.note_dirty.clear()
             tick_ok, wait_secs = True, 5.0
@@ -425,9 +492,13 @@ class _WatchSupervisor:
 
         def _on_term_sig(*_a: object) -> None:
             self.term_hit = True
-            self.render_dirty.set()
 
+        def _on_recover_sig(*_a: object) -> None:
+            self.recover_hit = True
+
+        usr1_sig = getattr(signal, "SIGUSR1", None)
         prev_term = signal.signal(signal.SIGTERM, _on_term_sig) if on_main else None
+        prev_usr1 = signal.signal(usr1_sig, _on_recover_sig) if (on_main and usr1_sig is not None) else None
         try:
             self.pool = ThreadPoolExecutor(
                 max_workers=max(64, self.cfg.total_concurrency()), thread_name_prefix="bf-worker"
@@ -443,10 +514,14 @@ class _WatchSupervisor:
             tick_thread.start()
             last_paint = time.monotonic()
             while not self.stop_ev.is_set() and not self.term_hit:
+                if self.recover_hit:
+                    self.wake_event.set()
                 if self.out.use_live:
                     self.render_dirty.wait(timeout=0.2)
                     if self.stop_ev.is_set() or self.term_hit:
                         break
+                    if self.recover_hit:
+                        self.wake_event.set()
                     if self.render_dirty.is_set() or (time.monotonic() - last_paint) >= _LIVE_REFRESH_SECS:
                         self.render_dirty.clear()
                         self.out.paint_live(self.cfg)
@@ -460,6 +535,9 @@ class _WatchSupervisor:
                 with suppress(OSError, ValueError):
                     if on_main and prev_term is not None:
                         signal.signal(signal.SIGTERM, prev_term)
+                with suppress(OSError, ValueError):
+                    if on_main and usr1_sig is not None and prev_usr1 is not None:
+                        signal.signal(usr1_sig, prev_usr1)
         self.out.last_summary["exit_code"] = 143 if self.term_hit else 0
         return self.out.last_summary
 

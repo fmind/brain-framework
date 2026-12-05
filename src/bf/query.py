@@ -4,21 +4,15 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from contextlib import suppress
 from typing import Any
 
 from bf import config, engine, index, markdown, models, reader, records, refs
-from bf.models import MAX_NOTE, Error, InputError, clean
-from bf.query_scan import WORD_RE, fold_ascii, scan_fallback
+from bf.index import WORD_RE
+from bf.models import MAX_NOTE, Error, InputError, as_input, clean
+from bf.query_scan import fold_ascii, scan_fallback
 from bf.storage import Store, relative
-
-
-def _as_input[T](fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    try:
-        return fn(*args, **kwargs)
-    except Error as error:
-        raise InputError(str(error)) from error
 
 
 def _center_snippet(raw: str, terms: list[str], width: int) -> str:
@@ -35,13 +29,20 @@ def _center_snippet(raw: str, terms: list[str], width: int) -> str:
 
 
 def _match_structured_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tuple[str, str] | None:
-    for key, tf, af in (("headings", "title", "id"), ("tasks", "text", "section")):
-        for item in rec.get(key) or ():
-            if isinstance(item, dict):
-                txt = str(item.get(tf) or "")
-                ft = fold_ascii(txt)
-                if any(t in ft for t in terms):
-                    return _center_snippet(txt, terms, width), str(item.get(af) or "")
+    headings = [h for h in (rec.get("headings") or ()) if isinstance(h, dict)]
+    h1_ids = {str(h.get("id") or "") for h in headings if int(h.get("level") or 0) <= 1}
+    for h in headings:
+        if int(h.get("level") or 0) < 2:
+            continue
+        txt = str(h.get("title") or "")
+        if any(t in fold_ascii(txt) for t in terms):
+            return _center_snippet(txt, terms, width), str(h.get("id") or "")
+    for item in rec.get("tasks") or ():
+        if isinstance(item, dict):
+            txt = str(item.get("text") or "")
+            if any(t in fold_ascii(txt) for t in terms):
+                sec = str(item.get("section") or "")
+                return _center_snippet(txt, terms, width), ("" if sec in h1_ids else sec)
     return None
 
 
@@ -55,7 +56,8 @@ def _match_text_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tu
     anc, cur = "", 0
     for heading in rec.get("headings") or ():
         if isinstance(heading, dict) and (t0 := heading.get("title")) and 0 <= (ix := txt.find(str(t0), cur)) <= pos:
-            anc, cur = str(heading.get("id") or ""), ix + len(str(t0))
+            cur = ix + len(str(t0))
+            anc = str(heading.get("id") or "") if int(heading.get("level") or 0) >= 2 else ""
     return _center_snippet(txt, terms, width), anc
 
 
@@ -90,6 +92,8 @@ def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", sc
         row["description"] = desc
     if snippet and snippet != desc:
         row["snippet"] = snippet
+    if row["kind"] == "note" and isinstance(txt := rec.get("text"), str):
+        row["bytes"] = len(txt.encode("utf-8"))
     return {**row, "anchor": anchor} if anchor else row
 
 
@@ -115,7 +119,7 @@ def _resolve_scope(scope: str, kind: str, cfg: config.Config, mem_sources: list[
     cl = scope.strip().rstrip("/")
     if not cl:
         raise InputError("scope must be nonempty")
-    _as_input(relative, cl)
+    as_input(relative, cl)
     notes_set = frozenset(cfg.notes)
     mem_set = frozenset(mem_sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest}
 
@@ -151,21 +155,6 @@ def _normalize_exclude(raw_items: Iterable[str]) -> set[str]:
     return out
 
 
-def _lookup_record_for_link(store: Store, src: str, bare: str) -> dict[str, Any] | None:
-    target_rec: dict[str, Any] | None = None
-    if (con := index.open_readonly(store)) is not None:
-        try:
-            if index.is_source_fresh(con, store, src, records.memory_file(src)):
-                target_rec = index.lookup_ref(con, store, bare)
-        except (sqlite3.Error, index.IndexStaleError, Error):
-            pass
-        finally:
-            con.close()
-    if target_rec is None and (hit := reader.find_record_scan(store, src, bare)) is not None:
-        return hit[1]
-    return target_rec
-
-
 def _expand_record_aliases(target_rec: dict[str, Any], cands: list[str]) -> None:
     if isinstance(r := target_rec.get("ref"), str) and r:
         cands.append(r)
@@ -177,7 +166,7 @@ def _expand_record_aliases(target_rec: dict[str, Any], cands: list[str]) -> None
 
 
 def _normalize_links_to(store: Store, cfg: config.Config, raw: str) -> tuple[str, ...]:
-    target = _as_input(clean, raw.strip(), "--links-to")
+    target = as_input(clean, raw.strip(), "--links-to")
     bare = refs.strip_local_uri(target, cfg.name)
     if not bare:
         raise InputError("--links-to target must be nonempty")
@@ -191,8 +180,8 @@ def _normalize_links_to(store: Store, cfg: config.Config, raw: str) -> tuple[str
             target_rec = markdown.compile_note(
                 note_cand, store.read(note_cand, MAX_NOTE), brain_name=cfg.name, note_dirs=cfg.notes
             )
-    elif (rec_parts := refs.parse_record_ref(bare, cfg.reserved_sources)) is not None:
-        target_rec = _lookup_record_for_link(store, rec_parts[0], bare)
+    elif (found_rec := reader.lookup_direct_record(store, cfg, bare)) is not None:
+        target_rec = found_rec[1]
     if target_rec is None and (al_hit := reader.find_by_alias(store, bare)) is not None:
         target_rec = al_hit[1]
     if target_rec is not None:
@@ -220,7 +209,7 @@ def validate_query_args(
     for flag, val in (("--type", rtype), ("--status", status), ("--tag", tag), ("--links-to", links_to)):
         if val and not val.strip():
             raise InputError(f"{flag} must be nonempty")
-    q_clean = _as_input(clean, query_text, "query") if query_text is not None else ""
+    q_clean = as_input(clean, query_text, "query") if query_text is not None else ""
     if q_clean:
         index.build_fts_query(q_clean)
     if not any((q_clean, kind, scope.strip(), rtype, status, tag, since, links_to)):
@@ -233,7 +222,7 @@ def validate_query_args(
         raise InputError("kind must be 'note' or 'memory'")
     since_key = ""
     if since:
-        since_norm = _as_input(models.normalize_iso_date_or_time, since, "--since")
+        since_norm = as_input(models.normalize_iso_date_or_time, since, "--since")
         since_key = models.ts_key(since_norm, start_of_day=True)
     excl_set = _normalize_exclude(exclude)
     return q_clean, since_key, excl_set
@@ -353,7 +342,7 @@ def query(
 
     unbuilt: list[str] = []
     if eff_kind in {"", "note"}:
-        all_unbuilt = engine.unbuilt_note_dirs(store, cfg.notes, fast=True)
+        all_unbuilt = engine.unbuilt_note_dirs(store, cfg.notes, fast=True, cfg=cfg)
         unbuilt = (
             [d for d in all_unbuilt if d == source_filter]
             if (source_filter and source_filter in cfg.notes)
@@ -365,7 +354,7 @@ def query(
         "brain": cfg.name,
         "engine": eng_name,
         **({"query": q_clean} if q_clean else {}),
-        **({"excluded_sources": default_excl} if default_excl else {}),
+        **({"excluded_count": len(default_excl)} if default_excl else {}),
         "count": len(items),
         "truncated": trunc,
         "items": items,

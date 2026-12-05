@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections.abc import Sequence
 from contextlib import closing, suppress
@@ -10,10 +9,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from bf import index, models, records, refs
+from bf.index import WORD_RE
 from bf.models import NOTES_FILE, Error
 from bf.storage import Store
-
-WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @dataclass(frozen=True)

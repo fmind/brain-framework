@@ -105,12 +105,15 @@ _LOOP_PROPS: dict[str, Any] = {
     "run": {"$ref": "#/$defs/Argv"},
     "ingest": _desc(
         _INGEST_VAL,
-        "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?}).",
+        "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?, search?}).",
     ),
     "emit": _desc(_EVENT_KIND_STR, "Default event kind emitted from stdout JSONL to .bf/state/events.jsonl."),
     "pool": _desc(_NAME_REF, "Named concurrency pool declared under bf.yaml concurrency: (default: 'default')."),
     "timeout": _desc(_DUR_STR, "Max cycle runtime as explicit duration (1s..24h, e.g. 5m, 15m).", default="5m"),
-    "env": _desc(_ENV_MAP, "Explicit loop environment variable values (blocks linker/interpreter hijack keys)."),
+    "env": _desc(
+        _ENV_MAP,
+        "Explicit loop environment variable values (empty string unsets inherited keys; blocks linker/interpreter hijack keys).",
+    ),
     "env_from": _desc(_ENV_FROM, "Host or .env variable names explicitly allowed into this loop."),
     "enabled": _desc(_BOOL, "Enable automatic triggers and daemon supervision.", default=True),
 }
@@ -134,7 +137,7 @@ _BRAIN_PROPS: dict[str, Any] = {
         {
             "exclude": _desc(
                 _arr(_SRC_REF, max_items=128, unique=True),
-                "Memory sources excluded from unscoped bf query by default (override via --scope or --all-sources).",
+                "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops may also set ingest.search: exclude).",
             )
         },
         min_props=1,
@@ -143,10 +146,10 @@ _BRAIN_PROPS: dict[str, Any] = {
     ),
     "concurrency": _desc(
         _CONCURRENCY_VAL,
-        "Max concurrent cycle loops (1..32) or named concurrency pools ({default: 4, agents: 2}).",
+        "Max concurrent cycle loops (1..32) or named concurrency pools ({default: 4, agents: 2}; omitted default pool defaults to 4).",
         default=4,
     ),
-    "env": _desc(_ENV_MAP, "Shared explicit environment variables for loops."),
+    "env": _desc(_ENV_MAP, "Shared explicit environment variables for loops (empty string unsets inherited keys)."),
     "loops": _desc(
         _obj(extra={"anyOf": [{"$ref": "#/$defs/Loop"}, {"type": "null"}]}, names=models.NAME, opt=True),
         "Unified loop definitions.",
@@ -190,6 +193,11 @@ _BRAIN_DEFS = {
             "source": _desc(_SRC_REF, "Target memories/<source>.jsonl stem (defaults to loop name)."),
             "mode": _desc(_enum("upsert", "snapshot"), "Write mode: upsert or snapshot.", default="upsert"),
             "schema": _desc(_SRC_REF, "Optional schemas/<schema>.json name (for year-partitioned sources)."),
+            "search": _desc(
+                _enum("include", "exclude"),
+                "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+                default="include",
+            ),
         },
         min_props=1,
         title="Ingest",

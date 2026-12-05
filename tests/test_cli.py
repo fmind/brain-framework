@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import __version__, cli, events, index, verify
+from bf import __version__, cli, events, index
 from bf import main as bf_main
 from bf.models import FORMAT, MAX_BATCH, NOTES_FILE
 from bf.storage import Store
@@ -308,7 +308,9 @@ def test_cli_commands_and_exit_codes(
     assert cli.run(["ingest", "concepts", "--brain", str(target)]) == 2
     assert "reserved" in capsys.readouterr().err
 
-    monkeypatch.setattr(verify, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+    from bf import review as review_mod
+
+    monkeypatch.setattr(review_mod, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
     assert cli.run(["review", "--brain", str(target)]) == 130
 
 
@@ -408,7 +410,7 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     raw_cap = capsys.readouterr()
     assert len(raw_cap.out.encode("utf-8")) <= 15
     assert "truncated" in raw_cap.err
-    assert cli.run(["read", "concepts/topic-a.md", "--max-bytes", "260", "--brain", str(b)]) == 0
+    assert cli.run(["read", "concepts/topic-a.md", "--full", "--max-bytes", "260", "--brain", str(b)]) == 0
     rd_cap = json.loads(capsys.readouterr().out)
     assert rd_cap["truncated"] is True
     assert "record" in rd_cap
@@ -788,9 +790,14 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
             ["emit", "BAD KIND", "--brain", target_brain],
             ["check", "--limit", "0", "--brain", target_brain],
             ["review", "--limit", "0", "--brain", target_brain],
+            ["review", "--ref", "", "--brain", target_brain],
+            ["review", "--ref", "#frag", "--brain", target_brain],
             ["read", "", "--brain", target_brain],
             ["read", "#anchor", "--brain", target_brain],
             ["read", "#", "--brain", target_brain],
+            ["read", "concepts/a.md", "concepts/b.md", "--format", "raw", "--brain", target_brain],
+            ["read", "concepts/a.md", "", "--brain", target_brain],
+            ["read", "concepts/a.md", "#frag", "--brain", target_brain],
             ["ingest", "src1", "--input", "", "--brain", target_brain],
             ["ingest", "BAD_SRC", "--input", str(tmp_path / "missing.json"), "--brain", target_brain],
             ["query", "--brain", target_brain],
@@ -833,7 +840,7 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     (qb / "concepts" / "extra.md").write_text("---\ntype: guide\nstatus: stable\n---\n# Extra\n")
     assert cli.run(["query", "welcome", "--format", "jsonl", "--brain", str(qb)]) == 0
     captured = capsys.readouterr()
-    assert "excluded by bf.yaml: telemetry" in captured.err
+    assert "1 excluded source(s)" in captured.err
     assert "search index stale" in captured.err
     assert cli.run(["review", "--format", "jsonl", "--brain", str(qb)]) == 0
     rev_err = capsys.readouterr().err
@@ -1003,3 +1010,159 @@ def test_cli_read_format_text_and_max_bytes(tmp_path: Path, capsys: pytest.Captu
     cap = capsys.readouterr()
     assert len(cap.out.encode("utf-8")) <= 32
     assert "truncated output to 32 bytes" in cap.err
+
+
+def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Batch `bf read` and targeted `bf review --ref` preserve single-target contracts and enforce exit codes 0/1/2."""
+    b = tmp_path / "batch-cli"
+    assert cli.run(["init", str(b), "--name", "batch-cli"]) == 0
+    capsys.readouterr()
+
+    (b / "concepts" / "guide.md").write_text(
+        "---\ntype: guide\nstatus: stable\nupdated: 2020-01-01\nstale_after: 30d\n---\n"
+        "# Guide Title\n\nIntro paragraph.\n\n## Details {#details}\n\nDetailed section text.\n\n- [ ] Guide task\n",
+        encoding="utf-8",
+    )
+    (b / "concepts" / "fresh.md").write_text(
+        "---\ntype: guide\nstatus: stable\nupdated: 2026-12-01\n---\n# Fresh\n\nFresh body.\n",
+        encoding="utf-8",
+    )
+    (b / "concepts" / "other-stale.md").write_text(
+        "---\ntype: guide\nstatus: stable\nupdated: 2020-01-01\nstale_after: 30d\n---\n# Other Stale\n\n- [ ] Other\n",
+        encoding="utf-8",
+    )
+    assert cli.run(["build", "--brain", str(b)]) == 0
+    capsys.readouterr()
+
+    rec_file = tmp_path / "memos.json"
+    rec_file.write_text(json.dumps([{"id": "m1", "title": "Memo One", "text": "Memory body."}]), encoding="utf-8")
+    assert cli.run(["ingest", "memos", "--input", str(rec_file), "--brain", str(b)]) == 0
+    capsys.readouterr()
+
+    # Single target stays 100% identical (no batch wrapper).
+    assert cli.run(["read", "concepts/guide.md", "--brain", str(b)]) == 0
+    single = json.loads(capsys.readouterr().out)
+    assert single["ok"] is True
+    assert single["kind"] == "note"
+    assert "results" not in single
+
+    # Multiple targets deduplicate preserving order and return structured batch JSON.
+    assert (
+        cli.run(
+            [
+                "read",
+                "concepts/guide.md",
+                "concepts/guide.md#details",
+                "memos:m1",
+                "concepts/guide.md",
+                "--brain",
+                str(b),
+            ]
+        )
+        == 0
+    )
+    batch_ok = json.loads(capsys.readouterr().out)
+    assert (batch_ok["ok"], batch_ok["brain"], batch_ok["count"], batch_ok["found"], batch_ok["missing"]) == (
+        True,
+        "batch-cli",
+        3,
+        3,
+        0,
+    )
+    assert [r["kind"] for r in batch_ok["results"]] == ["note", "section", "memory"]
+
+    # Batch supports --outline, --full, and per-target --max-bytes.
+    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--outline", "--brain", str(b)]) == 0
+    batch_ol = json.loads(capsys.readouterr().out)
+    assert batch_ol["ok"] is True
+    assert [r["kind"] for r in batch_ol["results"]] == ["outline", "outline"]
+
+    assert (
+        cli.run(["read", "concepts/guide.md", "concepts/fresh.md", "--full", "--max-bytes", "320", "--brain", str(b)])
+        == 0
+    )
+    batch_cap = json.loads(capsys.readouterr().out)
+    assert batch_cap["ok"] is True
+    assert batch_cap["results"][0]["truncated"] is True
+
+    # Missing target records per-item error and exits 1 while keeping found targets intact.
+    assert cli.run(["read", "concepts/guide.md", "concepts/missing.md", "memos:m1", "--brain", str(b)]) == 1
+    batch_miss = json.loads(capsys.readouterr().out)
+    assert (batch_miss["ok"], batch_miss["count"], batch_miss["found"], batch_miss["missing"]) == (False, 3, 2, 1)
+    assert batch_miss["results"][1] == {
+        "ok": False,
+        "target": "concepts/missing.md",
+        "error": "note concepts/missing.md not found",
+    }
+
+    # --format text separates items with blank-line `---` divider and formats errors calmly.
+    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    txt_ok = capsys.readouterr().out
+    assert "Guide Title  concepts/guide.md" in txt_ok
+    assert "\n\n---\n\n" in txt_ok
+    assert "Memo One  memos:m1" in txt_ok
+
+    assert (
+        cli.run(
+            ["read", "concepts/guide.md", "concepts/missing.md", "--format", "text", "--no-color", "--brain", str(b)]
+        )
+        == 1
+    )
+    txt_miss = capsys.readouterr().out
+    assert "\n\n---\n\nERROR  concepts/missing.md  note concepts/missing.md not found\n" in txt_miss
+
+    assert (
+        cli.run(
+            [
+                "read",
+                "concepts/guide.md",
+                "memos:m1",
+                "--format",
+                "text",
+                "--max-bytes",
+                "32",
+                "--no-color",
+                "--brain",
+                str(b),
+            ]
+        )
+        == 0
+    )
+    cap_txt = capsys.readouterr()
+    assert "\n\n---\n\n" in cap_txt.out
+    assert "truncated output to 32 bytes" in cap_txt.err
+
+    # --format raw with multiple targets, disallowed path, and >100 targets all exit 2.
+    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--format", "raw", "--brain", str(b)]) == 2
+    assert "single target" in capsys.readouterr().err
+    assert cli.run(["read", "concepts/guide.md", "README.md", "--brain", str(b)]) == 2
+    capsys.readouterr()
+    assert cli.run(["read", *(f"concepts/n{i}.md" for i in range(101)), "--brain", str(b)]) == 2
+    assert "too many targets" in capsys.readouterr().err
+
+    # Targeted `bf review --ref` filters review to requested note(s) across JSON, JSONL, and text.
+    assert cli.run(["review", "--ref", "concepts/guide.md", "--ref", "bf:///concepts/fresh.md", "--brain", str(b)]) == 0
+    rev_ref = json.loads(capsys.readouterr().out)
+    assert rev_ref["ok"] is True
+    assert rev_ref["refs"] == ["concepts/guide.md", "concepts/fresh.md"]
+    assert rev_ref["total_stale"] == 1
+    assert rev_ref["total_tasks_open"] == 1
+    assert [it["ref"] for it in rev_ref["stale"]] == ["concepts/guide.md"]
+
+    assert cli.run(["review", "--ref", "concepts/guide.md", "--format", "text", "--no-color", "--brain", str(b)]) == 0
+    rev_txt = capsys.readouterr().out
+    assert "Review (1 ref): batch-cli" in rev_txt
+    assert "concepts/guide.md" in rev_txt
+    assert "concepts/other-stale.md" not in rev_txt
+
+    assert cli.run(["review", "--ref", "concepts/guide.md", "--format", "jsonl", "--brain", str(b)]) == 0
+    rev_rows = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert [r["ref"] for r in rev_rows] == ["concepts/guide.md"]
+
+    # Missing compiled ref fails closed with exit 1; invalid/disallowed ref fails with exit 2.
+    assert cli.run(["review", "--ref", "concepts/missing.md", "--brain", str(b)]) == 1
+    assert "not found in compiled notes" in capsys.readouterr().err
+    assert cli.run(["review", "--ref", "concepts/guide.md#details", "--brain", str(b)]) == 2
+    capsys.readouterr()
+    assert cli.run(["review", "--ref", "README.md", "--brain", str(b)]) == 2
+    capsys.readouterr()

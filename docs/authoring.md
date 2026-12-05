@@ -47,7 +47,7 @@ description: Open standards governing agent protocols and tool integrations.
 # Agentic AI Foundation
 ```
 
-- **Freshness tracking**: `updated` (or `created` if omitted) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp.
+- **Freshness tracking**: `updated` (or `created` if omitted) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp. Set `review_aliases: false` on hub notes whose `entity:`/`aliases:` should not trigger incoming `newer_evidence` checks (`person:`/`actor:` identity aliases are skipped automatically).
 - **Custom metadata**: Any extra frontmatter fields you add pass straight into the compiled JSONL record so you can filter or query them with `jq` and DuckDB.
 
 !!! note "Reserved computed keys"
@@ -68,7 +68,7 @@ Standard wire protocol for tools and context. See [Welcome](welcome.md#conventio
 ```
 <!-- dprint-ignore-end -->
 
-Separate anchor attributes with spaces (`{#mcp owner=platform}`), not `?`.
+Separate anchor attributes with spaces (`{#mcp owner=platform}`), not `?`. When a section grows past ~100 lines or ~8 KiB (such as a dense table or long activity log), subdivide it with `###` `{#id}` subheadings or archive superseded entries so `bf read --outline` and `#anchor` reads stay sharp and token-efficient.
 
 ## Connecting notes, records, and brains {#connect-notes-and-records}
 

@@ -4,6 +4,46 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v36.0.0](https://github.com/fmind/brain-framework/releases/tag/v36.0.0) - 2026-12-05
+
+A major release focused on internal simplification, reliability hardening, and token-lean, high-fidelity defaults while keeping `bf.yaml` at `version: 20` and preserving authored Markdown notes and JSONL memories (run `bf build` once after upgrading to rebuild `.bf/cache/index.sqlite3` to schema v3).
+
+### Breaking changes
+
+- **Removed `bf.safe_io` and `bf.runner` Python helper modules** (introduced in `v35.2.0`): `bf.*` modules stay internal per `AGENTS.md` (no public Python library contract); brain scripts use Python stdlib, local helpers, and `bf` CLI subcommands directly.
+- **Subscription-gated `loop.succeeded` event emission**: `bf` now appends `loop.succeeded` to `.bf/state/events.jsonl` only when an enabled loop subscribes to it (while `loop.failed` always emits and `logs/<loop>.jsonl` always records every run), eliminating idle event-bus churn and cursor write amplification.
+- **Token-lean `bf read`, `bf status`, and `bf query` defaults**:
+  - `bf read <note>` default JSON now omits compiled Markdown arrays (`headings`, `links`, `tasks`, `sha256`) (pass `--full` for the complete compiled record, or `--format text`/`raw` for sanitized Markdown with inline links and tables; memory records stay intact).
+  - `bf status --format text` now omits healthy loops unless `--loops` is passed (matching `bf status` JSON while still printing attention rows, paused loops, orphans, alerts, and an `(outside)` scope marker when outside the brain).
+  - `bf query` replaced `"excluded_sources": [...]` with compact `"excluded_count": N` (omitted when zero) and omits whole-note H1 (`level: 1`) anchors so `#anchor` hints always target `##`+ sections.
+- **Strict `incomplete` flag and bounded `last_run` summaries**: `bf ingest` now rejects explicit `{"incomplete": null}` instead of coercing it to `false` (omitting `incomplete` still defaults to `false`), and `last_run` stored in `.bf/state/<loop>.json` is capped to `4 KiB` (retaining operational counts including `forgotten` plus `"truncated": true` when oversized).
+- **Manual upgrade from `v35.x`**:
+  1. Run `bf build` once per brain to rebuild `.bf/cache/index.sqlite3` to `SCHEMA_VERSION = 3` (avoiding JSONL scan fallback on reads).
+  2. Replace any `v35.2+` brain script imports of `bf.safe_io` or `bf.runner` with local helpers/stdlib and `bf` CLI calls before upgrading the brain's pinned `brain-framework` version.
+  3. Update scripts relying on omitted default fields (`bf read --full`, `bf status --loops --format text`, `excluded_count`, non-null `incomplete`, or unsubscribed `loop.succeeded` events).
+  4. If running `bf check --strict`, tighten loose runtime/memory modes (`chmod 700 memories .bf logs && chmod 600 memories/*.jsonl logs/*.jsonl`), drop unused `search.exclude` entries, and add explicit `review_aliases: false` (or `true`) on hub notes declaring `entity:` with non-identity `aliases:`.
+
+### Added
+
+- **Progressive note outlines (`bf read --outline` and `--full`)**: `bf read <target> --outline` returns compact metadata (`kind: "outline"`), heading tree with per-section `lines` and `bytes`, `links_count`, and `open_tasks` in JSON or `--format text` without loading body text; `--full` returns the complete compiled note record in JSON.
+- **Batch `bf read TARGET [TARGET ...]` and targeted `bf review --ref REF`**: `bf read` now accepts multiple targets (up to `100`, deduplicated in order, sharing one config load and read-only SQLite connection) returning a structured batch JSON envelope (`count`, `found`, `missing`, `results`, exit `1` on missing refs) or `---`-separated `--format text` while keeping single-target output identical and rejecting `--format raw` on multi-target calls; `bf review` now accepts repeatable `--ref REF` to evaluate only the named compiled note(s) in O(1) via SQLite and fail closed if a requested ref is missing.
+- **Offline-to-online recovery sweeps and `SIGUSR1` trigger in `bf watch`**: when a previously failing cycle loop succeeds (`failed -> ok`), `bf watch` now runs a rate-limited recovery pass (`300s` cooldown, emitting `watch.recover`) that wakes sleeping daemon backoffs and queues remaining failed scheduled loops without storming healthy or permanently broken loops; on POSIX hosts, `SIGUSR1` triggers immediate deadlock-free recovery (clearing busy cooldowns, waking daemon backoffs, and retrying failed scheduled loops) without restarting the supervisor.
+- **Per-loop `ingest.search: include | exclude`**: `bf.yaml` cycle loops with object `ingest:` config can now declare `search: exclude` right beside the loop (merged with top-level `search.exclude` for `bf query` and `bf review`), keeping bulk feeds self-contained.
+- **Broader `bf check` hygiene warnings**: `bf check` now audits permissions and symlinks across `memories/` (`0700`/`0600`), `.bf/` (`0700`/`0600`, including top-level `.bf/*.lock` files and unreadable dirs), and `logs/` (`0700`/`0600`), warns on unused top-level `search.exclude` entries in full scope, and warns when a hub note declaring `entity:` and non-identity `aliases:` omits `review_aliases:`.
+- **Uniform subcommand `--no-color`**: `bf state show|reset|prune` now accept `--no-color` after the subcommand too, matching every other `bf` subcommand.
+
+### Changed
+
+- **Lossless, high-signal `--format text` output**: `bf read <note> --format text` now renders the compact metadata header (with accurate `created=` vs `updated=` labels and frontmatter `links:`) followed by the sanitized raw Markdown body (preserving inline links, tables, headings, and code fences, consistent with `#anchor` reads); `#anchor` reads now surface parent note `status`/`updated`/`created` and `heading.meta`; memory `--format text` preserves `description`, `links`, and scalar domain attributes; `bf query --format text` appends inline `[status, YYYY-MM-DD]` tags (plus `~size` on unanchored note hits via `"bytes"` in query rows); and `bf status --format text` appends `(outside)` when run outside the brain.
+- **Amortized non-matching event cursor flushes**: `bf watch` and `bf run --due` now flush unchanged non-matching event cursors on compaction gaps, compaction resets, every `2,000` events, or `4 MiB` of skipped event bytes instead of rewriting and fsyncing every event loop on every unrelated event.
+- **SQLite FTS5 cache maintenance (`SCHEMA_VERSION = 3`)**: enabled `PRAGMA auto_vacuum = INCREMENTAL` on rebuilt caches, removed redundant `idx_aliases_alias`, updated shifted offsets by integer `rowid`, and added bounded FTS5 segment merges and incremental page reclamation after write churn.
+
+### Fixed
+
+- **Eliminated `SIGTERM`/`SIGINT` signal-handler deadlocks in `bf watch` and `bf status --watch`**: removed non-reentrant `threading.Event.set()` calls from signal handlers so signals arriving during lock acquisition cannot self-deadlock.
+- **Hardened execution, env, and display boundaries**: blocked `UV_*`, `PIP_*`, `AWS_CA_BUNDLE`, and `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` overrides; stripped empty and relative segments from inherited `PATH`; validated `.bf/state/<loop>` confinement and permissions before passing `{{state}}` script args or `BF_STATE`; stripped ANSI/bidi/control/Unicode-Tag sequences across `bf read --format text`, `--format raw`, bundle `file` JSON, and `#anchor` section reads; made colored `--format text --max-bytes` ANSI-safe; and escaped loop `status` in `bf status` failure details.
+- **Closed loop, index, and review edge cases**: fixed single-event `--dedupe` returning `emitted: 0`, hybrid new-loop event-cursor races, stale `schedule_last` key pruning, `bf watch` wake retries skipping manual-only failed loops, `DaemonStream` `stop_event` responsiveness and final-stdout exit drain via `select.poll`, `index_sync` single-fd `fstat` TOCTOU, short `os.pread` hydration via `pread_exact`, `bf review` skipping unreferenced excluded sources and `bf:///person:*` URIs, and `unbuilt_note_dirs` detecting `build_sig` schema drift.
+
 ## [v35.3.0](https://github.com/fmind/brain-framework/releases/tag/v35.3.0) - 2026-12-04
 
 ### Added

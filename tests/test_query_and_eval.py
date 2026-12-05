@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import config, engine, events, index, markdown, models, proc, query, reader, records, verify
+from bf import config, engine, events, index, markdown, models, proc, query, reader, records, review, verify
 from bf import status as status_m
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, terminal
 from bf.storage import Store
@@ -584,17 +584,17 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     assert any("not valid UTF-8" in p for p in v_f["problems"])
     ed.delete("memories/docs.forgotten")
     with pytest.raises(InputError, match="between 1 and 5000"):
-        verify.review(ed, limit=0)
+        review.review(ed, limit=0)
     ed.write(
         "memories/docs.jsonl",
         b'{"id":"m1","ref":"docs:m1","source":"docs","kind":"memory","title":"M","text":"","updated":"2026-11-01"}\n{corrupt\n',
     )
     ed.delete(f".bf/cache/{index.INDEX_NAME}")
-    rv_fb = verify.review(ed)
+    rv_fb = review.review(ed)
     assert any("memories/docs.jsonl:2" in p for p in rv_fb["problems"])
     assert rv_fb["stale"][0]["ref"] == "concepts/ok.md"
     ed.write(NOTES_FILE, b"{corrupt\n")
-    assert verify.review(ed)["problems"]
+    assert review.review(ed)["problems"]
     ed.delete("memories/docs.jsonl")
     for n_path in markdown.authored_notes(ed):
         ed.delete(n_path)
@@ -676,7 +676,8 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         assert query.query(t_st, "---")["items"] == []
         q_def = query.query(t_st, "noisy-only-term")
         assert q_def["items"] == []
-        assert q_def["excluded_sources"] == ["noisy"]
+        assert q_def["excluded_count"] == 1
+        assert "excluded_sources" not in q_def
         assert [it["ref"] for it in query.query(t_st, "noisy-only-term", all_sources=True)["items"]] == ["noisy:n1"]
         assert [it["ref"] for it in query.query(t_st, "noisy-only-term", scope="noisy")["items"]] == ["noisy:n1"]
         assert query.query(t_st, None, scope="empty-loop")["items"] == []
@@ -867,7 +868,7 @@ def test_partial_staleness_per_source_sqlite_reads(tmp_path: Path, monkeypatch: 
         assert "memories/fresh-a.jsonl" not in scanned
 
         scanned.clear()
-        rev = verify.review(st)
+        rev = review.review(st)
         assert rev["index_stale"] is True
         hub_item = next(it for it in rev["stale"] if it["ref"] == "concepts/hub.md")
         assert set(hub_item["newer"]) == {"fresh-a:1", "stale-b:1"}

@@ -1,4 +1,4 @@
-"""Human text formatters and zero-termios live screen renderer for `bf status`, `bf watch`, `bf check`, `bf review`, `bf query`, and `bf events`."""
+"""Status text formatter and zero-termios live screen renderer for `bf status` and `bf watch`."""
 
 from __future__ import annotations
 
@@ -9,24 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from bf.models import now_utc, printable
-from bf.render_text import (
-    ansi_codes as _ansi_codes,
-)
-from bf.render_text import (
-    format_check_text as format_check_text,
-)
-from bf.render_text import (
-    format_events_text as format_events_text,
-)
-from bf.render_text import (
-    format_query_text as format_query_text,
-)
-from bf.render_text import (
-    format_read_text as format_read_text,
-)
-from bf.render_text import (
-    format_review_text as format_review_text,
-)
+from bf.render_text import ansi_codes as _ansi_codes
 
 ALT_ENTER = b"\033[?1049h\033[?25l\033[H\033[2J"
 ALT_EXIT = b"\033[?25h\033[?1049l"
@@ -108,7 +91,7 @@ def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None) -> str
     if "failed" in reasons or state == "failed" or consec > 0:
         err = printable(" ".join(str(entry.get("error") or "failed").split()))
         detail = f"({consec}x) {err}" if consec > 1 else err
-        return f"{pool_tag}{detail if state == 'failed' else f'{state} {detail}'}{dl_suffix}{lag_suffix}"
+        return f"{pool_tag}{detail if state == 'failed' else f'{printable(state)} {detail}'}{dl_suffix}{lag_suffix}"
     if "crashed" in reasons:
         return f"{pool_tag}crashed (lock not held){lag_suffix}"
     if "events_missed" in reasons or ev_m:
@@ -127,13 +110,14 @@ def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None) -> str
 
 
 def _summary_head(summary: Mapping[str, Any], *, color: bool) -> list[str]:
-    c_bold, _, c_ok, _, c_err, _, _, c_rst = _ansi_codes(color)
+    c_bold, _, c_ok, _, c_err, _, c_dim, c_rst = _ansi_codes(color)
     cnt = summary.get("counts") or {}
     ok = bool(summary.get("ok", True))
     att_n = len(summary.get("attention") or [])
     badge = (
         f"{c_ok}HEALTHY{c_rst}" if ok else f"{c_err}ATTENTION ({att_n or len(summary.get('problems') or [])}){c_rst}"
     )
+    outside_tag = f"  {c_dim}(outside){c_rst}" if summary.get("inside_brain") is False else ""
     timers_part = f"  timers={int(t):,}" if (t := summary.get("pending_timers")) else ""
     paused_part = f"  paused={len(p)}" if (p := summary.get("paused")) else ""
     counts_line = (
@@ -143,7 +127,7 @@ def _summary_head(summary: Mapping[str, Any], *, color: bool) -> list[str]:
         f"  events={int(summary.get('events_seq') or 0):,}"
         f"{timers_part}{paused_part}"
     )
-    return [f"Brain: {c_bold}{printable(str(summary.get('brain', '')))}{c_rst}  [{badge}]", counts_line]
+    return [f"Brain: {c_bold}{printable(str(summary.get('brain', '')))}{c_rst}  [{badge}]{outside_tag}", counts_line]
 
 
 def _neg_epoch(raw_iso: str) -> float:
@@ -215,6 +199,43 @@ def _build_loop_rows(loops_map: Mapping[str, Any], instant: datetime, *, color: 
     return hdr, rows, disabled
 
 
+def _attention_detail(item: Mapping[str, Any]) -> str:
+    reason = str(item.get("reason") or "")
+    em = int(item.get("events_missed") or 0)
+    lag = f" (missed {em} compacted)" if em else ""
+    if reason == "failed":
+        consec = int(item.get("consecutive_failures") or 0)
+        err = printable(" ".join(str(item.get("error") or "last run failed").split()))
+        return f"({consec}x) {err}{lag}" if consec > 1 else f"{err}{lag}"
+    if reason == "crashed":
+        err = printable(" ".join(str(item.get("error") or "crashed (lock not held)").split()))
+        return f"{err}{lag}"
+    if reason == "events_missed":
+        return f"missed {em} compacted event(s)"
+    if reason == "degraded":
+        missed = item.get("incomplete_missed")
+        return f"incomplete: {missed} missed" if type(missed) is int and missed > 0 else "incomplete collection"
+    if reason == "overdue":
+        return "overdue schedule"
+    return printable(" ".join(str(item.get("error") or reason).split()))
+
+
+def _build_attention_rows(attention: Sequence[Mapping[str, Any]], *, color: bool) -> list[str]:
+    c_bold, c_hdr, _, c_warn, c_err, _, _, c_rst = _ansi_codes(color)
+    items = [it for it in attention if isinstance(it, Mapping)]
+    if not items:
+        return []
+    name_w = max(4, *(len(printable(str(it.get("name") or ""))) for it in items))
+    rsn_w = max(6, *(len(printable(str(it.get("reason") or ""))) for it in items))
+    lines = ["", f"  {c_hdr}{'LOOP':<{name_w}}  {'REASON':<{rsn_w}}  DETAIL{c_rst}"]
+    for it in items:
+        name = printable(str(it.get("name") or ""))
+        rsn = printable(str(it.get("reason") or ""))
+        rsn_color = c_err if rsn in {"failed", "crashed"} else c_warn
+        lines.append(f"  {c_bold}{name:<{name_w}}{c_rst}  {rsn_color}{rsn:<{rsn_w}}{c_rst}  {_attention_detail(it)}")
+    return lines
+
+
 def _alert_lines(summary: Mapping[str, Any]) -> list[str]:
     alerts: list[str] = []
     if unbuilt := summary.get("unbuilt_notes"):
@@ -228,13 +249,19 @@ def _alert_lines(summary: Mapping[str, Any]) -> list[str]:
         alerts.append("  index: stale (run: bf build)")
     if scale := summary.get("scale_warnings"):
         alerts.append(f"  scale warnings: {'; '.join(printable(str(w)) for w in scale[:3])}")
-    if (probs := summary.get("problems")) and not summary.get("attention"):
-        alerts.extend(f"  ! {printable(str(p))}" for p in probs[:5])
+    if probs := summary.get("problems"):
+        att_names = {
+            str(it.get("name") or "")
+            for it in (summary.get("attention") or ())
+            if isinstance(it, Mapping) and it.get("name")
+        }
+        extra_probs = [p for p in probs if not any(str(p).startswith(f"loops.{n}:") for n in att_names)]
+        alerts.extend(f"  ! {printable(str(p))}" for p in extra_probs[:5])
     return alerts
 
 
 def format_status_text(summary: Mapping[str, Any], *, color: bool = False, now: datetime | None = None) -> str:
-    """Format a compact, calm bird's-eye overview table for humans."""
+    """Format a compact, calm bird's-eye overview for humans (all loops when `loops` is included, attention-only otherwise)."""
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
     _, _, _, _, _, _, c_dim, c_rst = _ansi_codes(color)
     lines = _summary_head(summary, color=color)
@@ -244,6 +271,11 @@ def format_status_text(summary: Mapping[str, Any], *, color: bool = False, now: 
             lines.extend(["", hdr, *rows])
         if disabled:
             lines.append(f"  {c_dim}({disabled} disabled loop(s)){c_rst}")
+    else:
+        if isinstance(att := summary.get("attention"), Sequence) and not isinstance(att, str) and att:
+            lines.extend(_build_attention_rows(att, color=color))
+        if isinstance(paused := summary.get("paused"), Sequence) and not isinstance(paused, str) and paused:
+            lines.append(f"  {c_dim}paused: {', '.join(printable(str(p)) for p in paused)}{c_rst}")
     lines.extend(_alert_lines(summary))
     return "\n".join(lines) + "\n"
 
@@ -300,7 +332,7 @@ def format_live_screen(
             else:
                 recent_clean = []
             hidden = len(body) - (avail_body - 1)
-            body = [*body[: avail_body - 1], f"  {c_dim}… (+{hidden} more; run bf status --format text){c_rst}"]
+            body = [*body[: avail_body - 1], f"  {c_dim}… (+{hidden} more; run bf status --loops --format text){c_rst}"]
         elif recent_clean:
             spare = avail_body - len(body) - 2
             recent_clean = recent_clean[-spare:] if spare > 0 else []
@@ -320,6 +352,16 @@ def paint_frame(frame: str, *, tty: bool) -> bytes:
         return frame.encode("utf-8")
     lines = frame.rstrip("\n").splitlines()
     return ("\033[H" + "\n".join(f"{ln}\033[K" for ln in lines) + "\033[J").encode("utf-8")
+
+
+def _format_recover_detail(payload: Mapping[str, Any]) -> str:
+    reason = printable(str(payload.get("reason") or ""))
+    loop_name = printable(str(payload.get("loop") or ""))
+    if reason == "signal":
+        return "retrying failed loops (SIGUSR1)"
+    if reason == "loop_recovered" and loop_name:
+        return f"retrying failed loops after {loop_name} recovered"
+    return f"retrying failed loops ({reason})" if reason else "retrying failed loops"
 
 
 def format_watch_line(event: str, payload: Mapping[str, Any], *, color: bool = False) -> str:
@@ -374,6 +416,8 @@ def format_watch_line(event: str, payload: Mapping[str, Any], *, color: bool = F
             if slept >= size or size == 1
         )
         return f"{c_dim}{ts}{c_rst}  {c_cyn}wake   {c_rst}  resumed after {dur} (settling {settle}s)\n"
+    if event == "watch.recover":
+        return f"{c_dim}{ts}{c_rst}  {c_cyn}recover{c_rst}  {_format_recover_detail(payload)}\n"
     msg = printable(str(payload.get("error") or payload.get("message") or event))
     if loop_name := printable(str(payload.get("loop") or "")):
         msg = f"{loop_name}: {msg}"

@@ -15,13 +15,14 @@ Humans and AI coding harnesses search, read, and review a brain offline without 
 # Ranked BM25 search (notes boosted 2.5x above raw memories)
 bf query "product page" --format text
 # Query (fts5): 2 result(s) for 'product page'
-#   projects/new-website.md  New website
-#   workspace:brief          Website brief
+#   projects/new-website.md  New website  [active, 2026-11-15]
+#   workspace:brief          Website brief  [2026-11-10]
 
-# Backlinks, exact #anchor section read, and staleness review
+# Backlinks, outline with section sizes, exact #anchor/batch read, and targeted review
 bf query --links-to workspace:brief --format text
-bf read "projects/new-website.md#decision" --format raw
-bf review --format text
+bf read projects/new-website.md --outline --format text
+bf read "projects/new-website.md#decision" "workspace:brief" --format text
+bf review --ref projects/new-website.md --format text
 ```
 
 ## Requirements
@@ -30,8 +31,8 @@ bf review --format text
 
 `bf query` MUST rank curated notes ahead of raw memories, honor exclusions, and support backlinks.
 
-- **Problem**: raw feeds drown out authored notes unless notes rank higher and exclusions stay opt-in.
-- **Solution**: run accent-folded BM25 with note boost, skip `search.exclude:` unless scoped, support `--links-to`.
+- **Problem**: raw feeds and whole-note H1 anchors drown out curated sections.
+- **Solution**: accent-folded BM25 with note boost, `search.exclude` / `ingest.search: exclude` (`excluded_count`), `level >= 2` anchors only, and `--links-to`.
 - **Limits**: `2.5x` boost; `--limit` `1..5000` (default `20`).
 
 #### Scenario: Excluded source hidden until requested
@@ -39,25 +40,56 @@ bf review --format text
 - **WHEN** `search.exclude: [rss-feeds]` is set and `bf query "launch"` vs `--all-sources` runs
 - **THEN** default search omits `rss-feeds` while `--all-sources` includes it
 
-### Requirement: Uniform Bounded Reading
+#### Scenario: Whole-note H1 heading omitted from query anchor
 
-`bf read` MUST resolve any valid brain reference and respect `--max-bytes` without breaking JSON structure.
+- **WHEN** a note has `# Launch` (`level: 1`) and `## Decision {#decision}` (`level: 2`) and `bf query "Launch"` matches only the H1 intro
+- **THEN** `bf query` omits `anchor` instead of returning `#launch`, while matches inside `## Decision` return `"anchor": "decision"`
 
-- **Problem**: oversized reads blow up context windows, and naive string slicing produces invalid JSON.
-- **Solution**: resolve notes, `#anchor` sections, `source:id`, aliases, bundle attachments, and declared `bf://` refs; shrink heavy fields for `--max-bytes`.
+### Requirement: Uniform Bounded Reading and Outlines
+
+`bf read` MUST resolve one or more valid brain refs, support `--outline`, compact note JSON, and honor `--max-bytes`.
+
+- **Problem**: compiled JSON adds large metadata arrays, multi-ref reads multiply calls, and naive reads bloat context.
+- **Solution**: `--outline` (`lines`/`bytes`), compact note JSON (`--full` for all), sanitized Markdown `--format text`, batch `TARGET ...`, and `--max-bytes`.
+- **Limits**: up to `100` targets per batch read.
+
+#### Scenario: Outline inspects heading sizes without loading body
+
+- **WHEN** `bf read concepts/welcome.md --outline` runs
+- **THEN** `stdout` emits `"kind": "outline"` with `headings` carrying `level`, `id`, `title`, `lines`, and `bytes` and no `text` field
+
+#### Scenario: Compact note JSON omits derived arrays unless --full
+
+- **WHEN** `bf read concepts/welcome.md` runs without `--full` vs with `--full`
+- **THEN** default JSON omits `headings`, `links`, `tasks`, and `sha256` from `record`, while `--full` includes the complete compiled record
 
 #### Scenario: Bounded read preserves envelope
 
 - **WHEN** `bf read concepts/welcome.md --max-bytes 500` runs on a larger note
 - **THEN** `stdout` emits valid JSON with `"ok": true` and a bounded `"record"`
 
+#### Scenario: Batch read resolves multiple targets in order
+
+- **WHEN** `bf read concepts/welcome.md workspace:brief` runs (or includes a missing ref)
+- **THEN** `stdout` emits a batch JSON envelope (`count`, `found`, `missing`, `results`) or `---`-separated text, exits `0` if all exist (`1` if any are missing), and rejects `--format raw` with exit `2`
+
 ### Requirement: Read-Only Review and Status
 
-`bf review` and `bf status` MUST surface staleness, open tasks, and loop health read-only.
+`bf review` and `bf status` MUST surface staleness, open tasks, and loop health read-only without noise.
 
-- **Problem**: notes go stale against new evidence, and health checks must never mutate disk.
-- **Solution**: flag `newer_evidence` (with navigation/identity/exclusion filters), `due`, `future_updated`, and tasks in `review`; report counts, `index_stale`, attention, and orphans in `status`.
+- **Problem**: notes go stale against new evidence, and printing healthy loops wastes context.
+- **Solution**: flag `newer_evidence`, `due`, `future_updated`, and tasks in `review` (with `--ref` O(1) targeting); show counts, attention, and orphans in `status` (healthy loops via `--loops`/`--watch`).
 - **Limits**: `5` newer/note; `--watch` `0.5..3600s` (default `2s`).
+
+#### Scenario: Targeted review filters evaluation to specified refs
+
+- **WHEN** `bf review --ref projects/a.md --ref bf:///projects/b.md` runs with a fresh SQLite cache (or a missing compiled ref)
+- **THEN** `bf review` evaluates only the specified compiled note refs without scanning unrelated notes, and exits `1` fail-closed if any requested ref is absent from compiled notes
+
+#### Scenario: Status text omits healthy loops unless --loops is passed
+
+- **WHEN** `bf status --format text` runs on a brain with healthy loops vs `bf status --loops --format text`
+- **THEN** default text prints summary counts, attention rows, and alerts only, while `--loops` prints the full per-loop table
 
 #### Scenario: Identity aliases and search-excluded feeds skip incoming review churn
 

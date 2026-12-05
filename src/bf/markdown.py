@@ -26,10 +26,13 @@ from bf.models import (
 from bf.storage import LINKED, Store
 
 __all__ = [
+    "OUTLINE_META_KEYS",
     "anchor_ids",
     "authored_notes",
     "compile_note",
+    "compile_note_outline",
     "compile_note_section",
+    "compile_note_text_view",
     "compiled_anchors",
     "is_authored_note",
     "note_role",
@@ -176,7 +179,7 @@ def _section_from_parsed(ref: str, body: str, parsed_headings: list[ParsedHeadin
     return {
         "anchor": anchor,
         "heading": heading_obj,
-        "text": "\n".join(body_lines[target.start_line : end_line]).strip(),
+        "text": models.strip_unsafe_text("\n".join(body_lines[target.start_line : end_line])).strip(),
     }
 
 
@@ -274,9 +277,80 @@ def compile_note(
     return _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)[0]
 
 
+def compile_note_text_view(
+    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
+) -> tuple[dict[str, Any], str, list[str]]:
+    """Compile a note once and return `(record, sanitized_markdown_body, frontmatter_link_targets)`."""
+    comp, body, _ = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
+    fm_links = [
+        str(lk["to"])
+        for lk in (comp.get("links") or ())
+        if isinstance(lk, dict) and not lk.get("section") and isinstance(lk.get("to"), str)
+    ]
+    return comp, strip_unsafe_text(body).strip(), fm_links
+
+
 def compile_note_section(
     path: str, data: bytes, anchor: str, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
 ) -> dict[str, Any]:
     """Validate and extract `#anchor` from an authored Markdown note in a single frontmatter + AST pass."""
-    _, body, parsed_headings = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
-    return _section_from_parsed(path, body, parsed_headings, anchor)
+    comp, body, parsed_headings = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
+    sec = _section_from_parsed(path, body, parsed_headings, anchor)
+    for key in ("status", "updated", "created"):
+        if val := comp.get(key):
+            sec[key] = val
+    return sec
+
+
+OUTLINE_META_KEYS = (
+    "type",
+    "status",
+    "created",
+    "updated",
+    "stale_after",
+    "entity",
+    "description",
+    "tags",
+    "aliases",
+    "url",
+)
+
+
+def compile_note_outline(
+    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
+) -> dict[str, Any]:
+    """Compile metadata, heading outline with per-section line/byte sizes, and link/task counts without body text."""
+    comp, body, parsed_headings = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
+    body_lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    clean_body = strip_unsafe_text(body).strip()
+    total_lines = len(clean_body.splitlines()) if clean_body else 0
+    total_bytes = len(clean_body.encode("utf-8"))
+    outline_headings: list[dict[str, Any]] = []
+    for idx, h in enumerate(parsed_headings):
+        end_line = next(
+            (nxt.start_line for nxt in parsed_headings[idx + 1 :] if nxt.level <= h.level),
+            len(body_lines),
+        )
+        sec_text = strip_unsafe_text("\n".join(body_lines[h.start_line : end_line])).strip()
+        h_obj: dict[str, Any] = {
+            "id": h.id,
+            "title": h.title,
+            "level": h.level,
+            "lines": len(sec_text.split("\n")) if sec_text else 0,
+            "bytes": len(sec_text.encode("utf-8")),
+        }
+        if h.meta:
+            h_obj["meta"] = h.meta
+        outline_headings.append(h_obj)
+    tasks = comp.get("tasks") or ()
+    open_tasks = sum(1 for t in tasks if isinstance(t, dict) and not t.get("done"))
+    return {
+        "target_kind": "note",
+        "title": comp["title"],
+        **{k: comp[k] for k in OUTLINE_META_KEYS if comp.get(k)},
+        "lines": total_lines,
+        "bytes": total_bytes,
+        "headings": outline_headings,
+        "links_count": len(comp.get("links") or ()),
+        "open_tasks": open_tasks,
+    }

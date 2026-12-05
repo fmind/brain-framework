@@ -11,7 +11,6 @@ from typing import Any, Literal
 from bf import events, index, models, schemas
 from bf.models import Error, InputError, decode, encode, failure, now_utc, printable, redact_secrets
 from bf.records_parse import parse_batch as parse_batch
-from bf.records_parse import parse_batch_envelope as parse_batch_envelope
 from bf.records_parse import prepare_record
 from bf.storage import Store, memory_file, source_lock, valid_memory_sources
 

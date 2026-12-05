@@ -113,23 +113,21 @@ def _load_source(store: Store, source: str) -> list[dict[str, Any]]:
 
 
 def test_parse_batch_supports_array_envelope_single_object_and_jsonl() -> None:
-    assert records.parse_batch_envelope(b"\xef\xbb\xbf  \n ") == ([], False)
-    arr, _ = records.parse_batch_envelope(b'[{"id": "1", "title": "One"}]')
-    single, _ = records.parse_batch_envelope(b'{"id": "solo", "title": "Solo"}')
-    pretty_single, pretty_inc = records.parse_batch_envelope(b'{\n  "id": "multi",\n  "title": "Pretty"\n}')
-    env_items, incomplete = records.parse_batch_envelope(
+    assert records.parse_batch(b"\xef\xbb\xbf  \n ") == ([], False, 0)
+    arr, _, _ = records.parse_batch(b'[{"id": "1", "title": "One"}]')
+    single, _, _ = records.parse_batch(b'{"id": "solo", "title": "Solo"}')
+    pretty_single, pretty_inc, _ = records.parse_batch(b'{\n  "id": "multi",\n  "title": "Pretty"\n}')
+    env_items, incomplete, env_missed = records.parse_batch(
         b'{"records": [{"id": "e1", "title": "Env"}], "incomplete": {"missed": 2}}'
     )
-    bool_items, bool_inc = records.parse_batch_envelope(
-        b'{"records": [{"id": "e2", "title": "Bool"}], "incomplete": true}'
-    )
-    _, zero_inc = records.parse_batch_envelope(b'{"records": [], "incomplete": {"missed": 0}}')
-    jsonl, _ = records.parse_batch_envelope(b'\n{"id": "1", "title": "One"}\n\n{"id": "2", "title": "Two"}\n')
+    bool_items, bool_inc, _ = records.parse_batch(b'{"records": [{"id": "e2", "title": "Bool"}], "incomplete": true}')
+    _, zero_inc, zero_missed = records.parse_batch(b'{"records": [], "incomplete": {"missed": 0}}')
+    jsonl, _, _ = records.parse_batch(b'\n{"id": "1", "title": "One"}\n\n{"id": "2", "title": "Two"}\n')
     assert len(arr) == 1
     assert single[0]["id"] == "solo"
     assert (pretty_single[0]["id"], pretty_inc) == ("multi", False)
-    assert (len(env_items), incomplete) == (1, True)
-    assert (len(bool_items), bool_inc, zero_inc) == (1, True, False)
+    assert (len(env_items), incomplete, env_missed) == (1, True, 2)
+    assert (len(bool_items), bool_inc, zero_inc, zero_missed) == (1, True, False, 0)
     assert [r["id"] for r in jsonl] == ["1", "2"]
 
     for payload, match in (
@@ -140,6 +138,9 @@ def test_parse_batch_supports_array_envelope_single_object_and_jsonl() -> None:
         (b'"scalar"\n', "line 1: expected a JSON object"),
         (b'{\n  "id": "1",\n  "id": "2"\n}', "duplicate key"),
         (b'{\n  "id": "1",\n  "score": NaN\n}', "must be finite"),
+        (b'{"records": [], "incomplete": null}', "expected a boolean"),
+        (b'{"incomplete": null}', "expected a boolean"),
+        (b'{"id": "1", "title": "One"}\n{"incomplete": null}\n', "expected a boolean"),
         (b'{"records": [], "incomplete": "yes"}', "expected a boolean"),
         (b'{"records": [], "incomplete": {}}', "expected a boolean"),
         (b'{"records": [], "incomplete": {"reason": "rate"}}', "expected a boolean"),
@@ -147,7 +148,7 @@ def test_parse_batch_supports_array_envelope_single_object_and_jsonl() -> None:
         (b'{"records": [], "incomplete": {"missed": true}}', "expected a boolean"),
     ):
         with pytest.raises(Error, match=match):
-            records.parse_batch_envelope(payload)
+            records.parse_batch(payload)
 
 
 def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_and_events(brain: Store) -> None:

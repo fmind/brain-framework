@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Literal
 
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -140,13 +140,17 @@ def strip_unsafe_text(value: str) -> str:
     return "".join(out)
 
 
+def normalize_secrets(secrets: Iterable[str] = ()) -> tuple[str, ...]:
+    """Return unique secret strings of length `>= 8`, sorted longest-first for greedy redaction."""
+    return tuple(sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True))
+
+
 def redact_secrets(text: str, *, secrets: Collection[str] = ()) -> str:
     """Scrub exact secret literals (`len >= 8`) first, then common tokens, private keys, JWTs, and URL credentials."""
     out = text
-    if secrets:
-        for secret in sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True):
-            if secret in out:
-                out = out.replace(secret, "[REDACTED]")
+    for secret in normalize_secrets(secrets):
+        if secret in out:
+            out = out.replace(secret, "[REDACTED]")
     return _SECRET_RE.sub("[REDACTED]", out)
 
 
@@ -156,12 +160,11 @@ def redact_truncated_prefix(text: str, keep_chars: int, *, secrets: Collection[s
     if cut <= 0:
         return ""
     spans: list[tuple[int, int]] = [m.span() for m in _SECRET_RE.finditer(text)]
-    if secrets:
-        for secret in sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True):
-            pos = 0
-            while (idx := text.find(secret, pos)) != -1:
-                spans.append((idx, idx + len(secret)))
-                pos = idx + len(secret)
+    for secret in normalize_secrets(secrets):
+        pos = 0
+        while (idx := text.find(secret, pos)) != -1:
+            spans.append((idx, idx + len(secret)))
+            pos = idx + len(secret)
     if not spans:
         return text[:cut].rstrip()
     spans.sort()

@@ -41,7 +41,7 @@ def main() -> int:
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False) + "\n")
     sys.stderr.write(
-        json.dumps({"level": "info", "msg": "digest.written", "notes": notes, "open_tasks": open_tasks}) + "\n"
+        json.dumps({"level": "info", "message": "digest.written", "notes": notes, "open_tasks": open_tasks}) + "\n"
     )
     return 0
 

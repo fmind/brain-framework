@@ -1,6 +1,6 @@
 ---
 type: concept
-status: active
+status: stable
 created: 2026-09-15
 updated: 2026-09-27
 tags: [launch, policy]

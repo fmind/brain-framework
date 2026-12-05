@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import calendar
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cache
@@ -284,13 +283,6 @@ def prev_cron(expr: str, when: datetime) -> datetime:
             return best.astimezone(tz)
         d, h = _step_hour_backward(d, h, rev_hrs, max_hr)
     raise ValueError(f"no previous fire time for cron expression {expr!r}")
-
-
-def parse_dt(raw: str) -> datetime | None:
-    """Parse an ISO timestamp with explicit timezone into a `datetime`, else `None`."""
-    with suppress(ValueError):
-        return dt if raw and (dt := datetime.fromisoformat(raw)).tzinfo is not None else None
-    return None
 
 
 def resolve_tz(name: str) -> tzinfo:

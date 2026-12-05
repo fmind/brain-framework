@@ -45,7 +45,7 @@ class _TailDrainer:
         self._on_line = on_line
         self._buf = bytearray()
         self._buf_lock = threading.Lock()
-        self._secrets = tuple(sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True))
+        self._secrets = models.normalize_secrets(secrets)
         self._keep_chars = max(8192, max((len(s) for s in self._secrets), default=0))
         self._pem = models.PemFilter()
         self._pending = bytearray()

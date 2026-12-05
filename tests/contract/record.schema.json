@@ -105,6 +105,10 @@
       "minLength": 1,
       "type": "string"
     },
+    "review_aliases": {
+      "description": "Set false on hub notes to skip incoming alias matching in bf review.",
+      "type": "boolean"
+    },
     "sha256": {
       "description": "SHA-256 hex digest of source Markdown bytes.",
       "pattern": "^[0-9a-f]{64}$",

@@ -10,7 +10,6 @@ import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, Protocol
 
 from bf import models
 from bf.models import Error
@@ -66,24 +65,11 @@ _BLOCKED_ENV_EXACT = frozenset(
         "SUDO_ASKPASS",
         "GCONV_PATH",
         "GLIBC_TUNABLES",
+        "AWS_CA_BUNDLE",
+        "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
     }
 )
-_BLOCKED_ENV_PREFIXES = ("BF_", "LD_", "DYLD_", "PYTHON", "GIT_", "XDG_", "NPM_CONFIG_", "OPENSSL_")
-
-
-class _ResolvableLoop(Protocol):
-    @property
-    def name(self) -> str: ...
-    @property
-    def run(self) -> tuple[str, ...]: ...
-    @property
-    def ingest(self) -> str: ...
-    @property
-    def ingest_mode(self) -> Literal["upsert", "snapshot"]: ...
-    @property
-    def schema_name(self) -> str: ...
-    @property
-    def timeout(self) -> int: ...
+_BLOCKED_ENV_PREFIXES = ("BF_", "LD_", "DYLD_", "PYTHON", "GIT_", "XDG_", "NPM_CONFIG_", "OPENSSL_", "UV_", "PIP_")
 
 
 def is_blocked_env_key(key: str) -> bool:
@@ -194,6 +180,17 @@ def _match_relative_brain_target(cur: str, root_str: str) -> str | None:
     return None
 
 
+def _expand_preview(tok: str, brain_root: Path | None, *, loop_name: str = "") -> tuple[str, str, str]:
+    """Expand `{{brain}}`, `{{loop}}`, and `{{state}}` placeholders once, returning `(expanded, root_str, state_dir)`."""
+    root_str = brain_root.as_posix().rstrip("/") if brain_root is not None else ""
+    state_dir = f"{root_str}/.bf/state/{loop_name}" if (root_str and loop_name) else ""
+    cur = tok
+    if root_str and "{{" in cur and "}}" in cur:
+        preview = {"brain": root_str, "loop": loop_name, "state": state_dir or f"{root_str}/.bf/state/loop"}
+        cur = models.PLACEHOLDER_RE.sub(lambda m: preview.get(m[1], m[0]), cur)
+    return cur, root_str, state_dir
+
+
 def _extract_loop_script_target(tok: str, brain_root: Path | None, *, loop_name: str = "") -> str | None:
     """Return raw brain-relative path string if `tok` targets a path inside the brain (single-pass, non-recursive)."""
     if tok in {"{{brain}}", "{{state}}"}:
@@ -203,14 +200,9 @@ def _extract_loop_script_target(tok: str, brain_root: Path | None, *, loop_name:
     if tok.startswith("{{state}}/"):
         relative(tok.removeprefix("{{state}}/"))
         return None
-    root_str = brain_root.as_posix().rstrip("/") if brain_root is not None else ""
-    state_dir = f"{root_str}/.bf/state/{loop_name}" if (root_str and loop_name) else ""
-    cur = tok
-    if root_str and "{{" in cur and "}}" in cur:
-        preview = {"brain": root_str, "loop": loop_name, "state": state_dir or f"{root_str}/.bf/state/loop"}
-        cur = models.PLACEHOLDER_RE.sub(lambda m: preview.get(m[1], m[0]), cur)
-        if cur in {root_str, preview["state"]}:
-            return None
+    cur, root_str, state_dir = _expand_preview(tok, brain_root, loop_name=loop_name)
+    if root_str and cur in {root_str, state_dir or f"{root_str}/.bf/state/loop"}:
+        return None
     if state_dir and (cur == state_dir or cur.startswith(f"{state_dir}/")):
         if cur != state_dir:
             relative(cur[len(state_dir) + 1 :])
@@ -220,6 +212,26 @@ def _extract_loop_script_target(tok: str, brain_root: Path | None, *, loop_name:
     if cur.startswith("/"):
         return _match_absolute_brain_target(cur, root_str)
     return _match_relative_brain_target(cur, root_str) if "/" in cur else None
+
+
+def _state_subpath(tok: str, brain_root: Path | None, *, loop_name: str) -> str | None:
+    """Return brain-relative `.bf/state/<loop>[/...]` path when `tok` targets loop state, else `None`."""
+    if not loop_name:
+        return None
+    if tok == "{{state}}":
+        return f".bf/state/{loop_name}"
+    if tok.startswith("{{state}}/"):
+        sub = "/".join(relative(tok.removeprefix("{{state}}/")))
+        return f".bf/state/{loop_name}/{sub}"
+    cur, _, state_dir = _expand_preview(tok, brain_root, loop_name=loop_name)
+    if not state_dir:
+        return None
+    if cur == state_dir:
+        return f".bf/state/{loop_name}"
+    if cur.startswith(f"{state_dir}/"):
+        sub = "/".join(relative(cur[len(state_dir) + 1 :]))
+        return f".bf/state/{loop_name}/{sub}"
+    return None
 
 
 def _check_brain_relative_arg(store: Store, raw: str, name: str) -> None:
@@ -247,6 +259,9 @@ def _check_brain_relative_arg(store: Store, raw: str, name: str) -> None:
 def _check_script_arg(store: Store, tok: str, name: str, *, flag_rhs: bool = False) -> None:
     if tok.startswith(("http://", "https://", "bf://", "~")):
         return
+    if (state_rel := _state_subpath(tok, store.root, loop_name=name)) is not None:
+        _check_brain_relative_arg(store, state_rel, name)
+        return
     if (raw_rel := _extract_loop_script_target(tok, store.root, loop_name=name)) is not None:
         relative(raw_rel)
         if not (store.exists(raw_rel) or store.is_dir(raw_rel)):
@@ -261,7 +276,11 @@ def validate_loop_scripts(store: Store, argv: Sequence[str], name: str) -> None:
     if not argv:
         return
     if argv[0] != "bf" and "/" in argv[0]:
-        if (raw0 := _extract_loop_script_target(argv[0], store.root, loop_name=name)) is not None:
+        if (state_rel := _state_subpath(argv[0], store.root, loop_name=name)) is not None:
+            _check_brain_relative_arg(store, state_rel, name)
+            if not store.exists(state_rel):
+                raise Error(f"loops.{name}: script {state_rel} must be a regular file inside brain")
+        elif (raw0 := _extract_loop_script_target(argv[0], store.root, loop_name=name)) is not None:
             relative(raw0)
             if not store.exists(raw0):
                 raise Error(f"loops.{name}: script {raw0} must be a regular file inside brain")
@@ -278,7 +297,14 @@ def validate_loop_scripts(store: Store, argv: Sequence[str], name: str) -> None:
         _check_script_arg(store, tok, name)
 
 
-def _resolve_convention_argv(store: Store, loop_name: str) -> tuple[str, ...]:
+def _safe_python_executable() -> str:
+    found = shutil.which("python3")
+    if found and Path(found).is_absolute():
+        return found
+    return sys.executable
+
+
+def resolve_convention_argv(store: Store, loop_name: str) -> tuple[str, ...]:
     found: list[tuple[str, os.stat_result]] = []
     for fld in LOOP_DIRS:
         for ext in ("", ".sh", ".py"):
@@ -301,19 +327,5 @@ def _resolve_convention_argv(store: Store, loop_name: str) -> tuple[str, ...]:
     if cand.endswith(".sh"):
         return ("bash", cand)
     if cand.endswith(".py"):
-        return (shutil.which("python3") or sys.executable, cand)
+        return (_safe_python_executable(), cand)
     raise Error(f"loops.{loop_name}: {cand} is not executable; run chmod +x {cand}")
-
-
-def resolve_loop(
-    store: Store, loop: _ResolvableLoop, reserved: frozenset[str] = models.RESERVED_SOURCES
-) -> tuple[tuple[str, ...], str, Literal["upsert", "snapshot"], str, int]:
-    """Resolve `(argv, ingest_source, ingest_mode, schema_name, timeout)` with zero hidden ingest/timeout magic.
-
-    Folder conventions (`sensors/`, `routines/`, `agents/`) locate the script ONLY when `run:` is omitted;
-    `ingest:` and `timeout:` always come explicitly from `bf.yaml`.
-    """
-    if loop.ingest and loop.ingest in reserved:
-        raise Error(f"loops.{loop.name}: ingest source {loop.ingest!r} is reserved")
-    argv = loop.run or _resolve_convention_argv(store, loop.name)
-    return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout

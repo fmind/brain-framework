@@ -19,7 +19,7 @@ bf watch
 bf status --watch
 ```
 
-For 24/7 always-on operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. Your OS restarts the supervisor on login or reboot while passive daemons and scheduled or event-driven agents keep running in the background. On laptops that suspend and wake, `bf watch` detects wall-clock sleep jumps, settles briefly so networking can reconnect, and automatically runs one recovery pass across failed cycle loops (you can also trigger that on demand with `bf run --failed`).
+For 24/7 always-on operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. Your OS restarts the supervisor on login or reboot while passive daemons and scheduled or event-driven agents keep running in the background. On laptops that suspend, sleep, or drop Wi-Fi overnight, `bf watch` recovers automatically in three ways: it detects wall-clock sleep jumps (`>= 30s`, settling `15s` before retrying), runs a rate-limited connectivity recovery sweep (`watch.recover`, `300s` cooldown) whenever a previously failing cycle loop succeeds, and accepts `SIGUSR1` on POSIX hosts to clear busy cooldowns, wake sleeping daemon backoffs, and retry failed scheduled loops immediately without restarting (you can also run `bf run --failed` on demand).
 
 ## 2. Control live loops and forgotten records
 

@@ -8,7 +8,21 @@ from pathlib import Path
 
 import pytest
 
-from bf import engine, index, markdown, models, query, reader, records, refs, render, review, status, verify
+from bf import (
+    engine,
+    index,
+    markdown,
+    models,
+    query,
+    reader,
+    records,
+    refs,
+    render,
+    render_text,
+    review,
+    status,
+    verify,
+)
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, encode
 from bf.storage import Store
 
@@ -502,7 +516,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     engine.build(brain)
     # Drop SQLite index first to exercise JSONL fallback.
     brain.delete(f".bf/cache/{index.INDEX_NAME}")
-    rep = verify.review(brain, now=now)
+    rep = review.review(brain, now=now)
     assert rep["brain"] == "fixture"
     assert rep["ok"] is False
     assert rep["index_stale"] is True
@@ -547,7 +561,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     for bad_f in ("memories/broken.jsonl", "memories/notes.jsonl", "memories/scalar.jsonl", "projects/overflow-dur.md"):
         brain.delete(bad_f)
     assert engine.build(brain)["ok"]
-    rep_idx = verify.review(brain, now=now)
+    rep_idx = review.review(brain, now=now)
     assert rep_idx["ok"] is True
     assert "index_stale" not in rep_idx
     idx_by_ref = {item["ref"]: item for item in rep_idx["stale"]}
@@ -612,7 +626,7 @@ def test_review_future_dated_memory_records_fall_back_to_ingested_at(
     for use_index in (True, False):
         if not use_index:
             brain.delete(f".bf/cache/{index.INDEX_NAME}")
-        rep = verify.review(brain, now=now)
+        rep = review.review(brain, now=now)
         stale_by_ref = {item["ref"]: item for item in rep["stale"]}
         assert "projects/retirements.md" not in stale_by_ref
         assert "projects/conference.md" not in stale_by_ref
@@ -627,7 +641,7 @@ def test_review_future_dated_memory_records_fall_back_to_ingested_at(
 
     with monkeypatch.context() as mp:
         mp.setattr(index, "hydrate_rows", _raise_stale)
-        rep_stale = verify.review(brain, now=now)
+        rep_stale = review.review(brain, now=now)
     assert rep_stale["ok"] is True
     assert rep_stale["index_stale"] is True
     stale_fallback = {item["ref"]: item for item in rep_stale["stale"]}
@@ -644,7 +658,7 @@ def test_review_future_dated_memory_records_fall_back_to_ingested_at(
     for use_index in (True, False):
         if not use_index:
             brain.delete(f".bf/cache/{index.INDEX_NAME}")
-        rep = verify.review(brain, now=now)
+        rep = review.review(brain, now=now)
         stale_by_ref = {item["ref"]: item for item in rep["stale"]}
         assert stale_by_ref["projects/retirements.md"]["reasons"] == ["newer_evidence"]
         assert stale_by_ref["projects/retirements.md"]["newer"] == ["deadlines:model-a"]
@@ -718,7 +732,7 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
     for use_index in (True, False):
         if not use_index:
             brain.delete(f".bf/cache/{index.INDEX_NAME}")
-        rep = verify.review(brain, now=now)
+        rep = review.review(brain, now=now)
         assert rep["ok"] is True
         stale_by_ref = {item["ref"]: item for item in rep["stale"]}
 
@@ -815,15 +829,15 @@ def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
         f"---\ntype: guide\nstatus: stable\nupdated: 2026-11-10\n---\n# Many\n\n{links_md}\n".encode(),
     )
     engine.build(store)
-    rev_lim = verify.review(store, now=now, limit=1)
+    rev_lim = review.review(store, now=now, limit=1)
     assert rev_lim["total_stale"] >= 1
     assert rev_lim["stale"][0]["newer_count"] == 7
     assert rev_lim["stale"][0]["newer_truncated"] is True
     assert len(rev_lim["stale"][0]["newer"]) == 5
     with pytest.raises(InputError):
-        verify.review(store, limit=0)
+        review.review(store, limit=0)
     with pytest.raises(InputError):
-        verify.review(store, limit=5001)
+        review.review(store, limit=5001)
 
 
 def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
@@ -864,7 +878,7 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     )
     assert engine.build(inv_store, now=now)["ok"]
     assert verify.validate(inv_store)["ok"]
-    rev = verify.review(inv_store, now=now)
+    rev = review.review(inv_store, now=now)
     assert rev["total_tasks_open"] == 1
     assert any(it["ref"] == "projects/sub/roadmap.md" and "due" in it["reasons"] for it in rev["stale"])
 
@@ -915,7 +929,7 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     (inv_root / ".bf").chmod(0o500)
     try:
         assert verify.validate(inv_store)["ok"] is True
-        assert verify.review(inv_store, now=now)["ok"] is True
+        assert review.review(inv_store, now=now)["ok"] is True
     finally:
         (inv_root / ".bf").chmod(0o700)
 
@@ -956,7 +970,7 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     with pytest.raises(models.Error, match="64-level depth limit"):
         markdown.authored_notes(inv_store)
 
-    ls_items, ls_inc = records.parse_batch_envelope(
+    ls_items, ls_inc, _ = records.parse_batch(
         b'{"id":"u1","title":"A\xe2\x80\xa8B"}\n{"id":"u2","title":"C\xe2\x80\xa9D"}\n'
     )
     assert ([it["id"] for it in ls_items], ls_inc) == (["u1", "u2"], False)
@@ -1068,15 +1082,15 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
     with pytest.raises(InputError, match="only must be"):
         verify.validate(store, only="unknown")
 
-    chk_ok_txt = render.format_check_text(notes_rep, color=True)
+    chk_ok_txt = render_text.format_check_text(notes_rep, color=True)
     assert "Check (notes):" in chk_ok_txt
     assert "OK" in chk_ok_txt
     assert "memories=skipped" in chk_ok_txt
     assert "\033[1;32m" in chk_ok_txt
-    chk_cfg_txt = render.format_check_text(cfg_rep, color=False)
+    chk_cfg_txt = render_text.format_check_text(cfg_rep, color=False)
     assert "Check (config):" in chk_cfg_txt
     assert "notes=skipped  memories=skipped" in chk_cfg_txt
-    chk_fail_txt = render.format_check_text(
+    chk_fail_txt = render_text.format_check_text(
         {
             "ok": False,
             "brain": "b",
@@ -1091,18 +1105,18 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
     assert "FAILED (2 errors, 0 warnings)" in chk_fail_txt
     assert "truncated" in chk_fail_txt
 
-    rev_fresh = render.format_review_text(
+    rev_fresh = render_text.format_review_text(
         {"ok": True, "brain": "b", "total_stale": 0, "total_tasks_open": 0, "stale": []}
     )
     assert "[FRESH]" in rev_fresh
-    rev_fail = render.format_review_text(
+    rev_fail = render_text.format_review_text(
         {"ok": False, "brain": "b", "total_stale": 0, "total_tasks_open": 0, "stale": [], "problems": ["broken.jsonl"]},
         color=True,
     )
     assert "FAILED (1 problems)" in rev_fail
     assert "FRESH" not in rev_fail
     assert "broken.jsonl" in rev_fail
-    rev_stale = render.format_review_text(
+    rev_stale = render_text.format_review_text(
         {
             "ok": True,
             "brain": "b",
@@ -1122,7 +1136,7 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
     assert "truncated" in rev_stale
     assert "unbuilt notes: concepts" in rev_stale
 
-    q_txt = render.format_query_text(
+    q_txt = render_text.format_query_text(
         {
             "engine": "fts5",
             "query": "alpha",
@@ -1130,7 +1144,7 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
             "truncated": True,
             "index_stale": True,
             "unbuilt_notes": ["concepts"],
-            "excluded_sources": ["agent-telemetry"],
+            "excluded_count": 2,
         },
         color=True,
     )
@@ -1140,7 +1154,7 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
     assert "truncated" in q_txt
     assert "index stale" in q_txt
     assert "unbuilt notes: concepts" in q_txt
-    assert "excluded by bf.yaml: agent-telemetry" in q_txt
+    assert "2 excluded source(s)" in q_txt
 
     all_off = render.format_status_text(
         {
@@ -1228,9 +1242,9 @@ def test_validation_scale_warning_bool_drift_review_tz_and_anchor_oserror(
     )
     engine.build(store)
     # 2026-11-10T23:30:00-02:00 == 2026-11-11T01:30:00Z -> +1d == 2026-11-12T01:30:00Z.
-    rev_before = verify.review(store, now=datetime(2026, 11, 12, 1, 0, tzinfo=UTC))
+    rev_before = review.review(store, now=datetime(2026, 11, 12, 1, 0, tzinfo=UTC))
     assert all(it["ref"] != "concepts/tz.md" for it in rev_before["stale"])
-    rev_after = verify.review(store, now=datetime(2026, 11, 12, 2, 0, tzinfo=UTC))
+    rev_after = review.review(store, now=datetime(2026, 11, 12, 2, 0, tzinfo=UTC))
     assert any(it["ref"] == "concepts/tz.md" and "due" in it["reasons"] for it in rev_after["stale"])
 
     store.write("actions/demo/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-11-12\n---\n# Demo\n")
@@ -1659,3 +1673,213 @@ def test_check_warns_on_unused_schema_and_retired_summary_frontmatter(tmp_path: 
     )
     assert engine.build(store)["ok"]
     assert verify.validate(store, strict=True)["ok"] is True
+
+
+def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`bf review --ref` filters evaluation to named notes, uses O(1) index lookups when fresh, and fails closed."""
+    root = tmp_path / "rev-ref"
+    engine.init_brain(root, name="rev-ref")
+    store = Store(root)
+    store.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: rev-ref\nsearch:\n  exclude: [noisy]\n".encode(),
+    )
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+    store.write(
+        "projects/target-a.md",
+        (
+            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+            b"aliases: [repo:acme/a]\n---\n\n# Target A\n\n"
+            b"See [ticket](jira:T-1) and [newer](../concepts/newer.md).\n\n"
+            b"- [ ] Open task 1\n- [ ] Open task 2\n"
+        ),
+    )
+    store.write(
+        "projects/target-b/index.md",
+        (
+            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\nstale_after: 5d\n---\n\n"
+            b"# Target B\n\n- [ ] Bundle task\n"
+        ),
+    )
+    store.write(
+        "projects/untouched-stale.md",
+        (
+            b"---\ntype: project\nstatus: active\nupdated: 2020-01-01\nstale_after: 1d\n---\n\n"
+            b"# Untouched\n\nSee [noisy](noisy:n1).\n\n- [ ] T1\n- [ ] T2\n- [ ] T3\n"
+        ),
+    )
+    store.write(
+        "concepts/newer.md",
+        b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-14\n---\n\n# Newer\n",
+    )
+    store.write(
+        "concepts/done-note.md",
+        b"---\ntype: guide\nstatus: deprecated\nupdated: 2020-01-01\nstale_after: 1d\n---\n\n# Done\n",
+    )
+    records.ingest(
+        store,
+        "jira",
+        encode([{"id": "T-1", "title": "Ticket", "updated": "2026-11-12T10:00:00Z"}]),
+        now=now,
+    )
+    records.ingest(
+        store,
+        "github",
+        encode([{"id": "pr-1", "title": "PR 1", "updated": "2026-11-13T10:00:00Z", "links": ["urn:repo:acme/a"]}]),
+        now=now,
+    )
+    records.ingest(
+        store,
+        "noisy",
+        encode([{"id": "n1", "title": "Noisy", "updated": "2026-11-15T10:00:00Z"}]),
+        now=now,
+    )
+    assert engine.build(store)["ok"] is True
+
+    # Baseline unfiltered review stays unchanged (no `refs` key, counts all open tasks).
+    full_rep = review.review(store, now=now)
+    assert "refs" not in full_rep
+    assert full_rep["total_tasks_open"] == 6
+    assert any(it["ref"] == "projects/untouched-stale.md" for it in full_rep["stale"])
+
+    # Targeted review with fresh SQLite cache skips `_load_note_review_data`, skips JSONL memory scans,
+    # and evaluates ONLY the requested notes (normalizing `bf:///...`, extensionless bundles, and deduping).
+    note_scans = [0]
+    mem_scans = [0]
+    evaluated_refs: list[str] = []
+    real_load_notes = review._load_note_review_data  # noqa: SLF001
+    real_eval_note = review._evaluate_note  # noqa: SLF001
+    real_scan_mem = review._scan_one_memory_source  # noqa: SLF001
+
+    def _spy_load_notes(
+        *a: object, **kw: object
+    ) -> tuple[list[dict[str, object]], dict[str, str], dict[str, set[str]]]:
+        note_scans[0] += 1
+        return real_load_notes(*a, **kw)  # ty: ignore[invalid-argument-type]
+
+    def _spy_eval_note(*a: object, **kw: object) -> tuple[int, dict[str, object] | None]:
+        entry = a[0]
+        assert isinstance(entry, dict)
+        evaluated_refs.append(str(entry["ref"]))
+        return real_eval_note(*a, **kw)  # ty: ignore[invalid-argument-type]
+
+    def _spy_scan_mem(*a: object, **kw: object) -> int:
+        mem_scans[0] += 1
+        return real_scan_mem(*a, **kw)  # ty: ignore[invalid-argument-type]
+
+    req_refs = ("bf:///projects/target-a.md", "projects/target-b", "bf://rev-ref/projects/target-a.md")
+    with monkeypatch.context() as mp:
+        mp.setattr(review, "_load_note_review_data", _spy_load_notes)
+        mp.setattr(review, "_evaluate_note", _spy_eval_note)
+        mp.setattr(review, "_scan_one_memory_source", _spy_scan_mem)
+        idx_rep = review.review(store, now=now, refs=req_refs)
+
+    assert note_scans[0] == 0
+    assert mem_scans[0] == 0
+    assert evaluated_refs == ["projects/target-a.md", "projects/target-b/index.md"]
+    assert idx_rep["ok"] is True
+    assert idx_rep["refs"] == ["projects/target-a.md", "projects/target-b/index.md"]
+    assert idx_rep["total_stale"] == 2
+    assert idx_rep["total_tasks_open"] == 3
+    assert "index_stale" not in idx_rep
+    idx_by_ref = {it["ref"]: it for it in idx_rep["stale"]}
+    assert idx_by_ref["projects/target-a.md"] == {
+        "ref": "projects/target-a.md",
+        "title": "Target A",
+        "reasons": ["newer_evidence"],
+        "newer": ["concepts/newer.md", "github:pr-1", "jira:T-1"],
+    }
+    assert idx_by_ref["projects/target-b/index.md"] == {
+        "ref": "projects/target-b/index.md",
+        "title": "Target B",
+        "reasons": ["due"],
+    }
+    assert "Review (2 refs): rev-ref" in render_text.format_review_text(idx_rep, color=False)
+
+    # Terminal status note returns clean empty review.
+    term_rep = review.review(store, now=now, refs=("concepts/done-note.md",))
+    assert (term_rep["ok"], term_rep["total_stale"], term_rep["total_tasks_open"], term_rep["stale"]) == (
+        True,
+        0,
+        0,
+        [],
+    )
+
+    # Missing compiled note fails closed under fresh index AND under JSONL fallback.
+    with pytest.raises(Error, match="not found in compiled notes"):
+        review.review(store, now=now, refs=("projects/missing.md",))
+
+    store.delete(f".bf/cache/{index.INDEX_NAME}")
+    evaluated_fallback: list[str] = []
+
+    def _spy_eval_fb(*a: object, **kw: object) -> tuple[int, dict[str, object] | None]:
+        entry = a[0]
+        assert isinstance(entry, dict)
+        evaluated_fallback.append(str(entry["ref"]))
+        return real_eval_note(*a, **kw)  # ty: ignore[invalid-argument-type]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(review, "_evaluate_note", _spy_eval_fb)
+        fb_rep = review.review(store, now=now, refs=req_refs)
+    assert evaluated_fallback == ["projects/target-a.md", "projects/target-b/index.md"]
+    assert fb_rep["index_stale"] is True
+    assert fb_rep["refs"] == idx_rep["refs"]
+    assert fb_rep["stale"] == idx_rep["stale"]
+    assert fb_rep["total_tasks_open"] == idx_rep["total_tasks_open"]
+
+    with pytest.raises(Error, match="not found in compiled notes"):
+        review.review(store, now=now, refs=("projects/missing.md",))
+
+    # Invalid / non-note / fragment refs fail closed with InputError.
+    for bad_ref in (
+        "",
+        "   ",
+        "#frag",
+        "projects/target-a.md#top",
+        "README.md",
+        "jira:T-1",
+        "bf://other/projects/a.md",
+        "https://example.test/page",
+    ):
+        with pytest.raises(InputError):
+            review.review(store, now=now, refs=(bad_ref,))
+
+
+def test_check_warns_when_hub_note_with_entity_and_non_identity_aliases_omits_review_aliases(tmp_path: Path) -> None:
+    root = tmp_path / "hub-warn"
+    engine.init_brain(root, name="hub-warn")
+    store = Store(root)
+
+    # 1. Person hub with contact aliases (email:/tel:) and no review_aliases -> advisory warning.
+    (root / "concepts" / "family.md").write_text(
+        "---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
+        "entity: person:alice\naliases:\n  - email:alice@example.test\n---\n# Alice\n",
+        encoding="utf-8",
+    )
+    # 2. Identity-only aliases -> zero warning.
+    (root / "concepts" / "identity-only.md").write_text(
+        "---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
+        "entity: person:bob\naliases:\n  - actor:bob\n  - urn:person:bob\n---\n# Bob\n",
+        encoding="utf-8",
+    )
+    engine.build(store)
+    rep = verify.validate(store, only="notes", strict=True)
+    assert not rep["ok"]
+    assert rep["summary"]["errors"] == 0
+    assert rep["summary"]["warnings"] == 1
+    assert "concepts/family.md: warning: hub note declares 'entity' and non-identity 'aliases'" in rep["problems"][0]
+
+    # 3. Setting review_aliases: false OR true clears the warning cleanly.
+    for flag in ("false", "true"):
+        (root / "concepts" / "family.md").write_text(
+            f"---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
+            f"entity: person:alice\nreview_aliases: {flag}\naliases:\n  - email:alice@example.test\n---\n# Alice\n",
+            encoding="utf-8",
+        )
+        engine.build(store)
+        clean = verify.validate(store, only="notes", strict=True)
+        assert clean["ok"]
+        assert clean["summary"]["warnings"] == 0

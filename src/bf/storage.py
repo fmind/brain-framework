@@ -44,6 +44,9 @@ from bf.storage_fs import (
     open_regular as open_regular,
 )
 from bf.storage_fs import (
+    pread_exact as pread_exact,
+)
+from bf.storage_fs import (
     relative as relative,
 )
 from bf.storage_fs import (

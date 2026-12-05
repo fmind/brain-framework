@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from bf import cron, events
+from bf import events, models
 from bf.config import EventMatch
 from bf.storage import Store
 
@@ -84,7 +84,7 @@ def event_debounce_remaining(
         deb = min(r.debounce for r in matching_rules)
         if deb <= 0:
             return 0.0
-        if (dt := cron.parse_dt(str(ev.get("time") or ""))) is not None:
+        if (dt := models.parse_iso_utc(str(ev.get("time") or ""))) is not None:
             by_debounce.setdefault(deb, []).append(dt.astimezone(UTC))
     if not by_debounce:
         return 0.0

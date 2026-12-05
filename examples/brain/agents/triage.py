@@ -13,7 +13,7 @@ def main() -> int:
     brain = Path(os.environ.get("BF_BRAIN", ".")).resolve()
     prompt = brain / "prompts" / "triage.md"
     if not prompt.is_file():
-        sys.stderr.write(json.dumps({"level": "error", "msg": "missing prompts/triage.md"}) + "\n")
+        sys.stderr.write(json.dumps({"level": "error", "message": "missing prompts/triage.md"}) + "\n")
         return 1
     events = [json.loads(line) for line in sys.stdin if line.strip()]
     trigger = os.environ.get("BF_TRIGGER", "manual")
@@ -23,7 +23,7 @@ def main() -> int:
         "handled_events": len(events),
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stderr.write(json.dumps({"level": "info", "msg": "triage.completed", **payload}) + "\n")
+    sys.stderr.write(json.dumps({"level": "info", "message": "triage.completed", **payload}) + "\n")
     return 0
 
 

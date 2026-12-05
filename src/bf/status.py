@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from bf import config, cron, engine, events, index, markdown, models, records, render, state
+from bf import config, cron, engine, events, index, markdown, models, records, render, render_text, state
 from bf.config import LoopSpec
 from bf.models import Error, InputError, decode
 from bf.storage import Store, is_loop_locked, private_dir
@@ -113,7 +113,7 @@ def corpus_counts(
         "sources": active_sources,
         "loops": len(cfg.loops),
     }
-    return counts, engine.unbuilt_note_dirs(store, cfg.notes, authored_list, fast=True), stale_idx
+    return counts, engine.unbuilt_note_dirs(store, cfg.notes, authored_list, cfg=cfg, fast=True), stale_idx
 
 
 def _is_inside(store: Store, check_inside: bool) -> bool:
@@ -207,7 +207,7 @@ def _inspect_loop(
         if (loop.enabled and loop.events and has_state and first_seq > 1 and ev_seq < first_seq - 1)
         else 0
     )
-    ev_missed = state.int_field(doc, "pending_events_missed") + live_missed
+    ev_missed = (state.int_field(doc, "pending_events_missed") + live_missed) if loop.events else 0
     err_s = str(doc.get("error") or "").strip() or (_log_error_fallback(store, name) if st == "failed" else "")
     err_preview = " ".join(err_s.split())[:256] if err_s else ""
     lr = doc.get("last_run") if isinstance(doc.get("last_run"), dict) and doc.get("last_run") else None
@@ -442,7 +442,7 @@ def watch_status(
     is_tty = sys.stdout.isatty()
     term_dumb = os.environ.get("TERM", "") in {"", "dumb"}
     use_alt = is_tty and not term_dumb
-    use_color = (use_alt and not os.environ.get("NO_COLOR", "")) if color is None else color
+    use_color = render_text.stdout_color() if color is None else color
     stop_ev = stop_event if stop_event is not None else threading.Event()
     term_hit = False
     on_main = threading.current_thread() is threading.main_thread()
@@ -450,7 +450,6 @@ def watch_status(
     def _on_term(*_a: object) -> None:
         nonlocal term_hit
         term_hit = True
-        stop_ev.set()
 
     prev_term = signal.signal(signal.SIGTERM, _on_term) if on_main else None
     footer = f"Refreshing every {interval:g}s · Ctrl+C to stop"
@@ -469,7 +468,13 @@ def watch_status(
             )
             sys.stdout.buffer.write(render.paint_frame(frame, tty=use_alt))
             sys.stdout.buffer.flush()
-            if stop_ev.wait(interval) or term_hit:
+            rem = interval
+            while rem > 0 and not term_hit:
+                step = min(0.2, rem)
+                if stop_ev.wait(step) or term_hit:
+                    break
+                rem -= step
+            if stop_ev.is_set() or term_hit:
                 break
     except KeyboardInterrupt:
         return 130

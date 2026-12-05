@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import Any, Literal
 
-from bf import config, models, render, status
+from bf import config, models, render, render_text, status
 from bf.models import Error, now_utc
 from bf.storage import Store
 
@@ -45,7 +45,7 @@ class WatchOutput:
         self.use_live = fmt == "live" or (fmt == "auto" and is_tty and not term_dumb)
         self.use_text = fmt == "text"
         self.use_alt = self.use_live and is_tty and not term_dumb
-        default_color = is_tty and not term_dumb and not os.environ.get("NO_COLOR", "")
+        default_color = render_text.stdout_color()
         self.use_color = (self.use_live or self.use_text) and (default_color if color is None else color)
         self.last_summary: dict[str, Any] = {
             "brain": cfg.name,
@@ -148,6 +148,7 @@ class WatchOutput:
             summary = status.status_summary(
                 self._store, include_loops=True, cfg=cur_cfg, check_inside=False, cached_corpus=cached_tuple
             )
+            summary.pop("inside_brain", None)
             cols, rows = shutil.get_terminal_size((100, 30)) if self.use_alt else (None, None)
             frame = render.format_live_screen(
                 summary,

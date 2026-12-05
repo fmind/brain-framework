@@ -1,19 +1,17 @@
-"""Strictly read-only brain validation (`bf check`) and re-exported freshness review (`bf review`)."""
+"""Strictly read-only brain validation (`bf check`)."""
 
 from __future__ import annotations
 
-import os
 from contextlib import closing
 from typing import Any
 
-from bf import config, markdown, models, records, refs, schemas
+from bf import config, markdown, models, records, refs, schemas, verify_perms
 from bf.markdown import authored_notes
 from bf.models import MAX_TOTAL_FILES, NOTES_FILE, Error, InputError, encode
-from bf.review import review
 from bf.storage import Store
 from bf.verify_links import IssueCollector, check_note_links, check_sibling_brains
 
-__all__ = ["CHECK_SCOPES", "review", "validate"]
+__all__ = ["CHECK_SCOPES", "validate"]
 CHECK_SCOPES = frozenset(("config", "loops", "notes", "memories"))
 
 
@@ -79,6 +77,7 @@ def _check_loops(
 def _check_notes_jsonl(
     store: Store, rec_path: str, authored_set: set[str], built_notes: dict[str, dict[str, Any]], issues: IssueCollector
 ) -> None:
+    verify_perms.warn_file_mode(store, rec_path, issues)
     try:
         with closing(records.iter_jsonl(store, rec_path, check_duplicates=True)) as note_rows:
             for _, obj in note_rows:
@@ -147,6 +146,7 @@ def _check_memory_file(
     refs_for_src = source_refs.setdefault(src, set())
     src_rows = 0
     try:
+        verify_perms.warn_file_mode(store, rec_path, issues)
         with closing(records.iter_jsonl(store, rec_path, check_duplicates=True)) as mem_rows:
             for idx, (_, rec_obj) in enumerate(mem_rows, 1):
                 if (total_scanned := total_scanned + 1) > max_total_files:
@@ -184,13 +184,7 @@ def _check_forgotten_file(
         return
     try:
         forgotten_map.setdefault(src, set()).update(f"{src}:{fid}" for fid in records.forgotten_ids(store, src))
-        with store.open_for_reads(rec_path) as (_, info):
-            if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
-                issues.add(
-                    issues.warnings,
-                    "memory",
-                    f"{rec_path}: warning: permissions should be 0600 (run chmod 600 {rec_path})",
-                )
+        verify_perms.warn_file_mode(store, rec_path, issues)
     except Error as err:
         issues.add(issues.errors, "memory", str(err))
 
@@ -209,6 +203,32 @@ def _memory_validator_for(
         validators.update(_load_selected_schemas(store, {eff_stem}, issues))
         validators.setdefault(eff_stem, None)
     return validators.get(eff_stem)
+
+
+def _check_unused_declarations(
+    cfg: config.Config,
+    validators: dict[str, Any],
+    source_schema_map: dict[str, str],
+    source_refs: dict[str, set[str]],
+    forgotten_map: dict[str, set[str]],
+    issues: IssueCollector,
+) -> None:
+    used_schemas = set(cfg.notes) | set(source_schema_map.values()) | set(source_refs) | set(forgotten_map)
+    for stem in sorted(validators):
+        if validators[stem] is not None and stem not in used_schemas:
+            issues.add(
+                issues.warnings,
+                "schema",
+                f"schemas/{stem}.json: warning: unused schema (no matching note folder, loop, or memories/{stem}.jsonl)",
+            )
+    known_sources = set(source_schema_map) | set(source_refs) | set(forgotten_map)
+    for excl_src in cfg.top_search_exclude:
+        if excl_src not in known_sources:
+            issues.add(
+                issues.warnings,
+                "config",
+                f"bf.yaml: search.exclude: warning: unused source {excl_src!r} (no matching ingest loop or memories/{excl_src}.jsonl)",
+            )
 
 
 def _check_memories(
@@ -231,6 +251,7 @@ def _check_memories(
     rec_count = total_scanned = 0
     b_skips: list[str] = []
     b_dirs, b_files = store.subdirs("memories", skipped=b_skips if check_memories else [])
+    verify_perms.warn_memories_dir_mode(store, issues)
     if check_memories:
         issues.add(
             issues.errors, "memory", *(f"memories/{sub}: memories/ holds flat <source>.jsonl files" for sub in b_dirs)
@@ -300,6 +321,21 @@ def _check_authored_notes(
                 "note",
                 f"{ref}: warning: frontmatter uses retired 'summary' without 'description'; rename to 'description'",
             )
+        if (
+            item.get("entity")
+            and isinstance(raw_aliases := item.get("aliases"), list)
+            and raw_aliases
+            and "review_aliases" not in item
+            and any(
+                isinstance(a, str) and (norm := refs.strip_local_uri(a, cfg.name)) and not refs.is_identity_alias(norm)
+                for a in raw_aliases
+            )
+        ):
+            issues.add(
+                issues.warnings,
+                "note",
+                f"{ref}: warning: hub note declares 'entity' and non-identity 'aliases' without 'review_aliases'; set 'review_aliases: false' (or 'true' to opt in) to avoid bf review staleness noise",
+            )
     return anchors, note_links
 
 
@@ -317,6 +353,8 @@ def _load_scope_validators(store: Store, cfg: config.Config, scope: str, issues:
 def _run_scoped_checks(
     store: Store, cfg: config.Config, scope: str, issues: IssueCollector
 ) -> tuple[int | None, int | None]:
+    if scope in {"all", "config"}:
+        verify_perms.check_private_runtime_dirs(store, issues)
     if scope in {"all", "config", "loops"}:
         try:
             config.load_dotenv(store)
@@ -354,14 +392,7 @@ def _run_scoped_checks(
         max_total_files=MAX_TOTAL_FILES,
     )
     if scope == "all":
-        used_schemas = set(cfg.notes) | set(source_schema_map.values()) | set(source_refs) | set(forgotten_map)
-        for stem in sorted(validators):
-            if validators[stem] is not None and stem not in used_schemas:
-                issues.add(
-                    issues.warnings,
-                    "schema",
-                    f"schemas/{stem}.json: warning: unused schema (no matching note folder, loop, or memories/{stem}.jsonl)",
-                )
+        _check_unused_declarations(cfg, validators, source_schema_map, source_refs, forgotten_map, issues)
     if check_notes:
         anchors, note_links = _check_authored_notes(store, cfg, authored_list, validators, built_notes, issues)
         check_note_links(

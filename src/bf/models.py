@@ -6,34 +6,20 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from datetime import UTC, date, datetime
 from typing import Any, overload
 
-from bf.sanitize import (
-    CONTROL_RE as _CONTROL,
-)
-from bf.sanitize import (
-    KV_KEY_RE as _KV_KEY_RE,
-)
-from bf.sanitize import (
-    LINE_SEPS as _LINE_SEPS,
-)
-from bf.sanitize import (
-    TEXT_CONTROL_RE as _TEXT_CONTROL,
-)
+from bf import sanitize
 from bf.sanitize import (
     PemFilter as PemFilter,
-)
-from bf.sanitize import (
-    escape_char as _escape_char,
 )
 from bf.sanitize import (
     invisible as invisible,
 )
 from bf.sanitize import (
-    is_invisible_char,
+    normalize_secrets as normalize_secrets,
 )
 from bf.sanitize import (
     printable as printable,
@@ -141,7 +127,7 @@ def sanitize_record_strings(val: object) -> object:
 
 def redact_value(val: object, *, secrets: Collection[str] = ()) -> object:
     """Recursively redact secrets in strings and mask any non-empty value under a secret-named dict key."""
-    secret_tuple = tuple(sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True)) if secrets else ()
+    secret_tuple = normalize_secrets(secrets)
 
     def _walk(item: object, depth: int = 0) -> object:
         if depth > MAX_JSON_DEPTH:
@@ -154,7 +140,7 @@ def redact_value(val: object, *, secrets: Collection[str] = ()) -> object:
             out: dict[object, object] = {}
             for key, sub in item.items():
                 redacted_key = redact_secrets(key, secrets=secret_tuple) if isinstance(key, str) else key
-                is_secret = isinstance(key, str) and bool(_KV_KEY_RE.search(key))
+                is_secret = isinstance(key, str) and bool(sanitize.KV_KEY_RE.search(key))
                 if is_secret and sub is not None and sub != "" and sub != [] and sub != {}:
                     out[redacted_key] = "[REDACTED]"
                 else:
@@ -213,21 +199,29 @@ def parse_duration(
 
 
 def clean(value: str, label: str = "value") -> str:
-    if not value.strip() or _CONTROL.search(value):
+    if not value.strip() or sanitize.CONTROL_RE.search(value):
         raise Error(f"{label} must be nonempty and contain no control characters")
     return value
 
 
 def clean_env(value: str, label: str = "env") -> str:
-    if _CONTROL.search(value):
+    if sanitize.CONTROL_RE.search(value):
         raise Error(f"{label} must contain no control characters")
     return value
 
 
 def clean_text(value: str, label: str = "text") -> str:
-    if _TEXT_CONTROL.search(value):
+    if sanitize.TEXT_CONTROL_RE.search(value):
         raise Error(f"{label} contains forbidden control characters")
     return value
+
+
+def as_input[T](fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run `fn(*args, **kwargs)`, converting internal `Error` into CLI `InputError` (exit 2)."""
+    try:
+        return fn(*args, **kwargs)
+    except Error as error:
+        raise InputError(str(error)) from error
 
 
 def encode(value: object) -> bytes:
@@ -240,15 +234,15 @@ def encode(value: object) -> bytes:
 
 def terminal(value: object) -> bytes:
     text = encode(value).decode("utf-8")
-    if text.isascii() and not _CONTROL.search(text[:-1]):
+    if text.isascii() and not sanitize.CONTROL_RE.search(text[:-1]):
         return text.encode("utf-8")
     # Escape terminal-unsafe chars without escaping the trailing newline.
     body = text[:-1]
     out: list[str] = []
     for ch in body:
         code = ord(ch)
-        if 0x7F <= code <= 0x9F or ch in _LINE_SEPS or is_invisible_char(ch):
-            out.append(_escape_char(ch))
+        if 0x7F <= code <= 0x9F or ch in sanitize.LINE_SEPS or sanitize.is_invisible_char(ch):
+            out.append(sanitize.escape_char(ch))
         else:
             out.append(ch)
     return ("".join(out) + "\n").encode("utf-8")
@@ -328,6 +322,14 @@ def ts_key(raw: str, *, start_of_day: bool = False) -> str:
         if dt.tzinfo is not None:
             return dt.astimezone(UTC).isoformat(timespec="microseconds")
     return raw
+
+
+def parse_iso_utc(raw: str) -> datetime | None:
+    """Parse an aware ISO-8601 timestamp into UTC, returning `None` when absent or invalid."""
+    with suppress(ValueError, OverflowError):
+        if raw and (dt := datetime.fromisoformat(raw)).tzinfo is not None:
+            return dt.astimezone(UTC)
+    return None
 
 
 def now_utc(now: datetime | None = None) -> str:

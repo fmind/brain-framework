@@ -37,7 +37,7 @@ Only one `bf watch` process MUST supervise a brain at a time using stdlib pollin
 
 - **Problem**: duplicate supervisors race on timers, native watchers add bloat, and runaway loops peg CPU.
 - **Solution**: hold `.bf/watch.lock`, poll allowlisted files via `O_NOFOLLOW`, promote timers, and prioritize events over schedules.
-- **Limits**: `0.5s` poll interval; `10` event dispatches/min per loop.
+- **Limits**: `2s` poll interval; `10` event dispatches/min per loop.
 
 #### Scenario: Duplicate supervisor rejected
 
@@ -46,16 +46,26 @@ Only one `bf watch` process MUST supervise a brain at a time using stdlib pollin
 
 ### Requirement: Live Pause, Reload, and Daemon Lifecycle
 
-`bf watch` MUST support live pause/resume, config hot-reload, daemon backoff, and clean `SIGTERM` drain.
+`bf watch` MUST support live pause/resume, config hot-reload, daemon backoff, recovery sweeps, and `SIGTERM` drain.
 
 - **Problem**: editing `bf.yaml` pollutes Git, crash loops thrash CPU, abrupt kills orphan daemons.
-- **Solution**: honor `pause`/`resume`, reconcile config/script edits live, back off daemons, recover failed loops and wake daemon backoffs after suspend/wake, drain on `SIGTERM` (`143`).
-- **Limits**: backoff `1s..300s` (resets after `30s` healthy).
+- **Solution**: honor `pause`/`resume`, hot-reload config/scripts, back off daemons, sweep failed loops on wake, loop recovery (`watch.recover`), or `SIGUSR1`, and drain on `SIGTERM` (`143`).
+- **Limits**: backoff `1s..300s` (`30s` healthy reset); sweep cooldown `300s`.
 
 #### Scenario: Suspend/wake wakes daemon backoff and retries failed scheduled loops
 
 - **WHEN** a suspend/wake clock jump (`>= 30s`) occurs while daemons are in backoff and scheduled loops are failed
 - **THEN** `bf watch` wakes daemon retry backoffs immediately, retries failed scheduled loops with `trigger="schedule"`, and preserves `wake_retry` across tick errors
+
+#### Scenario: Recovered cycle loop sweeps remaining failed scheduled loops
+
+- **WHEN** a previously failing cycle loop (`consecutive_failures >= 1`) succeeds (`status="ok"`) while other enabled unpaused scheduled loops remain failed
+- **THEN** `bf watch` emits `watch.recover` (`reason="loop_recovered"`), wakes daemon backoffs, and queues remaining failed scheduled loops at most once per `300s` cooldown while healthy runs never trigger sweeps
+
+#### Scenario: SIGUSR1 triggers immediate deadlock-free recovery
+
+- **WHEN** `SIGUSR1` arrives on a POSIX host while `bf watch` supervises daemons and failed scheduled loops
+- **THEN** the signal handler only flips an async-signal-safe boolean flag, and the supervisor clears busy cooldowns, wakes sleeping daemon backoffs, emits `watch.recover` (`reason="signal"`), and retries failed scheduled loops without exiting or deadlocking
 
 #### Scenario: Clean shutdown on `SIGTERM`
 

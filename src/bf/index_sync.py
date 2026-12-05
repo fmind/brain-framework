@@ -8,7 +8,7 @@ from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import closing, suppress
 from typing import Any
 
-from bf import index_db, models, refs
+from bf import index_db, models, refs, storage_fs
 from bf.models import NOTES_FILE, Error, decode, now_utc
 from bf.storage import Store, valid_memory_sources
 
@@ -43,8 +43,8 @@ def _delete_bucket_rows(con: sqlite3.Connection, bucket_key: str) -> None:
 
 
 def _delete_refs(con: sqlite3.Connection, ref_list: Sequence[str]) -> None:
-    for i in range(0, len(ref_list), 500):
-        chunk = list(ref_list[i : i + 500])
+    for i in range(0, len(ref_list), index_db.SQL_CHUNK_SIZE):
+        chunk = list(ref_list[i : i + index_db.SQL_CHUNK_SIZE])
         ph = ", ".join("?" for _ in chunk)
         con.execute(f"DELETE FROM fts WHERE rowid IN (SELECT rowid FROM records WHERE ref IN ({ph}))", chunk)  # noqa: S608
         con.execute(f"DELETE FROM aliases WHERE ref IN ({ph})", chunk)  # noqa: S608
@@ -187,15 +187,28 @@ def _batch_insert(
     return len(seen_refs)
 
 
-def _iter_jsonl_offsets(store: Store, rel_path: str) -> Generator[tuple[int, int, dict[str, Any]]]:
-    with closing(store.iter_lines_with_offsets(rel_path, models.MAX_FILE)) as lines:
-        for idx, (offset, raw_ln) in enumerate(lines, 1):
-            stripped = raw_ln.strip()
-            if not stripped:
-                continue
-            parsed = decode(stripped, f"{rel_path}:{idx}", check_duplicates=False)
-            if isinstance(parsed, dict):
-                yield offset, len(raw_ln), parsed
+def _index_jsonl_source(con: sqlite3.Connection, store: Store, bucket_key: str, rel_path: str, brain_name: str) -> int:
+    """Open `rel_path` once via `O_NOFOLLOW`, stream offsets from that fd, and record its matching `fstat`."""
+    with store.open_for_reads(rel_path) as (fd, info):
+
+        def _rows() -> Generator[tuple[int, int, dict[str, Any]]]:
+            with closing(storage_fs.iter_lines_fd(fd, rel_path, models.MAX_FILE, closefd=False)) as lines:
+                for idx, (offset, raw_ln) in enumerate(lines, 1):
+                    stripped = raw_ln.strip()
+                    if not stripped:
+                        continue
+                    parsed = decode(stripped, f"{rel_path}:{idx}", check_duplicates=False)
+                    if isinstance(parsed, dict):
+                        yield offset, len(raw_ln), parsed
+
+        return _insert_records(con, bucket_key, rel_path, info, _rows(), brain_name)
+
+
+def _maintain_index(con: sqlite3.Connection) -> None:
+    """Run bounded FTS5 segment merge and incremental page reclamation after write churn."""
+    with con:
+        con.execute("INSERT INTO fts(fts, rank) VALUES('merge', 16)")
+    con.execute("PRAGMA incremental_vacuum(256)")
 
 
 def _insert_records(
@@ -261,11 +274,10 @@ def _sync_all_in_tx(
             for old_src in stale_keys:
                 _delete_bucket_rows(con, old_src)
                 removed += 1
-            for key, rel_path, st in to_sync:
+            for key, rel_path, _ in to_sync:
                 con.execute("SAVEPOINT sp_src")
                 try:
-                    with closing(_iter_jsonl_offsets(store, rel_path)) as rows:
-                        _insert_records(con, key, rel_path, st, rows, brain_name)
+                    _index_jsonl_source(con, store, key, rel_path, brain_name)
                 except (Error, OSError):
                     con.execute("ROLLBACK TO sp_src")
                     con.execute("RELEASE sp_src")
@@ -275,6 +287,8 @@ def _sync_all_in_tx(
                     reindexed += 1
             if pending_meta:
                 con.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", pending_meta)
+    if reindexed or removed:
+        _maintain_index(con)
     return {"reindexed": reindexed, "removed": removed}
 
 
@@ -285,26 +299,26 @@ def _refresh_shifted_offsets(
     row_offsets: Mapping[str, tuple[int, int]],
 ) -> None:
     if bucket_key == "_notes":
-        cur_rows = con.execute("SELECT ref, file_offset, byte_len FROM records WHERE kind = 'note'").fetchall()
+        cur_rows = con.execute("SELECT rowid, ref, file_offset, byte_len FROM records WHERE kind = 'note'").fetchall()
     else:
         cur_rows = con.execute(
-            "SELECT ref, file_offset, byte_len FROM records WHERE kind = 'memory' AND source = ?",
+            "SELECT rowid, ref, file_offset, byte_len FROM records WHERE kind = 'memory' AND source = ?",
             (bucket_key,),
         ).fetchall()
-    shifted: list[tuple[int, int, str]] = []
+    shifted: list[tuple[int, int, int]] = []
     stray_refs: list[str] = []
-    for r_ref, old_off, old_len in cur_rows:
+    for rid, r_ref, old_off, old_len in cur_rows:
         ref_s = str(r_ref)
         if ref_s in changed_refs:
             continue
         if (new_pos := row_offsets.get(ref_s)) is None:
             stray_refs.append(ref_s)
         elif new_pos != (int(old_off), int(old_len)):
-            shifted.append((new_pos[0], new_pos[1], ref_s))
+            shifted.append((new_pos[0], new_pos[1], int(rid)))
     if stray_refs:
         _delete_refs(con, stray_refs)
     if shifted:
-        con.executemany("UPDATE records SET file_offset = ?, byte_len = ? WHERE ref = ?", shifted)
+        con.executemany("UPDATE records SET file_offset = ?, byte_len = ? WHERE rowid = ?", shifted)
 
 
 def _apply_source_delta(
@@ -320,22 +334,24 @@ def _apply_source_delta(
     row_offsets: Mapping[str, tuple[int, int]],
     total_count: int,
     meta_updates: Mapping[str, str] | None,
-) -> None:
+) -> bool:
     try:
         st = store.stat(rel_path)
     except FileNotFoundError:
         _delete_bucket_rows(con, bucket_key)
         _upsert_meta(con, meta_updates)
-        return
+        return True
     row = con.execute("SELECT mtime_ns, size_bytes, ino FROM sources WHERE source = ?", (bucket_key,)).fetchone()
     in_sync = (pre_stat is None and row is None and len(changed_list) == total_count) or (
         pre_stat is not None and row is not None and (int(row[0]), int(row[1]), int(row[2])) == pre_stat
     )
     if not in_sync:
-        with closing(_iter_jsonl_offsets(store, rel_path)) as rows:
-            _insert_records(con, bucket_key, rel_path, st, rows, brain_name)
+        try:
+            _index_jsonl_source(con, store, bucket_key, rel_path, brain_name)
+        except FileNotFoundError:
+            _delete_bucket_rows(con, bucket_key)
         _upsert_meta(con, meta_updates)
-        return
+        return True
     changed_refs = {str(obj.get("ref") or "") for _, _, obj in changed_list if obj.get("ref")}
     if del_refs := sorted({*rem_list, *changed_refs}):
         _delete_refs(con, del_refs)
@@ -349,6 +365,7 @@ def _apply_source_delta(
         (bucket_key, rel_path, st.st_mtime_ns, st.st_size, st.st_ino, total_count, now_utc()),
     )
     _upsert_meta(con, meta_updates)
+    return bool(changed_list or rem_list)
 
 
 def sync_source_delta(
@@ -375,7 +392,7 @@ def sync_source_delta(
             _sync_all_in_tx(con, store, brain_name, reserved=reserved, meta_updates=meta_updates)
             return
         with con:
-            _apply_source_delta(
+            mutated = _apply_source_delta(
                 con,
                 store,
                 brain_name,
@@ -388,6 +405,8 @@ def sync_source_delta(
                 total_count=total_count,
                 meta_updates=meta_updates,
             )
+        if mutated:
+            _maintain_index(con)
 
     index_db.with_rw_retry(store, brain_name, _run, locked=locked)
 

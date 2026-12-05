@@ -100,8 +100,9 @@ bf query "product page" --format text
 # Backlinks: see every note that cites workspace:brief
 bf query --links-to workspace:brief --format text
 
-# Read only the #decision section instead of the whole file
-bf read "projects/launch.md#decision"
+# Inspect heading sizes first, then read only the #decision section
+bf read projects/launch.md --outline --format text
+bf read "projects/launch.md#decision" --format text
 ```
 
 Expected search output:
@@ -109,9 +110,9 @@ Expected search output:
 ```text
 Query (fts5): 2 result(s) for 'product page'
 
-  projects/launch.md#decision  Launch site
+  projects/launch.md#decision  Launch site  [active, 2026-11-15]
     Launch site Decision Ship one product page first (Website brief). Next actions [ ] Draft the hero copy.
-  workspace:brief  Website brief
+  workspace:brief  Website brief  [2026-11-10]
     Start with one clear product page before signup.
 ```
 
@@ -157,11 +158,12 @@ Brain Framework works with Claude Code, Codex, GitHub Copilot, Antigravity, Gemi
 - **From any other repository**: Export `BF_BRAIN="$HOME/brain"` (or keep your brain at `~/brain`) and install the [`/bf` skill](https://github.com/fmind/brain-framework/blob/main/skills/bf/SKILL.md):
 
 ```bash
-npx skills add fmind/brain-framework --skill bf
-
-# Without Node.js, fetch the skill pinned to your installed bf release tag
+# Fetch the skill pinned to your installed bf release tag (recommended)
 curl -fsSL --create-dirs -o ~/.agents/skills/bf/SKILL.md \
   "https://raw.githubusercontent.com/fmind/brain-framework/refs/tags/v$(bf --version)/skills/bf/SKILL.md"
+
+# Or install via the skills CLI
+npx skills add fmind/brain-framework --skill bf
 ```
 
 ## Next steps

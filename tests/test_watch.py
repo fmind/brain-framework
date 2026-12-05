@@ -871,8 +871,9 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
 
     assert loops.pending_events(store, 0, ()) == ([], 0)
     assert loops.pending_events(bare_st, 0, (config.EventMatch(kind="x.y"),)) == ([], 0)
-    assert not loops._rule_matches({"kind": "x.y", "source": "other"}, config.EventMatch(kind="x.y", source="want"))  # noqa: SLF001
-    from bf import loop_exec
+    from bf import loop_exec, loop_match
+
+    assert not loop_match.rule_matches({"kind": "x.y", "source": "other"}, config.EventMatch(kind="x.y", source="want"))
 
     assert loop_exec._last_error_line("   \n") == ""  # noqa: SLF001
     assert loop_exec._bf_error_summary(("echo", "x"), b"{}") == ""  # noqa: SLF001
@@ -1083,7 +1084,8 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
 
     class _InterruptEvent(threading.Event):
         def wait(self, timeout: float | None = None) -> bool:
-            assert timeout == 0.5
+            assert timeout is not None
+            assert 0 < timeout <= 0.2
             raise KeyboardInterrupt
 
     ki_out = _FakeStream(tty=True)
@@ -1100,9 +1102,10 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
 
     class _TermEvent(threading.Event):
         def wait(self, timeout: float | None = None) -> bool:
-            assert timeout == 0.5
+            assert timeout is not None
+            assert 0 < timeout <= 0.2
             os.kill(os.getpid(), signal.SIGTERM)
-            return super().wait(1.0)
+            return super().wait(0.05)
 
     term_out = _FakeStream(tty=False)
     with monkeypatch.context() as mp:
@@ -1319,3 +1322,238 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
     monkeypatch.setattr(sup, "_wait_after_tick", fake_wait_after_tick)
     sup.run_ticks()
     assert seen_wake_flags == [False, True, True]
+
+
+def _seed_failed_state(
+    store: Store,
+    name: str,
+    *,
+    ago_s: int,
+    consec: int,
+    paused: bool = False,
+) -> None:
+    ts = (datetime.now(UTC) - timedelta(seconds=ago_s)).isoformat().replace("+00:00", "Z")
+    loops.save_unit_state(
+        store,
+        {
+            "name": name,
+            "status": "failed",
+            "updated": ts,
+            "last_start": ts,
+            "last_end": ts,
+            "last_schedule_end": ts,
+            "last_success": "",
+            "runs": consec,
+            "failures": consec,
+            "consecutive_failures": consec,
+            "schedule_failures": consec,
+            "event_failures": 0,
+            "paused": paused,
+            "paused_until": "",
+            "duration_ms": 50,
+            "last_run": {},
+            "error": "URLError",
+        },
+    )
+
+
+def test_watch_loop_recovery_sweep_cooldown_and_no_storms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `failed -> ok` cycle loop triggers one rate-limited recovery sweep without storms from healthy/broken loops."""
+    for col in (False, True):
+        ln_loop = render.format_watch_line(
+            "watch.recover", {"time": "2026-12-05T08:00:00Z", "reason": "loop_recovered", "loop": "probe"}, color=col
+        )
+        assert "recover" in ln_loop
+        assert "retrying failed loops after probe recovered" in ln_loop
+        assert "error" not in ln_loop
+        ln_sig = render.format_watch_line(
+            "watch.recover", {"time": "2026-12-05T08:00:00Z", "reason": "signal"}, color=col
+        )
+        assert "recover" in ln_sig
+        assert "retrying failed loops (SIGUSR1)" in ln_sig
+        ln_other = render.format_watch_line("watch.recover", {"time": "2026-12-05T08:00:00Z"}, color=col)
+        assert "retrying failed loops" in ln_other
+
+    root = tmp_path / "recover-brain"
+    engine.init_brain(root, name="recover-brain")
+    store = Store(root)
+    py = sys.executable
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: recover-brain\n"
+            "concurrency: 2\n"
+            "loops:\n"
+            "  probe:\n"
+            "    when: 1m\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "  backed:\n"
+            "    when: 1h\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "  broken:\n"
+            "    when: 1h\n"
+            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            "  manual-fail:\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "  paused-fail:\n"
+            "    when: 1h\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+        ).encode(),
+    )
+    # `probe` failed 120s ago (1x failure -> 60s backoff expired, immediately due);
+    # `backed` and `broken` failed 10s ago (4x failures -> deep in backoff).
+    _seed_failed_state(store, "probe", ago_s=120, consec=1)
+    _seed_failed_state(store, "backed", ago_s=10, consec=4)
+    _seed_failed_state(store, "broken", ago_s=10, consec=4)
+    _seed_failed_state(store, "manual-fail", ago_s=10, consec=2)
+    _seed_failed_state(store, "paused-fail", ago_s=10, consec=2, paused=True)
+
+    monkeypatch.setattr(watch, "next_due_delay", lambda *_a, **_kw: 0.05)
+    stop_ev = threading.Event()
+    capsys.readouterr()
+    wt = threading.Thread(target=lambda: watch.serve(store, fmt="jsonl", stop_event=stop_ev), daemon=True)
+    wt.start()
+    try:
+        dl = time.monotonic() + 15.0
+        while time.monotonic() < dl:
+            if (
+                loops.load_unit_state(store, "probe")["status"] == "ok"
+                and loops.load_unit_state(store, "backed")["status"] == "ok"
+                and loops.load_unit_state(store, "broken")["runs"] >= 5
+            ):
+                break
+            time.sleep(0.04)
+        # Allow a few extra ticks to confirm cooldown prevents storm retries on `broken`.
+        time.sleep(0.25)
+    finally:
+        stop_ev.set()
+        wt.join(timeout=10.0)
+        assert not wt.is_alive()
+
+    assert loops.load_unit_state(store, "probe")["status"] == "ok"
+    assert loops.load_unit_state(store, "backed")["status"] == "ok"
+    # Permanently broken loop was retried once during the sweep, not stormed.
+    assert loops.load_unit_state(store, "broken")["status"] == "failed"
+    assert loops.load_unit_state(store, "broken")["runs"] == 5
+    # Manual-only and paused failed loops stay untouched.
+    assert loops.load_unit_state(store, "manual-fail")["runs"] == 2
+    assert loops.load_unit_state(store, "paused-fail")["runs"] == 2
+
+    ev_lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    rec_evs = [e for e in ev_lines if e.get("message") == "watch.recover"]
+    assert len(rec_evs) == 1
+    assert rec_evs[0]["ok"] is True
+    assert rec_evs[0]["reason"] == "loop_recovered"
+    assert rec_evs[0]["loop"] == "probe"
+
+    # Healthy loop succeeding (`consecutive_failures == 0`) NEVER sets `recovered_loop` even with 0s cooldown.
+    cfg_now = config.load(store)
+    sup = watch._WatchSupervisor(store, cfg_now, fmt="jsonl", stop_event=threading.Event(), color=False)  # noqa: SLF001
+    monkeypatch.setattr(watch, "_RECOVERY_COOLDOWN", 0.0)
+    sup._run_bg((cfg_now.loops["probe"], "schedule", [], None, cfg_now.loops["probe"].schedules, 0), cfg_now.env)  # noqa: SLF001
+    assert sup.recovered_loop is None
+
+
+def test_watch_sigusr1_recovers_failed_loops_and_wakes_daemons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`SIGUSR1` clears `busy_until`, wakes daemon backoffs, emits `watch.recover`, and retries failed scheduled loops."""
+    if not hasattr(signal, "SIGUSR1"):
+        pytest.skip("SIGUSR1 not available on this platform")
+
+    root = tmp_path / "usr1-brain"
+    engine.init_brain(root, name="usr1-brain")
+    store = Store(root)
+    py = sys.executable
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: usr1-brain\n"
+            "loops:\n"
+            "  bot:\n"
+            "    mode: daemon\n"
+            f"    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
+            "  net:\n"
+            "    when: 1h\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            "  manual-fail:\n"
+            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+        ).encode(),
+    )
+    _seed_failed_state(store, "net", ago_s=10, consec=4)
+    _seed_failed_state(store, "manual-fail", ago_s=10, consec=2)
+
+    # Verify `_trigger_signal_recovery()` clears `busy_until` and wakes daemon backoffs directly.
+    cfg_d = config.load(store)
+    sup = watch._WatchSupervisor(store, cfg_d, fmt="jsonl", stop_event=threading.Event(), color=False)  # noqa: SLF001
+    sup.busy_until["net"] = time.monotonic() + 60.0
+    woken_direct: list[str] = []
+    d_stop = threading.Event()
+    bot_d = daemon.DaemonStream(store, cfg_d.loops["bot"], d_stop, sup.wake_event)
+    monkeypatch.setattr(bot_d, "wake_backoff", lambda: woken_direct.append("bot"))
+    sup.daemons["bot"] = ((), d_stop, bot_d)
+    sup._trigger_signal_recovery()  # noqa: SLF001
+    assert sup.busy_until == {}
+    assert woken_direct == ["bot"]
+    capsys.readouterr()
+
+    # End-to-end main-thread `SIGUSR1` delivery to `watch.serve()`.
+    orig_usr1 = signal.getsignal(signal.SIGUSR1)
+    real_wake_backoff = daemon.DaemonStream.wake_backoff
+    woken_daemons: list[str] = []
+
+    def _spy_wake_backoff(self_d: daemon.DaemonStream) -> None:
+        woken_daemons.append(self_d.unit.name)
+        real_wake_backoff(self_d)
+
+    ticks = [0]
+
+    def _fast_delay(*_a: object, **_kw: object) -> float:
+        ticks[0] += 1
+        return 0.05
+
+    monkeypatch.setattr(daemon.DaemonStream, "wake_backoff", _spy_wake_backoff)
+    monkeypatch.setattr(watch, "next_due_delay", _fast_delay)
+
+    stop_ev = threading.Event()
+    driver_err: list[BaseException] = []
+
+    def _driver() -> None:
+        try:
+            dl = time.monotonic() + 10.0
+            while time.monotonic() < dl and ticks[0] < 2:
+                time.sleep(0.02)
+            assert ticks[0] >= 2
+            assert loops.load_unit_state(store, "net")["status"] == "failed"
+            os.kill(os.getpid(), signal.SIGUSR1)
+            dl_rec = time.monotonic() + 15.0
+            while time.monotonic() < dl_rec and loops.load_unit_state(store, "net")["status"] != "ok":
+                time.sleep(0.04)
+        except BaseException as exc:
+            driver_err.append(exc)
+        finally:
+            stop_ev.set()
+
+    capsys.readouterr()
+    driver = threading.Thread(target=_driver, daemon=True)
+    driver.start()
+    try:
+        res = watch.serve(store, fmt="jsonl", stop_event=stop_ev)
+    finally:
+        stop_ev.set()
+        driver.join(timeout=10.0)
+    assert not driver_err, driver_err[0]
+    assert res["exit_code"] == 0
+    assert signal.getsignal(signal.SIGUSR1) == orig_usr1
+    assert loops.load_unit_state(store, "net")["status"] == "ok"
+    assert loops.load_unit_state(store, "manual-fail")["runs"] == 2
+    assert "bot" in woken_daemons
+
+    ev_lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    sig_evs = [e for e in ev_lines if e.get("message") == "watch.recover" and e.get("reason") == "signal"]
+    assert len(sig_evs) == 1
+    assert sig_evs[0]["ok"] is True

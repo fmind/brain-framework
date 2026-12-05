@@ -9,13 +9,9 @@ from typing import Any
 
 from bf import config, models
 from bf.config import Config
-from bf.events import STATE_PARTS, latest_event_seq, parse_iso
+from bf.events import latest_event_seq, parse_iso, state_dir
 from bf.models import Error, InputError, decode, encode, now_utc
 from bf.storage import Store, is_loop_locked, private_dir, try_unlink_loop_lock, writer
-
-
-def _state_dir(store: Store, *, create: bool = True) -> Store:
-    return private_dir(store, *STATE_PARTS, create=create)
 
 
 def int_field(doc: Mapping[str, object], key: str) -> int:
@@ -114,14 +110,14 @@ def pause_remaining(doc: Mapping[str, object], now: datetime) -> float | None:
 def has_unit_state(store: Store, name: str) -> bool:
     """Return True if `.bf/state/<name>.json` exists on disk as a regular file."""
     with suppress(Error, OSError, FileNotFoundError):
-        return _state_dir(store, create=False).exists(f"{name}.json")
+        return state_dir(store, create=False).exists(f"{name}.json")
     return False
 
 
 def read_unit_state(store: Store, name: str) -> dict[str, Any] | None:
     """Strictly read `.bf/state/<name>.json`, returning `None` when absent and raising `Error` on corrupt/non-object files."""
     try:
-        st_dir = _state_dir(store, create=False)
+        st_dir = state_dir(store, create=False)
         raw = st_dir.read(f"{name}.json", 1 << 20)
     except FileNotFoundError:
         return None
@@ -134,7 +130,7 @@ def read_unit_state(store: Store, name: str) -> dict[str, Any] | None:
 def load_unit_state(store: Store, name: str, *, default_event_seq: int | None = None) -> dict[str, Any]:
     """Load `.bf/state/<name>.json`, returning an initialized `idle` state anchored at `default_event_seq` when absent."""
     with suppress(FileNotFoundError):
-        st_dir = _state_dir(store, create=False)
+        st_dir = state_dir(store, create=False)
         if isinstance(parsed := decode(st_dir.read(f"{name}.json", 1 << 20), f".bf/state/{name}.json"), dict):
             return dict(parsed)
     seq = latest_event_seq(store) if default_event_seq is None else default_event_seq
@@ -144,17 +140,18 @@ def load_unit_state(store: Store, name: str, *, default_event_seq: int | None = 
 def save_unit_state(store: Store, doc: Mapping[str, Any], *, locked: bool = False, durable: bool = True) -> None:
     """Write `.bf/state/<name>.json` atomically with `0600` permissions."""
     with nullcontext() if locked else writer(store):
-        _state_dir(store).write(f"{doc['name']}.json", encode(dict(doc)), mode=0o600, durable=durable)
+        state_dir(store).write(f"{doc['name']}.json", encode(dict(doc)), mode=0o600, durable=durable)
 
 
-def mark_unit_state(store: Store, name: str, **fields: Any) -> None:
+def mark_unit_state(store: Store, name: str, *, default_event_seq: int | None = None, **fields: Any) -> None:
     """Atomically read-modify-write fields on `.bf/state/<name>.json` under `writer(store)`, recovering corrupt JSON."""
     with writer(store):
-        _state_dir(store)
+        state_dir(store)
         try:
-            cur = load_unit_state(store, name)
+            cur = load_unit_state(store, name, default_event_seq=default_event_seq)
         except Error:
-            cur = default_unit_state(name, event_seq=latest_event_seq(store))
+            seq = latest_event_seq(store) if default_event_seq is None else default_event_seq
+            cur = default_unit_state(name, event_seq=seq)
         save_unit_state(store, {**cur, "name": name, **fields}, locked=True)
 
 
@@ -165,7 +162,7 @@ def find_orphans(store: Store, known_loops: Collection[str]) -> dict[str, list[s
     locks: list[str] = []
     logs: list[str] = []
     with suppress(FileNotFoundError):
-        st_dir = _state_dir(store, create=False)
+        st_dir = state_dir(store, create=False)
         sub_dirs, top_files = st_dir.subdirs("")
         dirs.extend(d for d in sub_dirs if d not in known_loops)
         states.extend(p[:-5] for p in top_files if p.endswith(".json") and p[:-5] not in known_loops)
@@ -188,7 +185,7 @@ def make_stderr_logger(
     store: Store, name: str, run_id: str, *, secrets: Collection[str] = ()
 ) -> Callable[[bytes], str]:
     """Return a line callback redacting forwarded secrets before persisting to `logs/` (PEM filtered by `proc.drain_tail`)."""
-    secret_tuple = tuple(sorted({s for s in secrets if len(s) >= 8}, key=len, reverse=True))
+    secret_tuple = models.normalize_secrets(secrets)
     return lambda raw_line: append_loop_stderr(store, name, run_id, raw_line, secrets=secret_tuple)
 
 
@@ -344,7 +341,7 @@ def _delete_orphan_files(
     store: Store, pruned_states: list[str], pruned_dirs: list[str], pruned_logs: list[str]
 ) -> None:
     with suppress(FileNotFoundError):
-        st_dir = private_dir(store, ".bf", "state", create=False)
+        st_dir = state_dir(store, create=False)
         for name in pruned_states:
             with suppress(FileNotFoundError):
                 st_dir.delete(f"{name}.json", durable=False)

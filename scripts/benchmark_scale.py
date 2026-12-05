@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from bf import engine, query, reader, records, render, status, verify
+from bf import engine, query, reader, records, render, review, status, verify
 from bf.models import FORMAT, MAX_BATCH, MAX_FILES, NOTES_FILE
 from bf.storage import Store
 
@@ -133,7 +133,7 @@ def _build_operations(
         ("build_full", prep_full_build, lambda: engine.build(store)),
         ("build_incremental", None, lambda: engine.build(store)),
         ("validate", None, lambda: verify.validate(store)),
-        ("review", None, lambda: verify.review(store)),
+        ("review", None, lambda: review.review(store)),
         ("query_fts_scoped", None, lambda: query.query(store, "Retain evidence", scope="benchmark", limit=20)),
         ("query_fts_unscoped", None, lambda: query.query(store, "Rare tail marker", limit=20)),
         ("query_structured", None, lambda: query.query(store, None, kind="memory", scope="benchmark", limit=20)),

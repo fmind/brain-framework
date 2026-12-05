@@ -12,14 +12,14 @@ from bf.models import DEFAULT_NOTES, Error, clean, decode, encode, sanitize_reco
 def _parse_incomplete_flag(inc: object, label: str) -> tuple[bool, int]:
     if isinstance(inc, dict) and set(inc) == {"missed"} and type(m := inc["missed"]) is int and m >= 0:
         return m > 0, m
-    if inc is None or isinstance(inc, bool):
-        return bool(inc), 0
+    if isinstance(inc, bool):
+        return inc, 0
     raise Error(f"{label}.incomplete: expected a boolean or {{'missed': non-negative integer}}")
 
 
 def _parse_envelope_dict(whole: dict[str, Any], label: str) -> tuple[list[dict[str, Any]], bool, int]:
     if "id" not in whole and set(whole) == {"incomplete"}:
-        inc_flag, missed = _parse_incomplete_flag(whole.get("incomplete"), label)
+        inc_flag, missed = _parse_incomplete_flag(whole["incomplete"], label)
         return [], inc_flag, missed
     if "records" not in whole or "id" in whole:
         return [dict(whole)], False, 0
@@ -27,7 +27,7 @@ def _parse_envelope_dict(whole: dict[str, Any], label: str) -> tuple[list[dict[s
         raise Error(f"{label}: unknown batch envelope keys {', '.join(extra)}")
     if not isinstance(recs := whole["records"], list) or not all(isinstance(x, dict) for x in recs):
         raise Error(f"{label}.records: expected a JSON array of record objects")
-    inc_flag, missed = _parse_incomplete_flag(whole.get("incomplete"), label)
+    inc_flag, missed = _parse_incomplete_flag(whole["incomplete"], label) if "incomplete" in whole else (False, 0)
     return [dict(x) for x in recs], inc_flag, missed
 
 
@@ -72,12 +72,6 @@ def parse_batch(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]]
             else:
                 items.append(dict(parsed))
     return items, incomplete, missed_total
-
-
-def parse_batch_envelope(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]], bool]:
-    """Parse a JSON array, `{"records": [...], "incomplete"?}` envelope, single object, or JSONL."""
-    items, incomplete, _ = parse_batch(data, label)
-    return items, incomplete
 
 
 def _unpack_link_dict(

@@ -1017,7 +1017,7 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
         yaml_io.yaml_object(b"n: " + (b"9" * 4500) + b"\n")
     with pytest.raises(Error, match="unknown IANA timezone"):
         config._check_tz("UTC\n", "tz")  # noqa: SLF001
-    assert cron.parse_dt("not-a-timestamp") is None
+    assert models.parse_iso_utc("not-a-timestamp") is None
     assert cron.next_schedule_delay(config.LoopSpec("u"), {}, datetime(2026, 11, 15, tzinfo=UTC)) is None
     assert (
         cron.next_schedule_delay(

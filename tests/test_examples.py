@@ -10,7 +10,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bf import engine, events, loops, query, verify
+from bf import engine, events, loops, query, review, verify
 from bf.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +38,7 @@ def test_example_brain_end_to_end(tmp_path: Path) -> None:
         [sys.executable, str(root / "evals" / "smoke.py")], cwd=root, env=eval_env, check=True, timeout=30
     )
 
-    rev_before = verify.review(store, now=now)
+    rev_before = review.review(store, now=now)
     assert rev_before["stale"] == []
     assert rev_before["total_tasks_open"] == 1
     fixture = root / "fixtures" / "issues.json"
@@ -47,7 +47,7 @@ def test_example_brain_end_to_end(tmp_path: Path) -> None:
     items[0]["updated"] = "2026-09-28T10:00:00Z"
     fixture.write_text(json.dumps(items), encoding="utf-8")
     assert loops.run_loops(store, ("issues",), now=now)["ok"]
-    rev_after = verify.review(store, now=now)
+    rev_after = review.review(store, now=now)
     stale_refs = {entry["ref"]: entry for entry in rev_after["stale"]}
     assert "newer_evidence" in stale_refs["projects/website.md"]["reasons"]
     assert "issues:WEB-1" in stale_refs["projects/website.md"]["newer"]
@@ -83,7 +83,7 @@ def test_example_brain_end_to_end(tmp_path: Path) -> None:
             assert proc.stderr is not None
             assert proc.stdout is not None
             ready = json.loads(proc.stderr.readline())
-            assert ready["msg"] == "inbox.listening"
+            assert ready["message"] == "inbox.listening"
             (inbox_state / "inbox.jsonl").write_text('{"text":"live ping"}\n', encoding="utf-8")
             emitted_line = json.loads(proc.stdout.readline())
             assert emitted_line == {"text": "live ping"}

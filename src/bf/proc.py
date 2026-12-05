@@ -230,6 +230,11 @@ def _apply_env_from(store: Store, unit_env_from: Sequence[str], env: dict[str, s
                 secret_vals.append(host_val)
 
 
+def _sanitize_host_path(raw_path: str) -> str:
+    """Drop empty or relative segments from inherited `PATH` so `cwd` never hijacks bare executables."""
+    return os.pathsep.join(entry for entry in raw_path.split(os.pathsep) if entry and Path(entry).is_absolute())
+
+
 def _build_unit_env(
     store: Store,
     base_env: Mapping[str, str] | None,
@@ -240,6 +245,10 @@ def _build_unit_env(
     secret_vals: list[str] = []
     for key in _ENV_ALLOWLIST:
         if val := os.environ.get(key):
+            if key == "PATH":
+                if cleaned_path := _sanitize_host_path(val):
+                    env[key] = cleaned_path
+                continue
             env[key] = val
             if key in _PROXY_ENV_KEYS:
                 _collect_proxy_secrets(val, secret_vals)
@@ -278,9 +287,13 @@ def prepare_unit(
     effective_end = end_iso or start_iso
     if create_state:
         state_root = private_dir(store, ".bf", "state").root
+        with suppress(FileNotFoundError):
+            private_dir(store, ".bf", "state", name, create=False)
     else:
         try:
             state_root = private_dir(store, ".bf", "state", create=False).root
+            with suppress(FileNotFoundError):
+                private_dir(store, ".bf", "state", name, create=False)
         except FileNotFoundError:
             state_root = store.root / ".bf" / "state"
     state_dir = str(state_root / name)

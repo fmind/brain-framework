@@ -90,23 +90,53 @@ def _register_core_commands(sub: Any) -> None:
     _add_limit(sp, "all_items", 20, "results")
     a("--format", choices=("json", "jsonl", "text"), default="json", help="Output format (default: json).")
 
-    read_h = "Read a note, #anchor section, source:id record, alias, or declared bf:// URI (read-only)."
-    sp = _add_cmd(sub, "read", read_h, epilog="Example: bf read concepts/welcome.md#conventions --format raw")
+    read_h = "Read one or more notes, #anchor sections, source:id records, aliases, or declared bf:// URIs (read-only)."
+    sp = _add_cmd(sub, "read", read_h, epilog="Example: bf read concepts/welcome.md --outline --format text")
     a = sp.add_argument
-    a("target", help="Note path, note#anchor, source:id, alias, or bf:// URI.")
+    a(
+        "targets",
+        nargs="+",
+        metavar="TARGET",
+        help="Note path, note#anchor, source:id, alias, or bf:// URI (one or more).",
+    )
     a(
         "--format",
         choices=("json", "raw", "text"),
         default="json",
-        help="Output format: json (default), raw UTF-8 text, or calm human text.",
+        help="Output format: json (default), raw UTF-8 text (single target), or calm human text.",
     )
-    a("--max-bytes", type=int, default=None, metavar="N", help="Maximum UTF-8 response size in bytes.")
+    rgrp = sp.add_mutually_exclusive_group()
+    rgrp.add_argument(
+        "--outline",
+        action="store_true",
+        help="Return compact metadata and heading outline with per-section sizes (no body text).",
+    )
+    rgrp.add_argument(
+        "--full",
+        action="store_true",
+        help="Include full compiled note arrays (headings, links, tasks, sha256) in JSON output.",
+    )
+    a(
+        "--max-bytes",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Maximum UTF-8 response size in bytes (per target in batch reads).",
+    )
 
     sp = _add_cmd(
         sub,
         "review",
         "Review stale notes, newer linked evidence, and open tasks (read-only).",
         epilog="Example: bf review --format text",
+    )
+    sp.add_argument(
+        "--ref",
+        dest="refs",
+        action="append",
+        default=[],
+        metavar="REF",
+        help="Restrict review to specific compiled note ref(s) (repeatable).",
     )
     _add_limit(sp, "all_items", 20, "stale items")
     sp.add_argument(
@@ -132,7 +162,7 @@ def _register_inspect_commands(sub: Any) -> None:
     a(
         "--strict",
         action="store_true",
-        help="Fail validation on warnings (snapshot/forgotten targets, brains, or scale).",
+        help="Fail validation on any warning.",
     )
     a("--format", choices=("json", "text"), default="json", help="Output format (default: json).")
 
@@ -143,7 +173,7 @@ def _register_inspect_commands(sub: Any) -> None:
         epilog="Example: bf status --watch",
     )
     a = sp.add_argument
-    a("--loops", action="store_true", help="Include full per-loop status map in JSON output.")
+    a("--loops", action="store_true", help="Include full per-loop status table/map (text and JSON).")
     a("--check", action="store_true", help="Exit 1 when brain health reports attention or config problems.")
     a(
         "--watch",
@@ -158,7 +188,7 @@ def _register_inspect_commands(sub: Any) -> None:
         "--format",
         choices=("json", "text"),
         default=None,
-        help="Output format (default: json; text for overview table).",
+        help="Output format (default: json; text for compact overview).",
     )
 
     sp = _add_cmd(
@@ -189,7 +219,10 @@ def _register_loop_commands(sub: Any) -> None:
     rgrp.add_argument("--due", action="store_true", help="Run scheduled and event-triggered loops due now.")
     rgrp.add_argument("--all", dest="all_loops", action="store_true", help="Run all enabled cycle loops.")
     rgrp.add_argument(
-        "--failed", dest="failed_only", action="store_true", help="Run enabled, unpaused cycle loops in failed state."
+        "--failed",
+        dest="failed_only",
+        action="store_true",
+        help="Run enabled, unpaused cycle loops in failed state (excluding event-only loops).",
     )
     sp.add_argument("--dry-run", action="store_true", help="Validate and preview actions without running.")
 
@@ -259,37 +292,28 @@ def _register_control_commands(sub: Any) -> None:
     _add_brain_opt(st_sp, dest="state_brain")
     st_sub = st_sp.add_subparsers(dest="state_action", metavar="ACTION", parser_class=_Parser)
     st_sub.required = True
-    st_show = st_sub.add_parser(
+    st_show = _add_cmd(
+        st_sub,
         "show",
-        help="Inspect one loop's .bf/state/<loop>.json state (read-only).",
-        description="Inspect one configured loop's .bf/state/<loop>.json state without mutating disk.",
+        "Inspect one loop's .bf/state/<loop>.json state (read-only).",
         epilog="Example: bf state show my-loop",
-        allow_abbrev=False,
-        **_PARSER_EXTRA,
     )
-    _add_brain_opt(st_show)
     st_show.add_argument("loop", help="Loop name declared in bf.yaml.")
-    st_reset = st_sub.add_parser(
+    st_reset = _add_cmd(
+        st_sub,
         "reset",
-        help="Reset .bf/state/<loop>.json state to idle at current event_seq.",
-        description="Reset .bf/state/<loop>.json state to idle anchored at current event_seq.",
+        "Reset .bf/state/<loop>.json state to idle anchored at current event_seq.",
         epilog="Example: bf state reset my-loop --dry-run",
-        allow_abbrev=False,
-        **_PARSER_EXTRA,
     )
-    _add_brain_opt(st_reset)
     st_reset.add_argument("loops", nargs="*", help="Loop names or glob patterns to reset.")
     st_reset.add_argument("--all", dest="all_loops", action="store_true", help="Reset all loops in bf.yaml.")
     st_reset.add_argument("--dry-run", action="store_true", help="Preview resets without writing.")
-    st_prune = st_sub.add_parser(
+    st_prune = _add_cmd(
+        st_sub,
         "prune",
-        help="Delete orphaned .bf/state/, unlocked .bf/locks/, and logs/ artifacts.",
-        description="Delete orphaned .bf/state/, unlocked .bf/locks/, and logs/ artifacts for removed loops.",
+        "Delete orphaned .bf/state/, unlocked .bf/locks/, and logs/ artifacts for removed loops.",
         epilog="Example: bf state prune --dry-run",
-        allow_abbrev=False,
-        **_PARSER_EXTRA,
     )
-    _add_brain_opt(st_prune)
     st_prune.add_argument("--dry-run", action="store_true", help="Preview orphans without deleting.")
 
 

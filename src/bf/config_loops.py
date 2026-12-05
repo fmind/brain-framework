@@ -9,9 +9,10 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfoNotFoundError
 
 from bf import cron, models
-from bf.config_env import parse_env_from, parse_env_map
+from bf.config_env import parse_env_from, parse_env_map, resolve_convention_argv
 from bf.cron import ScheduleSpec
 from bf.models import Error
+from bf.storage import Store
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class LoopSpec:
     ingest: str = ""
     ingest_mode: Literal["upsert", "snapshot"] = "upsert"
     schema_name: str = ""
+    search_exclude: bool = False
     emit: str = ""
     schedules: tuple[ScheduleSpec, ...] = ()
     events: tuple[EventMatch, ...] = ()
@@ -144,9 +146,10 @@ def parse_when(raw_when: object, label: str) -> tuple[tuple[ScheduleSpec, ...], 
 
 def _parse_ingest(
     raw_ingest: object, name: str, label: str, reserved: frozenset[str]
-) -> tuple[str, Literal["upsert", "snapshot"], str]:
+) -> tuple[str, Literal["upsert", "snapshot"], str, bool]:
     schema_name = ""
     mode: Literal["upsert", "snapshot"] = "upsert"
+    search_exclude = False
     if isinstance(raw_ingest, str):
         if raw_ingest == "snapshot":
             ingest, mode = name, "snapshot"
@@ -162,11 +165,16 @@ def _parse_ingest(
             schema_name = check_ident(str(raw_schema), models.NAME_RE, f"{label}.ingest.schema", "invalid schema name")
             if schema_name in models.RESERVED_SOURCES:
                 raise Error(f"{label}.ingest.schema: schema name {schema_name!r} is reserved")
+        raw_search = raw_ingest.get("search")
+        if raw_search is not None:
+            if raw_search not in {"include", "exclude"}:
+                raise Error(f"{label}.ingest.search: must be 'include' or 'exclude'")
+            search_exclude = raw_search == "exclude"
     else:
         ingest = ""
     if ingest and ingest in reserved:
         raise Error(f"{label}.ingest: source {ingest!r} is reserved")
-    return ingest, mode, schema_name
+    return ingest, mode, schema_name, search_exclude
 
 
 def _parse_run(raw_run: object, label: str) -> tuple[str, ...]:
@@ -202,7 +210,7 @@ def parse_loop(name: str, raw: Mapping[str, object], *, reserved: frozenset[str]
     emit = str(raw.get("emit") or "")
     if emit:
         check_ident(emit, models.EVENT_KIND_RE, f"{label}.emit", "invalid event kind")
-    ingest, ingest_mode, schema_name = _parse_ingest(raw.get("ingest"), name, label, reserved)
+    ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label, reserved)
     run = _parse_run(raw.get("run"), label)
     own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
     bf_s = models.parse_duration(own_win.get("backfill", "1d"), f"{label}.window.backfill")
@@ -225,6 +233,7 @@ def parse_loop(name: str, raw: Mapping[str, object], *, reserved: frozenset[str]
         ingest=ingest,
         ingest_mode=ingest_mode,
         schema_name=schema_name,
+        search_exclude=search_exclude,
         emit=emit,
         schedules=schedules,
         events=events,
@@ -236,6 +245,20 @@ def parse_loop(name: str, raw: Mapping[str, object], *, reserved: frozenset[str]
         env_from=env_from,
         pool=pool,
     )
+
+
+def resolve_loop(
+    store: Store, loop: LoopSpec, reserved: frozenset[str] = models.RESERVED_SOURCES
+) -> tuple[tuple[str, ...], str, Literal["upsert", "snapshot"], str, int]:
+    """Resolve `(argv, ingest_source, ingest_mode, schema_name, timeout)` with zero hidden ingest/timeout magic.
+
+    Folder conventions (`sensors/`, `routines/`, `agents/`) locate the script ONLY when `run:` is omitted;
+    `ingest:` and `timeout:` always come explicitly from `bf.yaml`.
+    """
+    if loop.ingest and loop.ingest in reserved:
+        raise Error(f"loops.{loop.name}: ingest source {loop.ingest!r} is reserved")
+    argv = loop.run or resolve_convention_argv(store, loop.name)
+    return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout
 
 
 def parse_concurrency(raw: object) -> tuple[int, dict[str, int]]:

@@ -425,6 +425,14 @@ def dedupe_typed_links(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+IDENTITY_ALIAS_PREFIXES = ("person:", "actor:", "urn:person:", "urn:actor:")
+
+
+def is_identity_alias(raw_id: str) -> bool:
+    """Return True if `raw_id` is a person/actor identity alias skipped by incoming `bf review` matching."""
+    return raw_id.lower().startswith(IDENTITY_ALIAS_PREFIXES)
+
+
 def strip_local_uri(ref_s: str, brain_name: str) -> str:
     """Strip `#anchor` and local `bf://<brain>/` or `bf:///` prefixes from a reference string."""
     bare = ref_s.partition("#")[0]

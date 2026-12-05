@@ -35,7 +35,7 @@ when:
 Events MUST append to `.bf/state/events.jsonl`, and delayed wakeups MUST persist in `.bf/state/timers.jsonl`.
 
 - **Problem**: in-memory queues lose pending events and wakeups when `bf watch` restarts.
-- **Solution**: append to `0600` `events.jsonl` (deduping via `--dedupe` or `emit:`), promoting `--in`/`--at` timers in `watch` and `run --due`.
+- **Solution**: append to `0600` `events.jsonl` (deduping via `--dedupe` or `emit:`), gating `loop.succeeded` emission to subscribed loops while always emitting `loop.failed`, and promoting `--in`/`--at` timers in `watch` and `run --due`.
 - **Limits**: compacts at `10,000` lines or `16 MiB`.
 
 #### Scenario: Delayed timer queued
@@ -75,7 +75,7 @@ Event loops MUST suppress self-triggers and isolate retry failures from schedule
 Loop cursors MUST anchor at the current bus head on creation or reset without replaying historical events.
 
 - **Problem**: replaying weeks of old events when adding or resetting a loop triggers unintended automation storms.
-- **Solution**: anchor new and `bf state reset` loops at current `event_seq`, and surface compaction lag via `events_missed` and `BF_EVENTS_MISSED`.
+- **Solution**: anchor new/reset loops at `event_seq`, amortize non-matching cursor flushes (`2,000` events or `4 MiB`), and report lag via `events_missed` and `BF_EVENTS_MISSED`.
 
 #### Scenario: Reset skips old history
 
