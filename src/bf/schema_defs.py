@@ -137,12 +137,16 @@ _BRAIN_PROPS: dict[str, Any] = {
         {
             "exclude": _desc(
                 _arr(_SRC_REF, max_items=128, unique=True),
-                "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops may also set ingest.search: exclude).",
+                "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops and sources may also set search: exclude).",
             )
         },
         min_props=1,
         opt=True,
         desc="Default retrieval settings.",
+    ),
+    "sources": _desc(
+        _obj(extra={"anyOf": [{"$ref": "#/$defs/Source"}, {"type": "null"}]}, names=_SRC_REF, opt=True),
+        "Declarative external memory sources (populated via bf ingest) with optional schema binding and search visibility.",
     ),
     "concurrency": _desc(
         _CONCURRENCY_VAL,
@@ -217,6 +221,22 @@ _BRAIN_DEFS = {
         ),
         "oneOf": [{"required": ["every"]}, {"required": ["cron"]}],
     },
+    "Source": _obj(
+        {
+            "description": _desc(_str(512), "Short description of this externally ingested memory source."),
+            "schema": _desc(
+                _SRC_REF,
+                "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name).",
+            ),
+            "search": _desc(
+                _enum("include", "exclude"),
+                "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+                default="include",
+            ),
+        },
+        title="Source",
+        desc="Declarative metadata for a memory source populated outside loops (e.g. via bf ingest).",
+    ),
     "Window": _obj(_WIN_PROPS, min_props=1, title="Window", desc="Time window for BF_START/BF_END."),
 }
 BF_SCHEMA = _doc(

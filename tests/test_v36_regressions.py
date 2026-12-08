@@ -515,7 +515,7 @@ def test_status_text_omits_healthy_loops_unless_loops_flag_and_query_skips_h1_an
             f"  muted-job:\n    when: 1h\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
         ).encode(),
     )
-    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
     assert loops.run_loops(st, ["healthy-job"], now=now)["ok"] is True
     assert loops.run_loops(st, ["broken-job"], now=now)["ok"] is False
     state.pause_loops(st, ["muted-job"], now=now)

@@ -119,6 +119,7 @@ brains:
   team-brain: ../team-brain
 search:
   exclude: []
+sources: {}
 timezone: UTC
 concurrency: 4
 env: {}
@@ -127,5 +128,5 @@ loops: {}
 
 ## Published JSON Schemas
 
-- [`bf.schema.json`](bf.schema.json): `bf.yaml` configuration schema (`notes`, `brains`, `search.exclude`, `concurrency`, `env`, and `loops`).
+- [`bf.schema.json`](bf.schema.json): `bf.yaml` configuration schema (`notes`, `brains`, `search.exclude`, `sources`, `concurrency`, `env`, and `loops`).
 - [`record.schema.json`](record.schema.json): Canonical record schema for `memories/_notes.jsonl` and `memories/<source>.jsonl`.

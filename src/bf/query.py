@@ -121,7 +121,7 @@ def _resolve_scope(scope: str, kind: str, cfg: config.Config, mem_sources: list[
         raise InputError("scope must be nonempty")
     as_input(relative, cl)
     notes_set = frozenset(cfg.notes)
-    mem_set = frozenset(mem_sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest}
+    mem_set = frozenset(mem_sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest} | set(cfg.sources)
 
     if cl == "memories":
         if kind == "note":

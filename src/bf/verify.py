@@ -51,6 +51,16 @@ def _load_schema_validators(store: Store, issues: IssueCollector) -> dict[str, A
     return validators
 
 
+def _check_sources(cfg: config.Config, validators: dict[str, Any], issues: IssueCollector) -> None:
+    for src_name, src_spec in cfg.sources.items():
+        if src_spec.schema_name and src_spec.schema_name not in validators:
+            issues.add(
+                issues.errors,
+                "schema",
+                f"sources.{src_name}: explicit schema schemas/{src_spec.schema_name}.json not found",
+            )
+
+
 def _check_loops(
     store: Store, cfg: config.Config, validators: dict[str, Any], issues: IssueCollector
 ) -> dict[str, str]:
@@ -219,7 +229,7 @@ def _check_unused_declarations(
             issues.add(
                 issues.warnings,
                 "schema",
-                f"schemas/{stem}.json: warning: unused schema (no matching note folder, loop, or memories/{stem}.jsonl)",
+                f"schemas/{stem}.json: warning: unused schema (no matching note folder, source, loop, or memories/{stem}.jsonl)",
             )
     known_sources = set(source_schema_map) | set(source_refs) | set(forgotten_map)
     for excl_src in cfg.top_search_exclude:
@@ -227,7 +237,7 @@ def _check_unused_declarations(
             issues.add(
                 issues.warnings,
                 "config",
-                f"bf.yaml: search.exclude: warning: unused source {excl_src!r} (no matching ingest loop or memories/{excl_src}.jsonl)",
+                f"bf.yaml: search.exclude: warning: unused source {excl_src!r} (no matching source, ingest loop, or memories/{excl_src}.jsonl)",
             )
 
 
@@ -362,9 +372,11 @@ def _run_scoped_checks(
             issues.add(issues.errors, "config", str(err))
 
     validators = _load_scope_validators(store, cfg, scope, issues)
-    source_schema_map = {lp.ingest: (lp.schema_name or lp.ingest) for lp in cfg.loops.values() if lp.ingest}
+    source_schema_map = dict(cfg.source_schemas)
+    if scope in {"all", "config"}:
+        _check_sources(cfg, validators, issues)
     if scope in {"all", "loops"}:
-        source_schema_map = _check_loops(store, cfg, validators, issues)
+        source_schema_map.update(_check_loops(store, cfg, validators, issues))
     if scope == "config":
         check_sibling_brains(store, cfg, issues)
         return None, None

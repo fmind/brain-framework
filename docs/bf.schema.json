@@ -300,6 +300,50 @@
       "title": "ScheduleTrigger",
       "type": "object"
     },
+    "Source": {
+      "additionalProperties": false,
+      "description": "Declarative metadata for a memory source populated outside loops (e.g. via bf ingest).",
+      "properties": {
+        "description": {
+          "description": "Short description of this externally ingested memory source.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "schema": {
+          "description": "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name).",
+          "not": {
+            "enum": [
+              "agents",
+              "bf",
+              "clients",
+              "evals",
+              "http",
+              "https",
+              "logs",
+              "mailto",
+              "memories",
+              "notes",
+              "prompts",
+              "record",
+              "routines",
+              "schemas",
+              "sensors",
+              "urn"
+            ]
+          },
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "search": {
+          "default": "include",
+          "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+          "enum": ["include", "exclude"],
+          "type": "string"
+        }
+      },
+      "title": "Source",
+      "type": "object"
+    },
     "Window": {
       "additionalProperties": false,
       "description": "Time window for BF_START/BF_END.",
@@ -410,7 +454,7 @@
       "minProperties": 1,
       "properties": {
         "exclude": {
-          "description": "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops may also set ingest.search: exclude).",
+          "description": "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops and sources may also set search: exclude).",
           "items": {
             "not": {
               "enum": [
@@ -439,6 +483,35 @@
           "type": "array",
           "uniqueItems": true
         }
+      },
+      "type": ["object", "null"]
+    },
+    "sources": {
+      "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/Source" }, { "type": "null" }] },
+      "description": "Declarative external memory sources (populated via bf ingest) with optional schema binding and search visibility.",
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "agents",
+            "bf",
+            "clients",
+            "evals",
+            "http",
+            "https",
+            "logs",
+            "mailto",
+            "memories",
+            "notes",
+            "prompts",
+            "record",
+            "routines",
+            "schemas",
+            "sensors",
+            "urn"
+          ]
+        },
+        "pattern": "^[a-z][a-z0-9-]{0,63}$",
+        "type": "string"
       },
       "type": ["object", "null"]
     },

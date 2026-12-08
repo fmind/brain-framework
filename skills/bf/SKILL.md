@@ -48,7 +48,7 @@ duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union
 
 ## 3. Build, Run, and Debug Loops
 
-- **`bf.yaml` rules**: literal `run:` argv (`shell=False`; omit only for zero-arg `<dir>/<name>{,.sh,.py}`). Explicit `ingest:` (or `{mode, source, schema, search: exclude}`), mutually exclusive with `emit:` and `mode: daemon` (which runs only under `bf watch` and forbids `when:`, `window:`, `timeout:`, `pool:`). Allowlist secrets in per-loop `env_from:` (loader, proxy, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, `BF_*` blocked).
+- **`bf.yaml` rules**: literal `run:` argv (`shell=False`; omit only for zero-arg `<dir>/<name>{,.sh,.py}`). Explicit `ingest:` (or `{mode, source, schema, search: exclude}`), mutually exclusive with `emit:` and `mode: daemon` (which runs only under `bf watch` and forbids `when:`, `window:`, `timeout:`, `pool:`). Declare `bf ingest`-only external memory sources under top-level `sources:` (`{description?, schema?, search?: exclude}`) so `bf check --strict`, `bf ingest`, and `bf query --scope` recognize them even when `memories/` is empty. Allowlist secrets in per-loop `env_from:` (loader, proxy, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, `BF_*` blocked).
 - **Streams & tokens**: `stdin` = event JSONL; `stdout` = records (`ingest:`) or events (`emit:`); `stderr` -> redacted `logs/<loop>.jsonl`. Tokens: `{{brain}}`, `{{loop}}`, `{{state}}`, `{{start}}`, `{{end}}`, `{{trigger}}`, `{{run}}`.
 - **Operate**:
   ```bash

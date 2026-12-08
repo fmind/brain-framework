@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from bf import (
+    config,
     engine,
     index,
     markdown,
@@ -1673,6 +1674,136 @@ def test_check_warns_on_unused_schema_and_retired_summary_frontmatter(tmp_path: 
     )
     assert engine.build(store)["ok"]
     assert verify.validate(store, strict=True)["ok"] is True
+
+
+def test_declared_external_sources_bind_schemas_exclude_search_and_pass_strict_ci(tmp_path: Path) -> None:
+    """`bf.yaml` `sources:` binds shared schemas and search exclusions for `bf ingest`-only sources (even when memories/ is empty)."""
+    root = tmp_path / "ext-sources"
+    engine.init_brain(root, name="ext-sources")
+    store = Store(root)
+    usage_schema = (
+        b'{"type":"object","required":["harness"],"properties":{"harness":{"type":"string","minLength":1}}}\n'
+    )
+    store.write("schemas/usages.json", usage_schema)
+    store.write("schemas/orphan.json", OBJ_SCHEMA)
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: ext-sources\n"
+            "search:\n"
+            "  exclude: [claude-usage, ghost-source]\n"
+            "sources:\n"
+            "  claude-usage:\n"
+            "    description: External Claude Code telemetry.\n"
+            "    schema: usages\n"
+            "    search: exclude\n"
+            "  gemini-usage:\n"
+            "    schema: usages\n"
+            "    search: exclude\n"
+        ).encode(),
+    )
+    assert engine.build(store)["ok"]
+
+    # Even with zero files in memories/ (CI checkout), declared sources & bound schemas do not trigger warnings,
+    # while genuinely orphaned schemas and unknown search.exclude entries still warn.
+    res = verify.validate(store)
+    assert res["ok"] is True
+    assert not any("schemas/usages.json" in p for p in res["problems"])
+    assert not any("claude-usage" in p for p in res["problems"])
+    assert any("schemas/orphan.json" in p and "unused schema" in p for p in res["problems"])
+    assert any("ghost-source" in p and "unused source" in p for p in res["problems"])
+
+    # Removing the genuine orphan/typo makes `bf check --strict` clean with empty memories/.
+    (root / "schemas" / "orphan.json").unlink()
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: ext-sources\n"
+            "sources:\n"
+            "  claude-usage:\n"
+            "    schema: usages\n"
+            "    search: exclude\n"
+            "  gemini-usage:\n"
+            "    schema: usages\n"
+            "    search: exclude\n"
+        ).encode(),
+    )
+    assert verify.validate(store, strict=True)["ok"] is True
+
+    # `bf ingest claude-usage` automatically validates against `schemas/usages.json` without `--schema`.
+    with pytest.raises(Error, match="harness"):
+        records.ingest(store, "claude-usage", b'[{"id":"bad","title":"Missing harness"}]')
+    ok_ing = records.ingest(store, "claude-usage", b'[{"id":"ok1","title":"Session 1","harness":"claude"}]')
+    assert ok_ing["ok"] is True
+    assert verify.validate(store, strict=True)["ok"] is True
+    assert verify.validate(store, only="memories", strict=True)["ok"] is True
+
+    # `sources.claude-usage.search: exclude` hides it from unscoped queries while `--scope claude-usage` finds it.
+    unscoped = query.query(store, "Session")
+    assert unscoped["count"] == 0
+    assert unscoped.get("excluded_count") == 2
+    scoped = query.query(store, "Session", scope="claude-usage")
+    assert scoped["count"] == 1
+    # Declared unpopulated sources are valid `--scope` targets and return 0 hits rather than InputError.
+    assert query.query(store, "Session", scope="gemini-usage")["count"] == 0
+    assert query.query(store, "Session", scope="memories/gemini-usage.jsonl")["count"] == 0
+
+    # Corrupting a record fails `bf check --only memories` against the declared `usages` schema.
+    raw_line = json.loads((root / "memories" / "claude-usage.jsonl").read_text(encoding="utf-8").strip())
+    raw_line.pop("harness")
+    (root / "memories" / "claude-usage.jsonl").write_text(json.dumps(raw_line) + "\n", encoding="utf-8")
+    bad_mem = verify.validate(store, only="memories")
+    assert bad_mem["ok"] is False
+    assert any("harness" in p for p in bad_mem["problems"])
+
+    # Missing explicit schema file fails both `bf check --only config` and `bf ingest` (even when schema == source).
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: ext-sources\n"
+            "sources:\n"
+            "  claude-usage:\n"
+            "    schema: missing-schema\n"
+            "  missing-same:\n"
+            "    schema: missing-same\n"
+        ).encode(),
+    )
+    miss_cfg = verify.validate(store, only="config")
+    assert miss_cfg["ok"] is False
+    assert any("schemas/missing-schema.json not found" in p for p in miss_cfg["problems"])
+    assert any("schemas/missing-same.json not found" in p for p in miss_cfg["problems"])
+    with pytest.raises(Error, match=r"schemas/missing-same\.json: explicitly requested schema not found"):
+        records.ingest(store, "missing-same", b'[{"id":"s1","title":"Same-name missing schema"}]')
+
+    store.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\n"
+            "name: ext-sources\n"
+            "sources:\n"
+            "  feed:\n"
+            "    schema: usages\n"
+            "loops:\n"
+            "  feed:\n"
+            "    run: [echo, '[]']\n"
+            "    ingest:\n"
+            "      source: feed\n"
+            "      schema: other\n"
+        ).encode(),
+    )
+    with pytest.raises(Error, match=r"conflicts with sources\.feed"):
+        config.load(store)
+
+    # Reserved source names (e.g., declared note folders) and reserved schema names are rejected.
+    store.write("bf.yaml", f"version: {FORMAT}\nname: ext-sources\nsources:\n  concepts: {{}}\n".encode())
+    with pytest.raises(Error, match="reserved"):
+        config.load(store)
+    store.write("bf.yaml", f"version: {FORMAT}\nname: ext-sources\nsources:\n  feed:\n    schema: concepts\n".encode())
+    with pytest.raises(Error, match="reserved"):
+        config.load(store)
 
 
 def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(

@@ -281,10 +281,11 @@ def ingest(
     if source in cfg.reserved_sources:
         raise InputError(f"source {source!r} is reserved; choose a sensor name")
 
-    eff_schema = schema_name or source
+    configured_schema = cfg.source_schemas.get(source, "")
+    eff_schema = schema_name or configured_schema or source
     user_validator = schemas.load_validator(store, f"schemas/{eff_schema}.json")
-    if schema_name and user_validator is None:
-        raise Error(f"schemas/{schema_name}.json: explicitly requested schema not found")
+    if (schema_name or source in cfg.explicit_source_schemas) and user_validator is None:
+        raise Error(f"schemas/{eff_schema}.json: explicitly requested schema not found")
 
     raw_items, incomplete, incomplete_missed = parse_batch(data)
     stamp = now_utc(now)

@@ -47,6 +47,7 @@ __all__ = [
     "Config",
     "EventMatch",
     "LoopSpec",
+    "SourceSpec",
     "expand_loop_selectors",
     "inside_brain",
     "is_blocked_env_key",
@@ -58,6 +59,14 @@ __all__ = [
     "select",
     "validate_loop_scripts",
 ]
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    name: str
+    description: str = ""
+    schema_name: str = ""
+    search_exclude: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,10 +82,29 @@ class Config:
     loops: dict[str, LoopSpec] = field(default_factory=dict)
     pools: dict[str, int] = field(default_factory=dict)
     top_search_exclude: tuple[str, ...] = ()
+    sources: dict[str, SourceSpec] = field(default_factory=dict)
 
     @property
     def reserved_sources(self) -> frozenset[str]:
         return RESERVED_SOURCES | frozenset(self.notes)
+
+    @property
+    def source_schemas(self) -> dict[str, str]:
+        """Effective schema stem per declared memory source (merging `sources:` and ingesting `loops:`)."""
+        mapping = {name: (spec.schema_name or name) for name, spec in self.sources.items()}
+        for lp in self.loops.values():
+            if lp.ingest:
+                mapping[lp.ingest] = lp.schema_name or lp.ingest
+        return mapping
+
+    @property
+    def explicit_source_schemas(self) -> dict[str, str]:
+        """Explicitly requested `schema:` stems per source (from `sources:` and ingesting `loops:`)."""
+        mapping = {name: spec.schema_name for name, spec in self.sources.items() if spec.schema_name}
+        for lp in self.loops.values():
+            if lp.ingest and lp.schema_name:
+                mapping[lp.ingest] = lp.schema_name
+        return mapping
 
     def effective_pools(self) -> dict[str, int]:
         """Return named concurrency pool limits (defaulting to `{'default': concurrency}`)."""
@@ -122,8 +150,40 @@ def _parse_search_exclude(raw_search: object, reserved: frozenset[str]) -> tuple
     return tuple(dict.fromkeys(excl_list))
 
 
-def _check_loop_cross_refs(loops: dict[str, LoopSpec], valid_pools: dict[str, int]) -> None:
-    seen_schemas: dict[str, tuple[str, str]] = {}
+def _parse_sources(raw_sources: object, reserved: frozenset[str]) -> dict[str, SourceSpec]:
+    if not isinstance(raw_sources, dict):
+        return {}
+    out: dict[str, SourceSpec] = {}
+    for raw_name, raw_val in raw_sources.items():
+        name = check_ident(str(raw_name), models.NAME_RE, "bf.yaml sources", "invalid source name")
+        if name in reserved:
+            raise Error(f"bf.yaml sources: source {name!r} is reserved")
+        spec = raw_val if isinstance(raw_val, dict) else {}
+        desc = models.clean_text(str(spec.get("description") or ""), f"bf.yaml sources.{name}.description")
+        schema_name = ""
+        if raw_schema := spec.get("schema"):
+            schema_name = check_ident(
+                str(raw_schema), models.NAME_RE, f"bf.yaml sources.{name}.schema", "invalid schema name"
+            )
+            if schema_name in reserved:
+                raise Error(f"bf.yaml sources.{name}.schema: schema {schema_name!r} is reserved")
+        out[name] = SourceSpec(
+            name=name,
+            description=desc,
+            schema_name=schema_name,
+            search_exclude=(spec.get("search") == "exclude"),
+        )
+    return out
+
+
+def _check_loop_cross_refs(
+    loops: dict[str, LoopSpec],
+    sources: dict[str, SourceSpec],
+    valid_pools: dict[str, int],
+) -> None:
+    by_source: dict[str, tuple[str, str]] = {
+        name: (f"sources.{name}", spec.schema_name or name) for name, spec in sources.items()
+    }
     for lp_name, lp in loops.items():
         if lp.mode != "daemon" and lp.pool not in valid_pools:
             raise Error(
@@ -131,11 +191,11 @@ def _check_loop_cross_refs(loops: dict[str, LoopSpec], valid_pools: dict[str, in
             )
         if lp.ingest:
             eff_schema = lp.schema_name or lp.ingest
-            if (prev := seen_schemas.get(lp.ingest)) is not None and prev[1] != eff_schema:
+            if (prev := by_source.get(lp.ingest)) is not None and prev[1] != eff_schema:
                 raise Error(
-                    f"bf.yaml loops.{lp_name}: ingest.schema {eff_schema!r} conflicts with loops.{prev[0]} ({prev[1]!r}) for source {lp.ingest!r}"
+                    f"bf.yaml loops.{lp_name}: ingest.schema {eff_schema!r} conflicts with {prev[0]} ({prev[1]!r}) for source {lp.ingest!r}"
                 )
-            seen_schemas[lp.ingest] = (lp_name, eff_schema)
+            by_source[lp.ingest] = (f"loops.{lp_name}", eff_schema)
 
 
 def _parse_config(raw: dict[str, object]) -> Config:
@@ -153,6 +213,7 @@ def _parse_config(raw: dict[str, object]) -> Config:
     }
     reserved = RESERVED_SOURCES | frozenset(notes)
     top_search_exclude = _parse_search_exclude(raw.get("search"), reserved)
+    sources = _parse_sources(raw.get("sources"), reserved)
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
     concurrency, pools = parse_concurrency(raw.get("concurrency"))
     base_env = parse_env_map(raw.get("env"), "bf.yaml env")
@@ -160,9 +221,10 @@ def _parse_config(raw: dict[str, object]) -> Config:
     loops = {
         str(k): parse_loop(str(k), v if isinstance(v, dict) else {}, reserved=reserved) for k, v in raw_loops.items()
     }
-    _check_loop_cross_refs(loops, pools or {"default": concurrency})
+    _check_loop_cross_refs(loops, sources, pools or {"default": concurrency})
+    source_excludes = [src.name for src in sources.values() if src.search_exclude]
     loop_excludes = [lp.ingest for lp in loops.values() if lp.ingest and lp.search_exclude]
-    search_exclude = tuple(dict.fromkeys((*top_search_exclude, *loop_excludes)))
+    search_exclude = tuple(dict.fromkeys((*top_search_exclude, *source_excludes, *loop_excludes)))
     return Config(
         brain_name,
         description,
@@ -175,6 +237,7 @@ def _parse_config(raw: dict[str, object]) -> Config:
         loops,
         pools,
         top_search_exclude,
+        sources,
     )
 
 

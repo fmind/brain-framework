@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A single `bf.yaml` file at the brain root declares note folders, sibling brains, search exclusions, concurrency pools, and automation loops. Strict YAML 1.2 parsing, explicit duration units, and least-privilege `.env` precedence keep configuration readable and safe to track in Git.
+A single `bf.yaml` file at the brain root declares note folders, sibling brains, search exclusions, external `bf ingest` memory sources, concurrency pools, and automation loops. Strict YAML 1.2 parsing, explicit duration units, and least-privilege `.env` precedence keep configuration readable and safe to track in Git.
 
 ## Non-goals
 
@@ -75,3 +75,15 @@ Durations MUST carry explicit units and cron schedules MUST use 5-field syntax o
 
 - **WHEN** `bf.yaml` sets `timeout: 300` without a unit
 - **THEN** `bf check` exits `1` requiring a unit such as `5m`
+
+### Requirement: Declarative External Sources
+
+`bf.yaml` MUST allow declaring external `bf ingest` sources under `sources:` with optional `schema:` and `search: exclude`.
+
+- **Problem**: gitignored `memories/` and external `--schema` ingests trigger false `unused schema`/`unused source` warnings in `bf check --strict`.
+- **Solution**: merge `sources:` into `source_schemas` and `search_exclude`, validate `bf ingest` and `bf check` against `sources.<name>.schema`, and reject schema conflicts or missing schema files.
+
+#### Scenario: Declared external source passes strict check with empty memories
+
+- **WHEN** `bf.yaml` declares `sources: { claude-usage: { schema: usages, search: exclude } }` with `schemas/usages.json` and no `memories/claude-usage.jsonl` yet
+- **THEN** `bf check --strict` exits `0` with zero warnings and `bf ingest claude-usage` validates against `schemas/usages.json` automatically
