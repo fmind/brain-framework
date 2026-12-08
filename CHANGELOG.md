@@ -4,6 +4,15 @@ All notable changes to Brain Framework (formerly FKF) are documented here. This 
 
 ## Unreleased
 
+## [v36.1.0](https://github.com/fmind/brain-framework/releases/tag/v36.1.0) - 2026-12-08
+
+### Added
+
+- **Declarative external memory sources (`bf.yaml` `sources:`)**: `bf.yaml` now accepts an optional top-level `sources:` mapping (`<source>: {description?, schema?, search?: include | exclude}`) for `bf ingest`-only memory sources that have no loop in `loops:` (such as external assistant telemetry or usage streams).
+  - `bf check --strict` treats declared `sources:` entries, their bound `schemas/<schema>.json` files, and matching `search.exclude` entries as used even when `memories/` is empty or gitignored in CI, while failing closed when a declared explicit `schema:` file is missing or conflicts with an ingesting loop.
+  - `bf ingest <source>` automatically validates against the declared `sources.<source>.schema` without requiring `--schema`, and fails closed if any explicitly requested schema (including same-name `schema: <source>`) is missing.
+  - `bf query --scope <source>` (and `--scope memories/<source>.jsonl`) recognizes declared unpopulated `sources:` cleanly, returning `0` hits instead of raising `InputError`, and merges `sources.<source>.search: exclude` into query and review exclusions.
+
 ## [v36.0.0](https://github.com/fmind/brain-framework/releases/tag/v36.0.0) - 2026-12-05
 
 A major release focused on internal simplification, reliability hardening, and token-lean, high-fidelity defaults while keeping `bf.yaml` at `version: 20` and preserving authored Markdown notes and JSONL memories (run `bf build` once after upgrading to rebuild `.bf/cache/index.sqlite3` to schema v3).
