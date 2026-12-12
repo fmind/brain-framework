@@ -9,7 +9,7 @@ Notes are plain Markdown files you can write in any editor and version in Git. B
 
 ## Organizing notes
 
-By default, notes live in three folders declared under `notes:` in `bf.yaml`:
+Notes live in three fixed folders:
 
 | Folder      | Best for                                      | Examples                                                         |
 | :---------- | :-------------------------------------------- | :--------------------------------------------------------------- |
@@ -21,7 +21,7 @@ By default, notes live in three folders declared under `notes:` in `bf.yaml`:
 
 Start with a flat file (`projects/launch.md`). When a note needs attachments, drafts, datasets, or helper scripts beside it, turn it into a folder bundle (`actions/launch-checklist/index.md`).
 
-`bf build` compiles only `index.md` and leaves every sibling file and subdirectory untouched.
+`bf build` compiles only `index.md` and leaves every sibling file and subdirectory untouched. Inside action subdirectories (`actions/*/**/{inputs,outputs}`), `inputs/` and `outputs/` folders are also skipped even without an `index.md` so pruning a completed action note never compiles private artifacts left on disk.
 
 !!! tip "Keep dates out of filenames"
 
@@ -47,7 +47,7 @@ description: Open standards governing agent protocols and tool integrations.
 # Agentic AI Foundation
 ```
 
-- **Freshness tracking**: `updated` (or `created` if omitted) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp. Set `review_aliases: false` on hub notes whose `entity:`/`aliases:` should not trigger incoming `newer_evidence` checks (`person:`/`actor:` identity aliases are skipped automatically).
+- **Freshness tracking**: `updated` (or `created` if omitted) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp. Incoming `entity:`/`aliases:` matching is opt-in: set `review_aliases: true` only on notes that should flag `newer_evidence` from incoming alias mentions.
 - **Custom metadata**: Any extra frontmatter fields you add pass straight into the compiled JSONL record so you can filter or query them with `jq` and DuckDB.
 
 !!! note "Reserved computed keys"
@@ -80,7 +80,7 @@ Authored notes and ingested records share one unified link format. You can link 
 | Source record              | `[Issue 7](github-issues:7){rel=cites}`        | Uses `<source>:<id>` from `memories/`                                       |
 | Tracked file in this brain | `[AGENTS](../AGENTS.md)` or `bf:///bf.yaml`    | Non-private files outside `logs/`, `memories/`, and private dotfiles        |
 | Sibling brain              | `bf://team-brain/concepts/policy.md#retention` | Declare `team-brain` under `brains:` in `bf.yaml`                           |
-| External URL               | `[OpenSpec](https://openspec.dev)`             | Supports `https://`, `http://`, `mailto:`, `urn:`                           |
+| External URL               | `[CommonMark](https://commonmark.org)`         | Supports `https://`, `http://`, `mailto:`, `urn:`                           |
 
 Attach relationship metadata in three interchangeable ways:
 
@@ -108,4 +108,8 @@ bf build
 bf check --only notes --format text
 ```
 
-Use `bf check --only notes` for fast feedback while writing (it skips scanning historical memory JSONL files), `--only config|loops|memories` for targeted checks, and `bf check --strict` in CI to fail on warnings too. Next, search and read your notes in [Retrieval](retrieval.md), or see [Authoring contracts](reference.md#authoring-rules) for YAML 1.2 details and link confinement rules.
+- `--only notes`: fast feedback while writing (skips scanning historical memory JSONL files); use `--only config|loops|memories` for other scopes.
+- `--citations`, `--max-section-lines`, `--max-section-bytes`: optional inline citation and leaf-section size warnings (or configure them under `check:` in `bf.yaml`).
+- `--strict`: fail on warnings as well as errors (recommended in CI).
+
+Next, search and read your notes in [Retrieval](retrieval.md), or see [Authoring contracts](reference.md#authoring-rules) for YAML 1.2 details and link confinement rules.

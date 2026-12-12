@@ -63,6 +63,7 @@ module-name = "bf"
 
 [dependency-groups]
 dev = [
+  "allure-pytest>=2.16.2",
   "deptry>=0.25.1",
   # Used by tests/test_readme.py to mirror Zensical's Python-Markdown rendering.
   "markdown>=3.11,<4",
@@ -157,6 +158,10 @@ max-complexity = 12
   "S101", # pytest assertions are the test contract.
   "T201", # Test diagnostics may use print.
 ]
+"tests/acceptance/**" = [
+  "S603", # Black-box acceptance specs and report_acceptance.py invoke bf, uv, and betterleaks directly.
+  "S607", # Black-box acceptance specs and report_acceptance.py invoke PATH tools directly.
+]
 
 [tool.deptry]
 # examples/ and scripts/ are repo-only; deptry does not infer uv_build's src/ layout.
@@ -168,6 +173,10 @@ blanket-ignore-comment = "error" # Require `ty: ignore[<rule>]`; Ruff PGH003 che
 unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
 
+[[tool.ty.overrides]]
+include = ["tests/acceptance/**"]
+rules.dynamic-function-decorator-return = "ignore"
+
 [tool.pytest]
 # Offline by default: tests reach only loopback and Unix sockets.
 addopts = ["-ra", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
@@ -175,7 +184,12 @@ addopts = ["-ra", "--allow-hosts=127.0.0.1,::1", "--allow-unix-socket"]
 faulthandler_timeout = "300"
 faulthandler_exit_on_timeout = true
 filterwarnings = ["error"]
+markers = [
+  "wip: unimplemented acceptance specs",
+  "sla: service-level acceptance budgets",
+]
 strict = true
+pythonpath = ["."]
 testpaths = ["tests"]
 timeout = "60"
 

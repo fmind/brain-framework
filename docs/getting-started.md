@@ -111,8 +111,8 @@ Expected search output:
 Query (fts5): 2 result(s) for 'product page'
 
   projects/launch.md#decision  Launch site  [active, 2026-11-15]
-    Launch site Decision Ship one product page first (Website brief). Next actions [ ] Draft the hero copy.
-  workspace:brief  Website brief  [2026-11-10]
+    Decision Ship one product page first (Website brief). Next actions [ ] Draft the hero copy.
+  workspace:brief  Website brief  [2026-11-10, ~48 B]
     Start with one clear product page before signup.
 ```
 
@@ -140,8 +140,8 @@ Output:
 Review: brain  [STALE (1)]
   stale=1  open_tasks=1
 
-  REF                 REASONS                 DETAIL
-  projects/launch.md  newer_evidence          newer: workspace:brief
+  REF                 REASONS         DETAIL
+  projects/launch.md  newer_evidence  newer: workspace:brief
 ```
 
 !!! tip "Why this matters"
@@ -158,9 +158,12 @@ Brain Framework works with Claude Code, Codex, GitHub Copilot, Antigravity, Gemi
 - **From any other repository**: Export `BF_BRAIN="$HOME/brain"` (or keep your brain at `~/brain`) and install the [`/bf` skill](https://github.com/fmind/brain-framework/blob/main/skills/bf/SKILL.md):
 
 ```bash
-# Fetch the skill pinned to your installed bf release tag (recommended)
+# Fetch the skill and its loop reference pinned to your installed bf release tag (recommended)
+BF_TAG="v$(bf --version)"
 curl -fsSL --create-dirs -o ~/.agents/skills/bf/SKILL.md \
-  "https://raw.githubusercontent.com/fmind/brain-framework/refs/tags/v$(bf --version)/skills/bf/SKILL.md"
+  "https://raw.githubusercontent.com/fmind/brain-framework/refs/tags/${BF_TAG}/skills/bf/SKILL.md"
+curl -fsSL --create-dirs -o ~/.agents/skills/bf/references/loops.md \
+  "https://raw.githubusercontent.com/fmind/brain-framework/refs/tags/${BF_TAG}/skills/bf/references/loops.md"
 
 # Or install via the skills CLI
 npx skills add fmind/brain-framework --skill bf

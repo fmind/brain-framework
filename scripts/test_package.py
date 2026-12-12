@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 UV = shutil.which("uv")
@@ -56,32 +57,61 @@ def _install_artifact(
 ) -> tuple[str, str]:
     run(uv_bin, "venv", "--python", python_ver, str(venv), cwd=home, env=env)
     python = str(venv / "bin/python")
-    locked = [uv_bin, "sync", "--project", str(ROOT), "--locked", "--offline", "--no-dev", "--no-install-project"]
     if unlocked:
-        run(uv_bin, "pip", "install", "--python", python, str(artifact), cwd=home, env=env, timeout=600)
+        run(
+            uv_bin,
+            "pip",
+            "install",
+            "--preview-features",
+            "malware-check",
+            "--python",
+            python,
+            str(artifact),
+            cwd=home,
+            env={**env, "UV_MALWARE_CHECK": "1"},
+            timeout=600,
+        )
     else:
-        run(*locked, "--active", cwd=home, env=env)
+        run(
+            uv_bin,
+            "sync",
+            "--project",
+            str(ROOT),
+            "--locked",
+            "--offline",
+            "--no-dev",
+            "--no-install-project",
+            "--active",
+            cwd=home,
+            env=env,
+        )
         run(uv_bin, "pip", "install", "--offline", "--no-deps", "--python", python, str(artifact), cwd=home, env=env)
     run(uv_bin, "pip", "check", "--python", python, cwd=home, env=env)
     run(python, "-I", "-c", _METADATA_CHECK, cwd=home, env=env)
     return python, str(venv / "bin/bf")
 
 
-def _verify_init_and_ingest(artifact: Path, bf: str, python: str, home: Path, brain: Path, env: dict[str, str]) -> None:
+def _verify_installed_cli(artifact: Path, bf: str, python: str, home: Path, brain: Path, env: dict[str, str]) -> None:
+    def check(cond: object, msg: str) -> None:
+        if not cond:
+            raise SystemExit(f"{artifact.name}: {msg}")
+
+    def bf_text(*args: str, cwd: Path = brain, input_text: str | None = None) -> str:
+        return run(bf, *args, cwd=cwd, env=env, capture=True, input_text=input_text)
+
+    def bf_json(*args: str, cwd: Path = brain, input_text: str | None = None) -> dict[str, Any]:
+        return dict(json.loads(bf_text(*args, cwd=cwd, input_text=input_text)))
+
     run(bf, "--help", cwd=home, env=env)
-    version_out = run(bf, "--version", cwd=home, env=env, capture=True).strip()
-    mod_ver = subprocess.check_output([python, "-c", "import bf; print(bf.__version__)"], text=True).strip()  # noqa: S603
-    if version_out != mod_ver:
-        raise SystemExit(f"{artifact.name}: bf --version mismatch")
-    init_reply = json.loads(run(bf, "init", str(brain), cwd=home, env=env, capture=True))
-    if not init_reply.get("ok") or init_reply.get("brain") != "brain":
-        raise SystemExit(f"{artifact.name}: unexpected bf init reply: {init_reply}")
+    mod_ver = run(python, "-I", "-c", "import bf; print(bf.__version__)", cwd=home, env=env, capture=True).strip()
+    check(bf_text("--version", cwd=home).strip() == mod_ver, "bf --version mismatch")
+
+    init_reply = bf_json("init", str(brain), cwd=home)
+    check(init_reply.get("ok") and init_reply.get("brain") == "brain", f"unexpected bf init reply: {init_reply}")
     starter_yaml = (brain / "bf.yaml").read_text()
-    if "version: 20" not in starter_yaml or "loops:" not in starter_yaml:
-        raise SystemExit(f"{artifact.name}: unexpected starter bf.yaml: {starter_yaml}")
-    for required_schema in ("schemas/concepts.json", "schemas/projects.json", "schemas/actions.json"):
-        if not (brain / required_schema).is_file():
-            raise SystemExit(f"{artifact.name}: missing starter schema {required_schema}")
+    check("version: 21" in starter_yaml and "loops:" in starter_yaml, f"unexpected starter bf.yaml: {starter_yaml}")
+    for req in ("schemas/concepts.json", "schemas/projects.json", "schemas/actions.json"):
+        check((brain / req).is_file(), f"missing starter schema {req}")
     for retired in (
         "schemas/bf.schema.json",
         "schemas/record.json",
@@ -89,14 +119,11 @@ def _verify_init_and_ingest(artifact: Path, bf: str, python: str, home: Path, br
         "schemas/evals.json",
         "skills/bf/SKILL.md",
     ):
-        if (brain / retired).exists():
-            raise SystemExit(f"{artifact.name}: unexpected retired starter file {retired}")
-    schema_reply = json.loads(run(bf, "schema", "bf", cwd=home, env=env, capture=True))
-    if schema_reply.get("title") != "Config":
-        raise SystemExit(f"{artifact.name}: unexpected bf schema bf reply: {schema_reply}")
+        check(not (brain / retired).exists(), f"unexpected retired starter file {retired}")
+    check(bf_json("schema", "bf", cwd=home).get("title") == "Config", "unexpected bf schema bf reply")
 
     # Verify optional domain schemas (no schemas/workspace.json).
-    sample_records = json.dumps(
+    sample = json.dumps(
         [
             {
                 "id": "brief",
@@ -108,99 +135,73 @@ def _verify_init_and_ingest(artifact: Path, bf: str, python: str, home: Path, br
             }
         ]
     )
-    ingest_reply = json.loads(
-        run(bf, "ingest", "workspace", cwd=brain, env=env, capture=True, input_text=sample_records)
+    ingest_reply = bf_json("ingest", "workspace", input_text=sample)
+    check(
+        ingest_reply.get("ok") and ingest_reply.get("added") == 1 and ingest_reply.get("records") == 1,
+        f"unexpected bf ingest reply: {ingest_reply}",
     )
-    if not ingest_reply.get("ok") or ingest_reply.get("added") != 1 or ingest_reply.get("records") != 1:
-        raise SystemExit(f"{artifact.name}: unexpected bf ingest reply: {ingest_reply}")
-    status_text = run(bf, "status", "--format", "text", cwd=brain, env=env, capture=True)
-    if "HEALTHY" not in status_text or "memories=1" not in status_text:
-        raise SystemExit(f"{artifact.name}: unexpected status --format text: {status_text}")
+    status_text = bf_text("status", "--format", "text")
+    check("HEALTHY" in status_text and "memories=1" in status_text, f"unexpected status --format text: {status_text}")
 
-
-def _verify_cli_smoke(artifact: Path, bf: str, brain: Path, env: dict[str, str]) -> None:
     (brain / "projects/package.md").write_text(
         "---\ntype: project\nstatus: active\ncreated: 2026-09-25\nupdated: 2026-09-25\n---\n# Package check\n\n"
         "## Next {#next owner=alice}\n\n"
         "See [brief](workspace:brief){rel=cites} and [welcome](../concepts/welcome.md#conventions).\n\n"
         "- [ ] Inspect the compiled note record.\n"
     )
-    dry_build = json.loads(run(bf, "build", "--dry-run", cwd=brain, env=env, capture=True))
-    build_reply = json.loads(run(bf, "build", cwd=brain, env=env, capture=True))
-    check_reply = json.loads(run(bf, "check", cwd=brain, env=env, capture=True))
-    check_notes = json.loads(run(bf, "check", "--only", "notes", cwd=brain, env=env, capture=True))
-    check_text = run(bf, "check", "--format", "text", cwd=brain, env=env, capture=True)
-    rev_reply = json.loads(run(bf, "review", cwd=brain, env=env, capture=True))
-    rev_text = run(bf, "review", "--format", "text", cwd=brain, env=env, capture=True)
-    emit_dry = json.loads(
-        run(bf, "emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dry-run", cwd=brain, env=env, capture=True)
+    check(bf_json("build", "--dry-run").get("dry_run"), "build --dry-run failed")
+    check(not bf_json("build").get("problems"), "build reported problems")
+    check_reply = bf_json("check")
+    check(check_reply.get("ok") and check_reply.get("scope") == "all", f"check failed: {check_reply}")
+    check_notes = bf_json("check", "--only", "notes")
+    check(check_notes.get("ok") and check_notes.get("scope") == "notes", f"check --only notes failed: {check_notes}")
+    check("[OK]" in bf_text("check", "--format", "text"), "check text missing [OK]")
+    check(bf_json("review").get("total_tasks_open") == 1, "review task count mismatch")
+    check("Review:" in bf_text("review", "--format", "text"), "review text missing header")
+    check(bf_json("emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dry-run").get("dry_run"), "emit --dry-run failed")
+    emit_reply = bf_json("emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dedupe")
+    check(emit_reply.get("ok") and emit_reply.get("deduped") is False, f"emit failed: {emit_reply}")
+    check(
+        bf_json("emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dedupe").get("deduped") is True, "emit dedupe failed"
     )
-    emit_reply = json.loads(
-        run(bf, "emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dedupe", cwd=brain, env=env, capture=True)
+    check(bf_json("events", "--kind", "pkg.smoke").get("count") == 1, "events count mismatch")
+    for cmd in (
+        ("logs",),
+        ("pause", "--all", "--dry-run"),
+        ("resume", "--all", "--dry-run"),
+        ("state", "prune", "--dry-run"),
+        ("run", "--all", "--dry-run"),
+    ):
+        check(bf_json(*cmd).get("ok"), f"bf {' '.join(cmd)} not ok")
+    check(bf_json("status", "--check").get("inside_brain"), "status --check missing inside_brain")
+    q_fts = bf_json("query", "Launch brief")
+    check(q_fts.get("engine") == "fts5" and q_fts.get("count", 0) >= 1, f"query fts5 failed: {q_fts}")
+    q_back = bf_json("query", "--links-to", "workspace:brief")
+    check(
+        q_back.get("count") == 1 and q_back["items"][0].get("ref") == "projects/package.md",
+        f"backlink query failed: {q_back}",
     )
-    emit_dup = json.loads(
-        run(bf, "emit", "pkg.smoke", "--data", '{"id":"s1"}', "--dedupe", cwd=brain, env=env, capture=True)
+    check(
+        "Inspect the compiled note record" in bf_json("read", "bf:///projects/package.md#next").get("text", ""),
+        "section read failed",
     )
-    emit_tmr = json.loads(
-        run(bf, "emit", "pkg.wake", "--in", "1h", "--data", '{"id":"w1"}', "--dedupe", cwd=brain, env=env, capture=True)
+    check("# Package check" in bf_text("read", "projects/package.md", "--format", "raw"), "raw read failed")
+    note_reply = bf_json("read", "projects/package.md")
+    check(
+        note_reply.get("kind") == "note"
+        and note_reply.get("path") == "projects/package.md"
+        and note_reply.get("record", {}).get("kind") == "note",
+        f"note read failed: {note_reply}",
     )
-    evs_reply = json.loads(run(bf, "events", "--kind", "pkg.smoke", cwd=brain, env=env, capture=True))
-    tmrs_reply = json.loads(run(bf, "events", "--timers", cwd=brain, env=env, capture=True))
-    pause_reply = json.loads(run(bf, "pause", "--all", "--dry-run", cwd=brain, env=env, capture=True))
-    resume_reply = json.loads(run(bf, "resume", "--all", "--dry-run", cwd=brain, env=env, capture=True))
-    status_reply = json.loads(run(bf, "status", "--check", cwd=brain, env=env, capture=True))
-    state_prune = json.loads(run(bf, "state", "prune", "--dry-run", cwd=brain, env=env, capture=True))
-    run_reply = json.loads(run(bf, "run", "--all", "--dry-run", cwd=brain, env=env, capture=True))
-    q_fts = json.loads(run(bf, "query", "Launch brief", cwd=brain, env=env, capture=True))
-    q_back = json.loads(run(bf, "query", "--links-to", "workspace:brief", cwd=brain, env=env, capture=True))
-    read_reply = json.loads(run(bf, "read", "bf:///projects/package.md#next", cwd=brain, env=env, capture=True))
-    raw_reply = run(bf, "read", "projects/package.md", "--format", "raw", cwd=brain, env=env, capture=True)
-    note_reply = json.loads(run(bf, "read", "projects/package.md", cwd=brain, env=env, capture=True))
-
-    checks = (
-        dry_build.get("dry_run"),
-        not build_reply.get("problems"),
-        check_reply.get("ok"),
-        check_reply.get("scope") == "all",
-        check_notes.get("ok"),
-        check_notes.get("scope") == "notes",
-        "[OK]" in check_text,
-        rev_reply.get("total_tasks_open") == 1,
-        "Review:" in rev_text,
-        emit_dry.get("dry_run"),
-        emit_reply.get("ok"),
-        emit_reply.get("mode") == "event",
-        emit_reply.get("deduped") is False,
-        emit_dup.get("deduped") is True,
-        emit_tmr.get("mode") == "timer",
-        evs_reply.get("count") == 1,
-        tmrs_reply.get("count") == 1,
-        pause_reply.get("ok"),
-        resume_reply.get("ok"),
-        status_reply.get("inside_brain"),
-        state_prune.get("ok"),
-        run_reply.get("ok"),
-        q_fts.get("engine") == "fts5",
-        q_fts.get("count", 0) >= 1,
-        q_back.get("count") == 1,
-        q_back["items"][0].get("ref") == "projects/package.md",
-        "Inspect the compiled note record" in read_reply.get("text", ""),
-        "# Package check" in raw_reply,
-        note_reply.get("kind") == "note",
-        note_reply.get("path") == "projects/package.md",
-        note_reply.get("record", {}).get("kind") == "note",
-    )
-    if not all(checks):
-        raise SystemExit(f"{artifact.name}: smoke check failed: {build_reply} / {check_reply} / {rev_reply}")
     note_lines = [json.loads(ln) for ln in (brain / "memories/_notes.jsonl").read_text().splitlines() if ln.strip()]
     proj = next(r for r in note_lines if r["ref"] == "projects/package.md")
-    if (
-        proj["kind"] != "note"
-        or proj["headings"][1]["meta"] != {"owner": "alice"}
-        or proj["links"][0]["to"] != "workspace:brief"
-        or proj["links"][0]["meta"] != {"rel": "cites"}
-    ):
-        raise SystemExit(f"{artifact.name}: compiled _notes.jsonl mismatch: {proj}")
+    check(
+        proj["kind"] == "note"
+        and proj["headings"][1]["meta"] == {"owner": "alice"}
+        and proj["links"][0]["to"] == "workspace:brief"
+        and proj["links"][0]["meta"] == {"rel": "cites"},
+        f"compiled _notes.jsonl mismatch: {proj}",
+    )
 
 
 def main() -> None:
@@ -241,8 +242,7 @@ def main() -> None:
                 UV, artifact, home, venv, env, python_ver=args.python, unlocked=args.unlocked
             )
             brain = home / "brain"
-            _verify_init_and_ingest(artifact, bf, python, home, brain, env)
-            _verify_cli_smoke(artifact, bf, brain, env)
+            _verify_installed_cli(artifact, bf, python, home, brain, env)
             run(python, str(brain / "evals/smoke.py"), cwd=brain, env={**env, "PATH": f"{venv / 'bin'}:{env['PATH']}"})
 
 

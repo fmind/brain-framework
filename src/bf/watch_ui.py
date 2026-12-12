@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import shutil
 import sys
 import threading
 import time
@@ -40,11 +38,10 @@ class WatchOutput:
         self._corpus_cache: tuple[float, tuple[dict[str, int], list[str], bool, list[str], list[str]]] | None = None
         self._corpus_gen = 0
 
-        is_tty = sys.stdout.isatty()
-        term_dumb = os.environ.get("TERM", "") in {"", "dumb"}
-        self.use_live = fmt == "live" or (fmt == "auto" and is_tty and not term_dumb)
+        tty_ok = render_text.is_interactive_tty()
+        self.use_live = fmt == "live" or (fmt == "auto" and tty_ok)
         self.use_text = fmt == "text"
-        self.use_alt = self.use_live and is_tty and not term_dumb
+        self.use_alt = self.use_live and tty_ok
         default_color = render_text.stdout_color()
         self.use_color = (self.use_live or self.use_text) and (default_color if color is None else color)
         self.last_summary: dict[str, Any] = {
@@ -83,9 +80,9 @@ class WatchOutput:
                 "exit_code": self.last_summary.get("exit_code", 0),
             }
 
-    def current_brain(self) -> str:
-        with self._lock:
-            return str(self.last_summary["brain"])
+    def _pool_label(self, cfg: config.Config) -> str:
+        eff_p = cfg.effective_pools()
+        return ", ".join(f"{k}:{v}" for k, v in eff_p.items()) if len(eff_p) > 1 else f"{cfg.concurrency}w"
 
     def emit_event(self, brain_name: str, kind: str, payload: dict[str, Any]) -> None:
         ts, body = str(payload.get("time") or now_utc()), {"brain": brain_name, **payload}
@@ -142,26 +139,22 @@ class WatchOutput:
                 cached_tuple = None
         else:
             cached_tuple = cached[1]
-        eff_p = cur_cfg.effective_pools()
-        pool_lbl = ", ".join(f"{k}:{v}" for k, v in eff_p.items()) if len(eff_p) > 1 else f"{cur_cfg.concurrency}w"
         with suppress(*models.FAILURES):
             summary = status.status_summary(
                 self._store, include_loops=True, cfg=cur_cfg, check_inside=False, cached_corpus=cached_tuple
             )
             summary.pop("inside_brain", None)
-            cols, rows = shutil.get_terminal_size((100, 30)) if self.use_alt else (None, None)
-            frame = render.format_live_screen(
-                summary,
-                recent=recent_snap,
-                footer=f"Watching {cur_cfg.name} ({pool_lbl}) · Ctrl+C to stop",
-                color=self.use_color,
-                cols=cols,
-                rows=rows,
+            self.write_out(
+                render.live_frame_bytes(
+                    summary,
+                    tty=self.use_alt,
+                    recent=recent_snap,
+                    footer=f"Watching {cur_cfg.name} ({self._pool_label(cur_cfg)}) · Ctrl+C to stop",
+                    color=self.use_color,
+                )
             )
-            self.write_out(render.paint_frame(frame, tty=self.use_alt))
 
     def paint_startup(self, cfg: config.Config) -> None:
-        eff_pools = cfg.effective_pools()
         if self.use_live:
             if self.use_alt:
                 self.write_out(render.ALT_ENTER)
@@ -169,17 +162,14 @@ class WatchOutput:
         elif self.use_text:
             with suppress(Error):
                 st_txt = render.format_status_text(
-                    status.status_summary(self._store, include_loops=True), color=self.use_color
+                    status.status_summary(self._store, include_loops=True, cfg=cfg), color=self.use_color
                 )
-                pool_lbl = (
-                    ", ".join(f"{k}:{v}" for k, v in eff_pools.items()) if len(eff_pools) > 1 else f"{cfg.concurrency}w"
-                )
-                self.write_out(f"{st_txt}Watching {cfg.name} ({pool_lbl}) — Ctrl+C to stop\n".encode())
+                self.write_out(f"{st_txt}Watching {cfg.name} ({self._pool_label(cfg)}) — Ctrl+C to stop\n".encode())
         else:
             self.emit_event(
                 cfg.name,
                 "watch.started",
-                {"ok": True, "concurrency": cfg.concurrency, "pools": eff_pools, "loops": len(cfg.loops)},
+                {"ok": True, "concurrency": cfg.concurrency, "pools": cfg.effective_pools(), "loops": len(cfg.loops)},
             )
 
     def paint_stopped(self, brain_name: str) -> None:

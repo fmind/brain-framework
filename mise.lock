@@ -71,48 +71,6 @@ url = "https://github.com/dprint/dprint/releases/download/0.65.0/dprint-aarch64-
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/756773168"
 provenance = "github-attestations"
 
-[[tools."github:Fission-AI/OpenSpec"]]
-version = "2.2.0"
-backend = "github:Fission-AI/OpenSpec"
-specifiers = ["2.2.0"]
-
-[tools."github:Fission-AI/OpenSpec".options]
-asset_pattern = "openspec-linux-arm64.tar.gz"
-
-[tools."github:Fission-AI/OpenSpec"."platforms.linux-arm64"]
-checksum = "sha256:a3d3f4398579358816a4e6e6306a4dac998f81fa5b3292edaa1a478d4acdd0d7"
-url = "https://github.com/Fission-AI/OpenSpec/releases/download/v2.2.0/openspec-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/Fission-AI/OpenSpec/releases/assets/788665299"
-provenance = "github-attestations"
-
-[[tools."github:Fission-AI/OpenSpec"]]
-version = "2.2.0"
-backend = "github:Fission-AI/OpenSpec"
-specifiers = ["2.2.0"]
-
-[tools."github:Fission-AI/OpenSpec".options]
-asset_pattern = "openspec-linux-x64.tar.gz"
-
-[tools."github:Fission-AI/OpenSpec"."platforms.linux-x64"]
-checksum = "sha256:f91f0bc22ecd51279178bf91aaf6149ceba5b95dae9cc46f80f91fb14633e594"
-url = "https://github.com/Fission-AI/OpenSpec/releases/download/v2.2.0/openspec-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/Fission-AI/OpenSpec/releases/assets/788665487"
-provenance = "github-attestations"
-
-[[tools."github:Fission-AI/OpenSpec"]]
-version = "2.2.0"
-backend = "github:Fission-AI/OpenSpec"
-specifiers = ["2.2.0"]
-
-[tools."github:Fission-AI/OpenSpec".options]
-asset_pattern = "openspec-darwin-arm64.tar.gz"
-
-[tools."github:Fission-AI/OpenSpec"."platforms.macos-arm64"]
-checksum = "sha256:d46a773862f31c317f221e52045767fd132c87cf839b800e6728e975b2a5842a"
-url = "https://github.com/Fission-AI/OpenSpec/releases/download/v2.2.0/openspec-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/Fission-AI/OpenSpec/releases/assets/788665295"
-provenance = "github-attestations"
-
 [[tools.jactionlint]]
 version = "2.6.0"
 backend = "packslip:github.com/jdx/jactionlint"

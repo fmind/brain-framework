@@ -1,6 +1,6 @@
 # :schema https://mise.jdx.dev/schema/mise.json
 # Docs: https://mise.jdx.dev/configuration.html
-min_version = "2026.11.14"
+min_version = "2026.12.3"
 
 [tools]
 betterleaks = "1.10.1"
@@ -13,10 +13,6 @@ python = "3.14.10"
 shellcheck = "0.11.0"
 typos = "1.52.2"
 "aqua:astral-sh/uv" = "0.13.10"
-
-[tools."github:Fission-AI/OpenSpec"]
-version = "2.2.0"
-platforms = { linux-arm64 = { asset_pattern = "openspec-linux-arm64.tar.gz" }, linux-x64 = { asset_pattern = "openspec-linux-x64.tar.gz" }, macos-arm64 = { asset_pattern = "openspec-darwin-arm64.tar.gz" } }
 
 [settings]
 aqua.cosign = true
@@ -38,13 +34,10 @@ run_auto_install = false
 [task_config]
 dir = "{{config_root}}"
 
-[env]
-OPENSPEC_TELEMETRY = "0"
-
 [tasks.all]
 alias = "a"
-description = "Check, test, and build without rewriting source files"
-run = ["mise run check", "mise run test", "mise run build"]
+description = "Check, test (unit + acceptance), and build without rewriting source files"
+run = ["mise run check", "mise run test", "mise run test:acceptance", "mise run build"]
 
 [tasks.build]
 alias = "b"
@@ -69,7 +62,6 @@ depends = [
   "check:lint",
   "check:schema",
   "check:shell",
-  "check:specs",
   "check:tasks",
   "check:types",
   "check:typos",
@@ -97,6 +89,7 @@ run = "uv run --locked deptry ."
 
 [tasks."check:docs"]
 description = "Build strict documentation and check rendered links and anchors"
+wait_for = ["check:leaks"]
 run = [
   "uv run --locked zensical build --clean --strict",
   'lychee --offline --include-fragments --index-files index.html --root-dir "$PWD/site" --no-progress "site/brain-framework/**/*.html"',
@@ -133,7 +126,8 @@ run = "betterleaks git --staged --redact=100 --verbose --no-banner"
 [tasks."check:links"]
 description = "Check repository Markdown links and anchors; check:docs owns documentation links"
 # Custom sensor refs and `bf://` URIs are validated by `tests/test_examples.py`.
-run = "lychee --offline --include-fragments --no-progress --hidden --extensions md --exclude-path '(^|/)docs/' --exclude-path '(^|/)openspec/changes/archive/' --exclude '^(bf|issues|workspace):' ."
+shell = "sh -c"
+run = "lychee --offline --include-fragments --no-progress --hidden --extensions md --exclude-path '(^|/)docs/' --exclude '^(bf|issues|workspace):' ."
 
 [tasks."check:lint"]
 alias = "cl"
@@ -147,10 +141,6 @@ run = "uv run --locked python scripts/schemas.py"
 [tasks."check:shell"]
 description = "Lint the release shell scripts"
 run = "shellcheck -S warning scripts/*.sh"
-
-[tasks."check:specs"]
-description = "Validate OpenSpec specs, active changes, and archived tasks strictly"
-run = ["openspec validate --all --strict --no-interactive", "openspec validate --archived --strict --no-interactive"]
 
 [tasks."check:tasks"]
 description = "Validate repository task, lockfile, and Git hook definitions"
@@ -186,6 +176,7 @@ run = "dprint fmt --allow-no-files"
 
 [tasks."format:python"]
 description = "Sort imports and format Python sources, or only the given files"
+shell = "sh -c"
 usage = 'arg "[files]..." default="."'
 run = '''
 set -eu
@@ -213,8 +204,18 @@ run = "uv run --locked zensical serve"
 
 [tasks.test]
 alias = "t"
-description = "Run isolated tests with branch coverage"
+description = "Run offline unit tests isolated from acceptance specs with branch coverage"
 # Tests pin UTC themselves; the variable also covers Python builds without time.tzset.
 env.TZ = "UTC"
 # Cap workers at 8 to avoid cold-interpreter thrashing on shared hosts.
-run = "uv run --locked pytest -q --numprocesses=auto --maxprocesses=8 --cov --cov-report=term-missing:skip-covered"
+run = "uv run --locked pytest -q --ignore=tests/acceptance --numprocesses=auto --maxprocesses=8 --cov --cov-report=term-missing:skip-covered"
+
+[tasks."test:acceptance"]
+description = "Run implemented offline black-box acceptance specs"
+env.TZ = "UTC"
+run = 'uv run --locked pytest -q --numprocesses=auto --maxprocesses=8 -m "not wip" tests/acceptance'
+
+[tasks."report:acceptance"]
+description = "Run acceptance specs, sanitize, scan with betterleaks, and export Markdown"
+env.TZ = "UTC"
+run = "uv run --locked python tests/acceptance/report_acceptance.py"

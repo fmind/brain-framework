@@ -42,10 +42,6 @@ class _KeyError(ValueError):
         self.problem_mark = mark
 
 
-class _YamlLimitError(Error):
-    """Single-pass YAML anchor, depth, or node-count violation."""
-
-
 def _mapping(loader: SafeConstructor, node: MappingNode) -> dict[str, object]:
     out: dict[str, object] = {}
     for key_node, val_node in node.value:
@@ -79,15 +75,15 @@ def _step_compose(loader: Any, ev: Any, stack: list[list[Any]], nodes: int) -> t
     import yaml.composer
 
     if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None):
-        raise _YamlLimitError("YAML anchors and aliases are not supported")
+        raise Error("YAML anchors and aliases are not supported")
     if isinstance(ev, yaml.ScalarEvent):
         if (nodes := nodes + 1) > _MAX_NODES:
-            raise _YamlLimitError("YAML structure exceeds its limit")
+            raise Error("YAML structure exceeds its limit")
         tag = _resolve_tag(loader, ev, yaml.ScalarNode, ev.value)
         return _attach_node(stack, yaml.ScalarNode(tag, ev.value, ev.start_mark, ev.end_mark, style=ev.style)), nodes
     if isinstance(ev, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
         if (nodes := nodes + 1) > _MAX_NODES or len(stack) + 1 > _MAX_DEPTH:
-            raise _YamlLimitError("YAML structure exceeds its limit")
+            raise Error("YAML structure exceeds its limit")
         is_seq = isinstance(ev, yaml.SequenceStartEvent)
         node_cls = yaml.SequenceNode if is_seq else yaml.MappingNode
         tag = _resolve_tag(loader, ev, node_cls, None)
@@ -106,9 +102,7 @@ def _compose_strict_document(loader: Any) -> Node | None:
     import yaml
     import yaml.composer
 
-    ev = loader.get_event()  # StreamStartEvent
-    if isinstance(ev, yaml.StreamEndEvent):
-        return None
+    loader.get_event()  # StreamStartEvent
     ev = loader.get_event()
     if isinstance(ev, yaml.StreamEndEvent):
         return None
@@ -137,8 +131,7 @@ def _strict_loader() -> type[Any]:
     base: type[Any] = getattr(yaml, "CSafeLoader", None) or yaml.SafeLoader
 
     class _StrictLoader(base):  # type: ignore[valid-type, misc]
-        def compose_strict_document(self) -> Node | None:
-            return _compose_strict_document(self)
+        pass
 
     _StrictLoader.yaml_implicit_resolvers = {}
     for tag, pat, first in _CORE:
@@ -160,7 +153,7 @@ def yaml_object(data: bytes, name: str = "", *, line: int = 1) -> dict[str, obje
         data.decode("utf-8")
         loader = _strict_loader()(data)
         try:
-            node = loader.compose_strict_document()
+            node = _compose_strict_document(loader)
             val = loader.construct_document(node) if node is not None else None
         finally:
             loader.dispose()

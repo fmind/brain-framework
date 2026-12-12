@@ -4,23 +4,22 @@ from __future__ import annotations
 
 import os
 import select
+import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import closing, suppress
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
 
 from bf import config, models
-from bf.models import MAX_BATCH, Error, encode
-from bf.proc_io import LineHook as _LineHook
-from bf.proc_io import drain_tail as drain_tail
-from bf.proc_io import start_fd_thread, write_stdin_fd
-from bf.proc_io import stop_proc as stop_proc
+from bf.models import MAX_BATCH, Error, terminal
 from bf.storage import Store, private_dir, relative
+
+type LineHook = Callable[[bytes], str | None]
 
 
 class StopFlag(Protocol):
@@ -49,37 +48,271 @@ _ENV_ALLOWLIST = (
     "CURL_CA_BUNDLE",
     *(f"XDG_{k}_HOME" for k in _S_XDG),
     "XDG_RUNTIME_DIR",
-    *(p for k in ("HTTP", "HTTPS", "NO", "ALL") for p in (f"{k}_PROXY", f"{k.lower()}_proxy")),
+    *sorted(_PROXY_ENV_KEYS),
 )
 
 
-def _read_stdout_fd(
-    dup_fd: int, buf: bytearray, lock: threading.Lock, ov_ev: threading.Event, stop_ev: threading.Event
-) -> None:
+def _trim_incomplete_utf8(raw_prefix: bytes) -> bytes:
+    end = len(raw_prefix)
+    for back in range(1, min(4, end) + 1):
+        b = raw_prefix[end - back]
+        if (b & 0xC0) != 0x80:
+            expected = 1 if b < 0x80 else (2 if b < 0xE0 else (3 if b < 0xF0 else 4))
+            if back < expected:
+                end -= back
+            break
+    return raw_prefix[:end]
+
+
+def _iter_fd_chunks(
+    dup_fd: int | None, chunk_size: int, stop_ev: threading.Event | None, *, stream: IO[bytes] | None = None
+) -> Generator[bytes]:
+    """Yield chunks from `dup_fd` (polling until `stop_ev` drains) or fallback `stream`, closing `dup_fd` on exit."""
     poller: select.poll | None = None
-    with suppress(OSError, ValueError):
-        poller = select.poll()
-        poller.register(dup_fd, select.POLLIN)
+    if dup_fd is not None:
+        with suppress(OSError, ValueError):
+            poller = select.poll()
+            poller.register(dup_fd, select.POLLIN)
     try:
         while True:
-            done = stop_ev.is_set()
+            done = bool(stop_ev and stop_ev.is_set())
             if poller is not None and not poller.poll(0 if done else 200):
                 if done:
                     break
                 continue
-            chunk = os.read(dup_fd, 65536)
+            chunk = os.read(dup_fd, chunk_size) if dup_fd is not None else (stream.read(chunk_size) if stream else b"")
             if not chunk:
                 break
-            with lock:
-                if len(buf) + len(chunk) > MAX_BATCH:
-                    ov_ev.set()
-                    return
-                buf.extend(chunk)
+            yield chunk
+    except (OSError, ValueError):
+        pass
+    finally:
+        if dup_fd is not None:
+            with suppress(OSError):
+                os.close(dup_fd)
+
+
+def _start_fd_thread(dup_fd: int | None, target: Callable[..., None], *args: Any) -> threading.Thread:
+    """Start a daemon thread owning `dup_fd`, closing `dup_fd` if thread creation fails."""
+    t = threading.Thread(target=target, args=(dup_fd, *args), daemon=True)
+    try:
+        t.start()
+    except BaseException:
+        if dup_fd is not None:
+            with suppress(OSError):
+                os.close(dup_fd)
+        raise
+    return t
+
+
+class _TailDrainer:
+    def __init__(
+        self,
+        stream: IO[bytes],
+        limit: int,
+        stop: threading.Event | None,
+        on_line: LineHook | None,
+        secrets: Iterable[str],
+    ) -> None:
+        self._stream = stream
+        self._limit = limit
+        self._stop = stop
+        self._on_line = on_line
+        self._buf = bytearray()
+        self._buf_lock = threading.Lock()
+        self._secrets = models.normalize_secrets(secrets)
+        self._keep_chars = max(8192, max((len(s) for s in self._secrets), default=0))
+        self._pem = models.PemFilter()
+        self._pending = bytearray()
+        self._dropping = False
+        self._drop_tail = b""
+
+    def _append_redacted(self, raw_line: bytes) -> None:
+        if not raw_line.strip():
+            return
+        safe_text: str | None = None
+        if self._on_line is not None:
+            with suppress(*models.FAILURES):
+                safe_text = self._on_line(raw_line)
+        if safe_text is None:
+            safe_text = models.redact_secrets(raw_line.decode("utf-8", "replace").strip(), secrets=self._secrets)
+        if not safe_text:
+            return
+        chunk = (safe_text + "\n").encode("utf-8", "replace")
+        with self._buf_lock:
+            self._buf.extend(chunk)
+            if len(self._buf) > self._limit * 2:
+                del self._buf[: -self._limit]
+
+    def _emit_line(self, raw: bytes, *, oversized: bool = False) -> None:
+        raw_text = (_trim_incomplete_utf8(raw) if oversized else raw).decode("utf-8", "replace")
+        action = self._pem.filter_line(raw_text, len(raw), oversized=oversized)
+        if action == "redact":
+            self._append_redacted(b"[REDACTED]")
+        elif action == "pass":
+            if oversized:
+                prefix = models.redact_truncated_prefix(raw_text, self._keep_chars, secrets=self._secrets)
+                self._append_redacted((f"{prefix} [truncated]" if prefix else "[truncated]").encode("utf-8"))
+            else:
+                self._append_redacted(raw)
+
+    def _scan_dropped(self, raw_chunk: bytes) -> None:
+        if self._pem.scan_dropped(raw_chunk.decode("utf-8", "replace")):
+            self._append_redacted(b"[REDACTED]")
+
+    def _consume_dropping(self) -> bool:
+        nl = self._pending.find(b"\n")
+        if nl == -1:
+            scan_bytes = self._drop_tail + bytes(self._pending)
+            self._scan_dropped(scan_bytes)
+            self._drop_tail = scan_bytes[-160:]
+            self._pending.clear()
+            return True
+        self._scan_dropped(self._drop_tail + bytes(self._pending[:nl]))
+        self._drop_tail = b""
+        del self._pending[: nl + 1]
+        self._dropping = False
+        return False
+
+    def _process_chunk(self, chunk: bytes) -> None:
+        self._pending.extend(chunk)
+        if self._dropping and self._consume_dropping():
+            return
+        while (nl := self._pending.find(b"\n")) != -1:
+            if nl >= 65536:
+                self._emit_line(bytes(self._pending[:65536]), oversized=True)
+                self._scan_dropped(bytes(self._pending[65536 - 160 : nl]))
+            else:
+                self._emit_line(bytes(self._pending[:nl]))
+            del self._pending[: nl + 1]
+        if len(self._pending) >= 65536:
+            # Redact the 64 KiB prefix and scan discarded bytes so PEM blocks stay redacted.
+            self._emit_line(bytes(self._pending[:65536]), oversized=True)
+            self._drop_tail = bytes(self._pending[65536 - 160 :])
+            self._scan_dropped(self._drop_tail)
+            self._drop_tail = self._drop_tail[-160:]
+            self._pending.clear()
+            self._dropping = True
+
+    def run(self, dup_fd: int | None) -> None:
+        with closing(_iter_fd_chunks(dup_fd, 8192, self._stop, stream=self._stream)) as chunks:
+            for chunk in chunks:
+                self._process_chunk(chunk)
+        if self._pending and not self._dropping:
+            self._emit_line(bytes(self._pending))
+            self._pending.clear()
+        with self._buf_lock:
+            del self._buf[: max(0, len(self._buf) - self._limit)]
+
+    def snapshot(self) -> str:
+        with self._buf_lock:
+            return bytes(self._buf[-self._limit :]).decode("utf-8", "replace").strip()
+
+
+def drain_tail(
+    stream: IO[bytes],
+    limit: int,
+    stop: threading.Event | None = None,
+    *,
+    on_line: LineHook | None = None,
+    secrets: Iterable[str] = (),
+) -> tuple[threading.Thread, Callable[[], str]]:
+    """Drain a duplicated OS fd of `stream`, redacting lines incrementally before retaining the last `limit` bytes.
+
+    Duplicating the fd eliminates fd-reuse races when `Popen.__exit__` closes the parent pipe after join timeouts,
+    and redacting before buffer eviction eliminates boundary-truncation secret leaks.
+    """
+    dup_fd: int | None = None
+    with suppress(OSError, ValueError):
+        dup_fd = os.dup(stream.fileno())
+    drainer = _TailDrainer(stream, limit, stop, on_line, secrets)
+    return _start_fd_thread(dup_fd, drainer.run), drainer.snapshot
+
+
+def _wait_unreaped(pid: int, timeout_s: float) -> Literal["exited", "reaped", "timeout", "unsupported"]:
+    """Wait up to `timeout_s` for child `pid` to exit without reaping it (keeps PID pinned for safe `killpg`)."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    waitid = getattr(os, "waitid", None)
+    if waitid is None:
+        return "unsupported"
+    flags = os.WEXITED | os.WNOWAIT | os.WNOHANG
+    while True:
+        try:
+            if waitid(os.P_PID, pid, flags) is not None:
+                return "exited"
+        except ChildProcessError:
+            return "reaped"
+        except OSError:
+            return "unsupported"
+        if (rem := deadline - time.monotonic()) <= 0:
+            return "timeout"
+        time.sleep(min(0.02, rem))
+
+
+def stop_proc(proc: subprocess.Popen[bytes], wait: float = 2.0) -> int:
+    """Terminate a subprocess process group (`SIGTERM`, then `SIGKILL` after `wait`s, cleaning surviving grandchildren)."""
+    if proc.poll() is not None:
+        return proc.returncode
+    with suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    state = _wait_unreaped(proc.pid, wait)
+    if state == "exited":
+        # Process leader exited while PID is still unreaped; SIGKILL any orphaned grandchildren in its pgrp.
+        with suppress(OSError):
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGKILL)
+    elif state == "unsupported":
+        try:
+            return proc.wait(timeout=max(0.0, wait))
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                with suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+    elif state == "timeout" and proc.poll() is None:
+        with suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with suppress(OSError, subprocess.TimeoutExpired):
+        return proc.wait(timeout=2.0)
+    return -1 if proc.returncode is None else proc.returncode
+
+
+def _write_stdin_fd(dup_fd: int, data: bytes, stop_ev: threading.Event) -> None:
+    poller: select.poll | None = None
+    with suppress(OSError, ValueError):
+        os.set_blocking(dup_fd, False)
+        poller = select.poll()
+        poller.register(dup_fd, select.POLLOUT)
+    try:
+        view = memoryview(data)
+        off, total = 0, len(view)
+        while off < total and not stop_ev.is_set():
+            if poller is not None and not poller.poll(200):
+                continue
+            try:
+                written = os.write(dup_fd, view[off : off + 65536])
+            except BlockingIOError:
+                continue
+            if written <= 0:
+                break
+            off += written
     except (OSError, ValueError):
         pass
     finally:
         with suppress(OSError):
             os.close(dup_fd)
+
+
+def _read_stdout_fd(
+    dup_fd: int, buf: bytearray, lock: threading.Lock, ov_ev: threading.Event, stop_ev: threading.Event
+) -> None:
+    with closing(_iter_fd_chunks(dup_fd, 65536, stop_ev)) as chunks:
+        for chunk in chunks:
+            with lock:
+                if len(buf) + len(chunk) > MAX_BATCH:
+                    ov_ev.set()
+                    return
+                buf.extend(chunk)
 
 
 def _wait_for_proc(
@@ -112,7 +345,7 @@ def exec_argv(
     timeout: int,
     stdin_data: bytes | None = None,
     stop_event: StopFlag | None = None,
-    on_stderr_line: _LineHook | None = None,
+    on_stderr_line: LineHook | None = None,
     secrets: Iterable[str] = (),
 ) -> tuple[int, bytes, str]:
     """Run literal `argv` in a dedicated process group with optional stdin, bounded stdio, and clean teardown."""
@@ -146,11 +379,11 @@ def exec_argv(
                 in_dup = os.dup(proc.stdin.fileno())
                 proc.stdin.close()
                 proc.stdin = None
-                in_t = start_fd_thread(in_dup, write_stdin_fd, stdin_data, io_stop)
+                in_t = _start_fd_thread(in_dup, _write_stdin_fd, stdin_data, io_stop)
             if proc.stderr is not None:
                 err_t, err_snap = drain_tail(proc.stderr, 65536, io_stop, on_line=on_stderr_line, secrets=secrets)
             if proc.stdout is not None:
-                out_t = start_fd_thread(
+                out_t = _start_fd_thread(
                     os.dup(proc.stdout.fileno()), _read_stdout_fd, out_buf, out_lock, ov_ev, io_stop
                 )
             rc, early = _wait_for_proc(proc, deadline, timeout, stop_event, ov_ev, ov_msg)
@@ -177,10 +410,9 @@ def _resolve_unit_argv(
     extra_args: Sequence[str],
 ) -> list[str]:
     is_self_bf = bool(base_argv and base_argv[0] == "bf")
-    if not is_self_bf:
-        config.validate_loop_scripts(store, [*base_argv, *extra_args], name)
+    config.validate_loop_scripts(store, [*base_argv, *extra_args], name)
     argv = [models.PLACEHOLDER_RE.sub(lambda m: tokens.get(m[1], m[0]), tok) for tok in base_argv]
-    if not is_self_bf and argv != list(base_argv):
+    if argv != list(base_argv):
         config.validate_loop_scripts(store, argv, name)
     if is_self_bf:
         argv = [sys.executable, "-P", "-E", "-m", "bf", *argv[1:]]
@@ -200,39 +432,29 @@ def _collect_proxy_secrets(val: str, secret_vals: list[str]) -> None:
                 secret_vals.append(unq)
 
 
-def find_missing_env_from(store: Store, unit_env_from: Sequence[str]) -> list[str]:
-    """Return sorted `env_from` keys absent from both `.env` and the host environment (never returning values)."""
-    allowed_keys = tuple(dict.fromkeys(unit_env_from))
-    if not allowed_keys:
-        return []
-    dotenv = config.load_dotenv(store)
-    return sorted(
-        key
-        for key in allowed_keys
-        if not config.is_blocked_env_key(key) and key not in dotenv and os.environ.get(key) is None
-    )
-
-
-def _apply_env_from(store: Store, unit_env_from: Sequence[str], env: dict[str, str], secret_vals: list[str]) -> None:
+def _resolve_env_from(store: Store, unit_env_from: Sequence[str]) -> tuple[dict[str, str], list[str]]:
     # Precedence: private .env > host env > bf.yaml env.
     allowed_keys = tuple(dict.fromkeys(unit_env_from))
-    dotenv = config.load_dotenv(store) if allowed_keys else {}
+    if not allowed_keys:
+        return {}, []
+    dotenv = config.load_dotenv(store)
+    found: dict[str, str] = {}
+    missing: list[str] = []
     for key in allowed_keys:
         if config.is_blocked_env_key(key):
             continue
         if key in dotenv:
-            env[key] = dotenv[key]
-            if len(dotenv[key]) >= 8:
-                secret_vals.append(dotenv[key])
+            found[key] = dotenv[key]
         elif (host_val := os.environ.get(key)) is not None:
-            env[key] = host_val
-            if len(host_val) >= 8:
-                secret_vals.append(host_val)
+            found[key] = host_val
+        else:
+            missing.append(key)
+    return found, sorted(missing)
 
 
-def _sanitize_host_path(raw_path: str) -> str:
-    """Drop empty or relative segments from inherited `PATH` so `cwd` never hijacks bare executables."""
-    return os.pathsep.join(entry for entry in raw_path.split(os.pathsep) if entry and Path(entry).is_absolute())
+def find_missing_env_from(store: Store, unit_env_from: Sequence[str]) -> list[str]:
+    """Return sorted `env_from` keys absent from both `.env` and the host environment (never returning values)."""
+    return _resolve_env_from(store, unit_env_from)[1]
 
 
 def _build_unit_env(
@@ -246,8 +468,9 @@ def _build_unit_env(
     for key in _ENV_ALLOWLIST:
         if val := os.environ.get(key):
             if key == "PATH":
-                if cleaned_path := _sanitize_host_path(val):
-                    env[key] = cleaned_path
+                # Drop empty or relative segments from inherited PATH so cwd never hijacks bare executables.
+                if cleaned := os.pathsep.join(p for p in val.split(os.pathsep) if p and Path(p).is_absolute()):
+                    env[key] = cleaned
                 continue
             env[key] = val
             if key in _PROXY_ENV_KEYS:
@@ -262,7 +485,9 @@ def _build_unit_env(
                 else:
                     env[k] = v
 
-    _apply_env_from(store, unit_env_from, env, secret_vals)
+    found, _ = _resolve_env_from(store, unit_env_from)
+    env.update(found)
+    secret_vals.extend(val for val in found.values() if len(val) >= 8)
     return env, tuple(dict.fromkeys(secret_vals))
 
 
@@ -285,27 +510,20 @@ def prepare_unit(
 ) -> tuple[list[str], dict[str, str], bytes | None, tuple[str, ...]]:
     """Resolve `argv`, build least-privilege `env` + `BF_*`, encode events-only `stdin` JSONL, and return secret values."""
     effective_end = end_iso or start_iso
-    if create_state:
-        state_root = private_dir(store, ".bf", "state").root
+    try:
+        state_root = private_dir(store, ".bf", "state", create=create_state).root
         with suppress(FileNotFoundError):
             private_dir(store, ".bf", "state", name, create=False)
-    else:
-        try:
-            state_root = private_dir(store, ".bf", "state", create=False).root
-            with suppress(FileNotFoundError):
-                private_dir(store, ".bf", "state", name, create=False)
-        except FileNotFoundError:
-            state_root = store.root / ".bf" / "state"
+    except FileNotFoundError:
+        state_root = store.root / ".bf" / "state"
     state_dir = str(state_root / name)
-    stdin_bytes = b"".join(encode(ev) for ev in events) if events else None
+    stdin_bytes = b"".join(terminal(ev) for ev in events) if events else None
     tokens = {
         "brain": str(store.root),
         "loop": name,
         "state": state_dir,
         "start": start_iso,
         "end": effective_end,
-        "trigger": trigger,
-        "run": run_id,
     }
     argv = _resolve_unit_argv(store, name, base_argv, tokens, extra_args)
     env, secret_vals = _build_unit_env(store, base_env, unit_env, unit_env_from)

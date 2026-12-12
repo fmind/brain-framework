@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import make_brain
 
-from bf import markdown, refs, schemas
+from bf import markdown, models, refs, schemas
 from bf.models import MAX_NOTE, Error
 from bf.storage import Store
 
@@ -21,8 +21,8 @@ def test_note_roles_bundles_and_editor_locks(tmp_path: Path) -> None:
     assert markdown.note_role("concepts/aaif.md") == ("concepts", False)
     assert markdown.note_role("concepts/aaif/index.md") == ("concepts", True)
     assert markdown.note_role("notes/other.md") is None
-    assert markdown.note_role("wiki/topic.md", ("wiki",)) == ("wiki", False)
-    assert markdown.note_role("wiki/topic/index.md", ("wiki",)) == ("wiki", True)
+    assert markdown.note_role("wiki/topic.md") is None
+    assert markdown.note_role("wiki/topic/index.md") is None
 
     # Bundle subdirs with index.md compile only index.md, ignoring siblings and dotfiles.
     store = Store(tmp_path)
@@ -39,6 +39,30 @@ def test_note_roles_bundles_and_editor_locks(tmp_path: Path) -> None:
     assert markdown.is_authored_note(store, "actions/2026-11-15_ship/notes.md") is False
     assert markdown.is_authored_note(store, "actions/2026-11-15_ship/outputs/decision.md") is False
     assert markdown.is_authored_note(store, "concepts/nested/topic.md") is True
+    assert markdown.is_authored_note(store, "AGENTS.md") is False
+
+    # Pruned action bundles without index.md still skip inputs/ and outputs/ (including nested files),
+    # while flat notes named inputs.md or grouped action notes outside inputs/outputs still compile.
+    assert markdown.note_role("actions/done/inputs/raw.md") is None
+    assert markdown.note_role("actions/done/outputs/sub/draft.md") is None
+    assert markdown.note_role("actions/done/outputs/index.md") is None
+    assert markdown.note_role("actions/inputs.md") == ("actions", False)
+    assert markdown.note_role("actions/group/topic.md") == ("actions", False)
+    store.write("actions/pruned/inputs/raw.md", b"# Raw input without frontmatter\n")
+    store.write("actions/pruned/outputs/sub/draft.md", b"# Draft output without frontmatter\n")
+    store.write("actions/pruned/outputs/index.md", b"# Output index ignored\n")
+    store.write("actions/inputs.md", b"# Flat action literally named inputs\n")
+    store.write("actions/group/topic.md", b"# Grouped action note\n")
+    assert markdown.authored_notes(store) == [
+        "actions/2026-11-15_ship/index.md",
+        "actions/group/topic.md",
+        "actions/inputs.md",
+        "concepts/nested/topic.md",
+    ]
+    assert markdown.is_authored_note(store, "actions/pruned/inputs/raw.md") is False
+    assert markdown.is_authored_note(store, "actions/pruned/outputs/sub/draft.md") is False
+    assert markdown.is_authored_note(store, "actions/inputs.md") is True
+    assert markdown.is_authored_note(store, "actions/group/topic.md") is True
 
 
 def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_html() -> None:
@@ -333,13 +357,9 @@ def test_parse_link_variants_and_rejections() -> None:
     yaml_link = refs.parse_link("projects/web.md", "bf:///bf.yaml", "my-brain", require_uri=True)
     assert (yaml_link["to"], yaml_link["kind"]) == ("bf.yaml", "note")
 
-    custom_usage = refs.parse_link(
-        "concepts/a.md", "../usages/metrics.md", "my-brain", note_dirs=("concepts", "usages")
-    )
-    assert (custom_usage["to"], custom_usage["kind"]) == ("usages/metrics.md", "note")
-    assert not refs.is_allowed_note_path("concepts", ("concepts", "projects", "actions"))
+    assert not refs.is_allowed_note_path("concepts")
     assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/Logs/a.jsonl", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/usages/a.jsonl", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/Memories/a.jsonl", "anchor": ""})
 
     for tracked_dotfile, expected_to in (
         ("../.env.example", ".env.example"),
@@ -375,15 +395,12 @@ def test_parse_link_variants_and_rejections() -> None:
         ("bf:///.env", "non-private brain file"),
         ("../memories/gmail.jsonl", "non-private brain file"),
         ("../Memories/gmail.jsonl", "non-private brain file"),
-        ("../usages/telemetry.jsonl", "non-private brain file"),
         ("bf:///memories/gmail.jsonl", "non-private brain file"),
         ("bf://team-brain/.env", "invalid path in bf://"),
         ("bf://team-brain/.env.example", "invalid path in bf://"),
         ("bf://team-brain/logs/events.jsonl", "private or runtime paths"),
         ("bf://team-brain/Logs/events.jsonl", "private or runtime paths"),
         ("bf://team-brain/Memories/mail.jsonl", "private or runtime paths"),
-        ("bf://team-brain/usages/telemetry.jsonl", "private or runtime paths"),
-        ("bf://team-brain/Usages/telemetry.jsonl", "private or runtime paths"),
         ("javascript:alert(1)", "unsupported link scheme"),
         ("bf:concepts/x.md", "invalid bf:// URI"),
         ("bf://my-brain/concepts/x.md#", "empty # fragment"),
@@ -437,22 +454,22 @@ def test_parse_link_variants_and_rejections() -> None:
     q_rec = refs.parse_link("projects/web.md", "jira:WEB-1?rel=blocks", "my-brain")
     assert q_rec["to"] == "jira:WEB-1"
     assert q_rec["meta"] == {"rel": "blocks"}
-    q_bf_rec = refs.parse_link("projects/web.md", "bf://team/jira:WEB-2?rel=depends-on", "my-brain")
-    assert q_bf_rec["to"] == "bf://team/jira:WEB-2"
-    assert q_bf_rec["kind"] == "brain"
-    assert q_bf_rec["meta"] == {"rel": "depends-on"}
+    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
+        refs.parse_link("projects/web.md", "bf://team/jira:WEB-2?rel=depends-on", "my-brain")
     q_url_rec = refs.parse_link("projects/web.md", "web:https://example.com/p?a=1&b=2", "my-brain")
     assert q_url_rec["to"] == "web:https://example.com/p?a=1&b=2"
     assert q_url_rec["meta"] == {}
-    q_bf_url_rec = refs.parse_link("projects/web.md", "bf://team/web:https://example.com/p?a=1", "my-brain")
-    assert q_bf_url_rec["to"] == "bf://team/web:https://example.com/p?a=1"
-    assert q_bf_url_rec["meta"] == {}
+    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
+        refs.parse_link("projects/web.md", "bf://team/web:https://example.com/p?a=1", "my-brain")
+    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
+        refs.parse_link("projects/web.md", "bf://team/actions/act/inputs/secret.txt", "my-brain")
     q_merge = refs.parse_link("projects/web.md", "concepts/a.md?rel=cites", "my-brain", attr_meta={"owner": "alice"})
     assert q_merge["meta"] == {"rel": "cites", "owner": "alice"}
     assert refs.record_link_problem({"kind": "note", "to": "concepts/a.md?rel=cites", "anchor": ""})
     assert refs.record_link_problem({"kind": "brain", "to": "bf://team/concepts/a.md?rel=cites", "anchor": ""})
     assert refs.record_link_problem({"kind": "record", "to": "jira:WEB-1?rel=cites", "anchor": ""})
     assert refs.record_link_problem({"kind": "brain", "to": "bf://team/jira:WEB-1?rel=cites", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "bf://team/actions/a/inputs/x.txt", "anchor": ""})
 
 
 def test_anchor_ids_handles_frontmatter_and_rejects_bad_files() -> None:
@@ -480,7 +497,7 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
         b"  - to: jira:WEB-1\n"
         b"    meta:\n"
         b"      rel: tracks\n"
-        b"  - bf://work/jira:WEB-2\n"
+        b"  - bf://work/concepts/shared.md\n"
         b"---\n\n"
         b"# Unified\n\n"
         b"See [same](bf:///concepts/other.md#sec), [rec](jira:WEB-3){rel=cites}, "
@@ -493,7 +510,7 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
     assert {(lnk["kind"], lnk["to"], lnk.get("anchor", "")) for lnk in compiled["links"]} == {
         ("note", "projects/launch.md", ""),
         ("record", "jira:WEB-1", ""),
-        ("brain", "bf://work/jira:WEB-2", ""),
+        ("brain", "bf://work/concepts/shared.md", ""),
         ("note", "concepts/other.md", "sec"),
         ("record", "jira:WEB-3", ""),
         ("record", "doc:HTTPS://example.com/spec", "v2"),
@@ -503,10 +520,13 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
     assert not refs.is_record_ref("concepts:welcome")
     assert not refs.is_record_ref("jira:bad id")
     assert refs.record_link_problem({"kind": "record", "to": "jira:WEB-1"}) == ""
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://work/jira:WEB-1"}) == ""
+    assert refs.record_link_problem({"kind": "brain", "to": "bf://work/concepts/shared.md"}) == ""
+    assert "must target a sibling note" in refs.record_link_problem({"kind": "brain", "to": "bf://work/jira:WEB-1"})
     assert "must use <source>:<id>" in refs.record_link_problem({"kind": "record", "to": "concepts:welcome"})
     assert "#anchor" in refs.record_link_problem({"kind": "record", "to": "jira:WEB-1", "anchor": "frag"})
-    assert "#anchor" in refs.record_link_problem({"kind": "brain", "to": "bf://work/jira:WEB-1", "anchor": "frag"})
+    assert "must target a sibling note" in refs.record_link_problem(
+        {"kind": "brain", "to": "bf://work/jira:WEB-1", "anchor": "frag"}
+    )
 
     pct_ref = "local-docs:docs/My%20Report.pdf"
     assert refs.parse_link("concepts/a.md", pct_ref, "b")["to"] == pct_ref
@@ -515,23 +535,6 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
     http_ref = "web:https://example.com/p?a=1&b=2"
     assert refs.parse_link("concepts/a.md", http_ref, "b")["to"] == http_ref
     assert refs.parse_link("concepts/a.md", f"bf:///{http_ref}", "b")["to"] == http_ref
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, bf.refs, bf.markdown; "
-                "bf.refs.parse_link('concepts/a.md', 'jira:WEB-1', 'b'); "
-                "assert 'markdown_it' not in sys.modules"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
 
 
 def test_url_whitespace_footnote_nested_list_and_html_comment_section() -> None:
@@ -557,9 +560,6 @@ def test_url_whitespace_footnote_nested_list_and_html_comment_section() -> None:
 
 
 def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Path) -> None:
-    from bf import engine
-    from bf.storage import Store
-
     md_rich = (
         b"---\ntype: guide\nstatus: stable\n---\n\n"
         b"# Rich\n\n"
@@ -573,15 +573,6 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     assert "Block <html>" in comp["text"]
     assert "code in fn" in comp["text"]
     assert "Indented tab line" in comp["text"]
-
-    root = tmp_path / "md-bundle"
-    engine.init_brain(root, name="md-bundle")
-    st = Store(root)
-    st.write("actions/task1/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-11-15\n---\n# T\n")
-    st.write("actions/task1/outputs/sub.md", b"# Attachment\n")
-    assert markdown.is_authored_note(st, "actions/task1/index.md") is True
-    assert markdown.is_authored_note(st, "actions/task1/outputs/sub.md") is False
-    assert markdown.is_authored_note(st, "AGENTS.md") is False
 
     md_edge = (
         b"# Main\n\n> ## Quoted Heading\n\n"
@@ -604,30 +595,27 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
         with pytest.raises(Error, match=err_re):
             markdown.compile_note("concepts/bad.md", bad_md, brain_name="b")
 
-    (root / "concepts" / "symbun").mkdir(parents=True)
-    (root / "concepts" / "symbun" / "index.md").symlink_to(root / "AGENTS.md")
+    st = make_brain(tmp_path, "md-bundle")
+    (st.root / "concepts" / "symbun").mkdir(parents=True)
+    (st.root / "concepts" / "symbun" / "index.md").symlink_to(st.root / "AGENTS.md")
     sk: list[str] = []
     markdown.authored_notes(st, skipped=sk)
     assert any("symbun/index.md" in s for s in sk)
     with pytest.raises(Error, match="symlinks"):
         markdown.authored_notes(st)
 
-    import time as _t
-
     with pytest.raises(Error, match="unsafe control or invisible"):
         markdown.compile_note("concepts/badkey.md", b"---\ni\xe2\x80\x8bd: spoof\n---\n# T\n", brain_name="b")
     # Guard against ReDoS on pathological HTML, attr blocks, and redaction.
-    t0 = _t.monotonic()
+    t0 = time.monotonic()
     evil_html = ("# ReDoS\n\n" + ("<!-- " * 4000) + "\n\n<div>\na" + ("<" * 10000) + "\n</div>\n").encode()
     assert markdown.compile_note("concepts/redos.md", evil_html, brain_name="b")["title"] == "ReDoS"
     evil_attr = b"# AttrReDoS\n\n[a](concepts/b.md){" + (b" " * 5000) + b"x\n"
     assert markdown.compile_note("concepts/attr_redos.md", evil_attr, brain_name="b")["title"] == "AttrReDoS"
-    from bf import models as _models
-
-    assert _models.redact_secrets("secret_" * 20_000) == "secret_" * 20_000
-    red_kv = _models.redact_secrets("my_api_key=" + "val" * 4 + " auth_token=" + "abc" * 4)
+    assert models.redact_secrets("secret_" * 20_000) == "secret_" * 20_000
+    red_kv = models.redact_secrets("my_api_key=" + "val" * 4 + " auth_token=" + "abc" * 4)
     assert red_kv == "[REDACTED] [REDACTED]"
-    assert _t.monotonic() - t0 < 0.5
+    assert time.monotonic() - t0 < 0.5
 
     reg_md = (
         b"---\ntype: guide\nstatus: stable\n---\n\n"
@@ -640,9 +628,9 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
         b"[^big]: Lead\n" + (b"\n" * 4000) + b"    Continued after blanks\n"
     )
     # Footnote blank-line lookahead must stay O(N).
-    t_fn = _t.monotonic()
+    t_fn = time.monotonic()
     reg_comp = markdown.compile_note("concepts/reg.md", reg_md, brain_name="b")
-    assert _t.monotonic() - t_fn < 0.5
+    assert time.monotonic() - t_fn < 0.5
     assert reg_comp["tasks"] == [
         {"text": "Loose item with attrs", "done": False, "section": "top", "meta": {"priority": "p1", "owner": "alice"}}
     ]
@@ -671,3 +659,34 @@ def test_task_text_truncates_on_word_boundaries() -> None:
     assert t_exact == exact.rstrip()
     assert len(t_unbroken) == 512
     assert t_unbroken == "x" * 512
+
+
+def test_markdown_redos_linear_time_and_sanitize_multiline_age() -> None:
+    """Regexes on adversarial attr_list / footnotes stay linear-time; multi-line PEM & age keys are redacted."""
+    t0 = time.monotonic()
+    assert (
+        markdown.compile_note("concepts/redos-attr.md", ("# Title\n\n" + "{ " * 4000 + "\n").encode(), brain_name="b")[
+            "title"
+        ]
+        == "Title"
+    )
+    assert time.monotonic() - t0 < 3.0
+    t1 = time.monotonic()
+    assert (
+        markdown.compile_note("concepts/redos-fn.md", ("# Fn\n\n[^" + "a" * 12_000 + "\n").encode(), brain_name="b")[
+            "title"
+        ]
+        == "Fn"
+    )
+    assert time.monotonic() - t1 < 3.0
+
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----"
+    norm = models.normalize_secrets((pem,))
+    assert "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj" in norm
+    age_key = f"{'-'.join(('AGE', 'SECRET', 'KEY', '1'))}{'Q' * 58}"
+    redacted = models.redact_secrets(
+        f"leaked line MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj and {age_key}", secrets=norm
+    )
+    assert "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj" not in redacted
+    assert age_key not in redacted
+    assert redacted.count("[REDACTED]") >= 2

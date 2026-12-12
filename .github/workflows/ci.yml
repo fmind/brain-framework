@@ -27,12 +27,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install locked toolchain
-        # Hold mise at 2026.11.14 until Fission-AI/OpenSpec aligns its attestation tag with the v2.2.0 release tag.
-        uses: fmind/.github/actions/setup-mise@14333076f41b81cbd784d076f68983ed24c1f884 # v1.1.0
-        with:
-          version: "2026.11.14"
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
       - name: Sync locked Python dependencies
-        run: uv sync --locked
+        env:
+          UV_MALWARE_CHECK: "1"
+        run: uv sync --locked --preview-features malware-check
       - name: Run shared checks
         run: mise run check
       - name: Verify clean checkout
@@ -60,12 +59,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Install locked toolchain
-        # Hold mise at 2026.11.14 until Fission-AI/OpenSpec aligns its attestation tag with the v2.2.0 release tag.
-        uses: fmind/.github/actions/setup-mise@14333076f41b81cbd784d076f68983ed24c1f884 # v1.1.0
-        with:
-          version: "2026.11.14"
-      - name: Run tests
+        uses: fmind/.github/actions/setup-mise@9f3f8893a61fb3529ec60508639f95f360c7badd # v2.1.0
+      - name: Sync locked Python dependencies
+        env:
+          UV_MALWARE_CHECK: "1"
+        run: uv sync --locked --preview-features malware-check
+      - name: Run unit tests
         run: mise run test
+      - name: Run acceptance specs
+        run: mise run test:acceptance
       - name: Build and smoke-test distributions
         run: mise run build
       - name: Verify clean checkout

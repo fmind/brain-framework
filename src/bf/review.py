@@ -3,36 +3,68 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping, Sequence
-from contextlib import closing
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import closing, nullcontext
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from bf import config, engine, index, index_db, models, records
+from bf import config, engine, index, markdown, models
 from bf import refs as bf_refs
-from bf.models import NOTES_FILE, Error, InputError, now_utc
-from bf.storage import Store
+from bf.models import NOTES_FILE, Error, InputError, ScanLimitError, now_utc
+from bf.storage import Store, iter_jsonl, memory_file, valid_memory_sources
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
+_SQL_REC_BY_REF = "SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = ? AND ref IN "
+_SQL_INC_BY_TO = (
+    "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "
+    "FROM links l JOIN records r ON r.ref = l.src_ref "
+    "WHERE r.kind = ? AND l.rel <> 'related-to' AND l.to_ref IN "
+)
+
+
+@dataclass(slots=True)
+class _ReviewState:
+    brain_name: str
+    instant: datetime
+    today_iso: str
+    now_iso: str
+    now_key: str
+    note_time: dict[str, str] = field(default_factory=dict)
+    rec_time: dict[str, str] = field(default_factory=dict)
+    incoming: dict[str, set[str]] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+    wanted_refs: set[str] = field(default_factory=set)
+    wanted_incoming: set[str] = field(default_factory=set)
 
 
 def _review_alias_ids(entry: Mapping[str, Any], brain_name: str) -> list[str]:
-    """Return non-identity entity/alias identifiers eligible for incoming `newer_evidence` checks."""
-    if entry.get("review_aliases") is False:
+    """Return opt-in entity/alias identifiers eligible for incoming `newer_evidence` checks (`review_aliases: true`)."""
+    if entry.get("review_aliases") is not True:
         return []
-    aliases = entry["aliases"] if isinstance(entry.get("aliases"), list) else ()
-    out: list[str] = []
-    for raw_id in (entry.get("entity"), *aliases):
-        if isinstance(raw_id, str) and raw_id:
-            norm_id = bf_refs.strip_local_uri(raw_id, brain_name)
-            if norm_id and not bf_refs.is_identity_alias(norm_id):
-                out.append(norm_id)
-    return out
+    return [
+        norm
+        for raw_id in bf_refs.record_aliases(entry)
+        if (norm := bf_refs.strip_local_uri(raw_id, brain_name, strip_anchor=False))
+    ]
 
 
-def _is_related_link(lk: Mapping[str, Any]) -> bool:
-    meta = lk.get("meta")
-    return isinstance(meta, Mapping) and str(meta.get("rel") or "") == "related-to"
+def _evidence_link_targets(
+    obj: Mapping[str, Any], brain_name: str, *, kinds: Collection[str] | None = None, skip_ref: str = ""
+) -> Iterator[str]:
+    if not isinstance(lks := obj.get("links"), list):
+        return
+    for lk in lks:
+        if not isinstance(lk, dict) or not isinstance(to_v := lk.get("to"), str):
+            continue
+        if kinds is not None and lk.get("kind") not in kinds:
+            continue
+        meta = lk.get("meta")
+        if isinstance(meta, Mapping) and str(meta.get("rel") or "") == "related-to":
+            continue
+        for tgt in bf_refs.link_match_targets(str(lk.get("kind") or ""), to_v, brain_name):
+            if tgt != skip_ref:
+                yield tgt
 
 
 def _is_future_ts(raw: str, today_iso: str, now_key: str) -> bool:
@@ -41,15 +73,15 @@ def _is_future_ts(raw: str, today_iso: str, now_key: str) -> bool:
     return raw > today_iso if len(raw) == 10 else models.ts_key(raw) > now_key
 
 
-def _effective_record_time(obj: Mapping[str, Any], today_iso: str, now_key: str) -> str:
+def _effective_record_time(obj: Mapping[str, Any], st: _ReviewState) -> str:
     """Return comparison timestamp, falling back to `ingested_at` when `updated`/`created` is in the future."""
     raw = str(obj.get("updated") or obj.get("created") or "")
     if not raw:
         return ""
-    if not _is_future_ts(raw, today_iso, now_key):
+    if not _is_future_ts(raw, st.today_iso, st.now_key):
         return models.ts_key(raw)
     ing = str(obj.get("ingested_at") or "")
-    return models.ts_key(ing) if (ing and not _is_future_ts(ing, today_iso, now_key)) else ""
+    return models.ts_key(ing) if (ing and not _is_future_ts(ing, st.today_iso, st.now_key)) else ""
 
 
 def _record_indexed_ts(
@@ -71,30 +103,27 @@ def _record_indexed_ts(
 
 
 def _load_note_review_data(
-    store: Store, brain_name: str, problems: list[str]
-) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, set[str]]]:
+    store: Store, st: _ReviewState, *, view: config.ViewSpec | None = None
+) -> list[dict[str, Any]]:
     note_entries: list[dict[str, Any]] = []
-    note_time: dict[str, str] = {}
-    incoming: dict[str, set[str]] = {}
-    if not store.exists(NOTES_FILE):
-        return note_entries, note_time, incoming
+    if (view is not None and not view.notes) or not store.exists(NOTES_FILE):
+        return note_entries
     try:
-        with closing(records.iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as note_rows:
+        with closing(iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as note_rows:
             for _, obj in note_rows:
                 if obj.get("kind") != "note" or not isinstance(obj.get("ref"), str):
                     continue
                 ref_val = str(obj["ref"])
+                if view is not None and not view.allows_note(ref_val):
+                    continue
                 note_entries.append(obj)
                 if upd := str(obj.get("updated") or obj.get("created") or ""):
-                    note_time[ref_val] = models.ts_key(upd)
-                for lk in obj.get("links") or ():
-                    if isinstance(lk, dict) and isinstance(lk.get("to"), str) and not _is_related_link(lk):
-                        tgt = bf_refs.strip_local_uri(str(lk["to"]), brain_name)
-                        if tgt and tgt != ref_val:
-                            incoming.setdefault(tgt, set()).add(ref_val)
+                    st.note_time[ref_val] = models.ts_key(upd)
+                for tgt in _evidence_link_targets(obj, st.brain_name, skip_ref=ref_val):
+                    st.incoming.setdefault(tgt, set()).add(ref_val)
     except Error as err:
-        problems.append(str(err))
-    return note_entries, note_time, incoming
+        st.problems.append(str(err))
+    return note_entries
 
 
 def _collect_wanted_targets(
@@ -113,55 +142,10 @@ def _collect_wanted_targets(
         if n_ref not in note_time:
             continue
         wanted_incoming.add(n_ref)
-        for lk in entry.get("links") or ():
-            if (
-                isinstance(lk, dict)
-                and lk.get("kind") == link_kind
-                and isinstance(lk.get("to"), str)
-                and not _is_related_link(lk)
-            ):
-                tgt = bf_refs.strip_local_uri(str(lk["to"]), brain_name)
-                if tgt and tgt != n_ref:
-                    wanted_refs.add(tgt)
+        wanted_refs.update(_evidence_link_targets(entry, brain_name, kinds=(link_kind,), skip_ref=n_ref))
         for norm_id in _review_alias_ids(entry, brain_name):
             wanted_incoming.update(bf_refs.alias_variants(norm_id))
     return wanted_refs, wanted_incoming
-
-
-def _query_indexed_refs(
-    con: sqlite3.Connection,
-    fresh_set: set[str],
-    wanted_refs: set[str],
-    now_key: str,
-    idx_rec_time: dict[str, str],
-    future_rows: dict[str, tuple[str, str, str, int, int]],
-) -> None:
-    sql_ref = "SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = 'memory' AND ref IN "
-    for r_ref, r_src, r_ts, r_off, r_len in index_db.iter_sql_chunks(con, sql_ref, sorted(wanted_refs)):
-        if str(r_src) in fresh_set:
-            _record_indexed_ts(str(r_ref), str(r_src), r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows)
-
-
-def _query_indexed_incoming(
-    con: sqlite3.Connection,
-    fresh_set: set[str],
-    excluded_sources: frozenset[str],
-    wanted_incoming: set[str],
-    now_key: str,
-    idx_rec_time: dict[str, str],
-    idx_incoming: dict[str, set[str]],
-    future_rows: dict[str, tuple[str, str, str, int, int]],
-) -> None:
-    sql_inc = (
-        "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "
-        "FROM links l JOIN records r ON r.ref = l.src_ref "
-        "WHERE r.kind = 'memory' AND l.rel <> 'related-to' AND l.to_ref IN "
-    )
-    for src_ref, r_src, to_ref, r_ts, r_off, r_len in index_db.iter_sql_chunks(con, sql_inc, sorted(wanted_incoming)):
-        src_s = str(r_src)
-        if src_s in fresh_set and src_s not in excluded_sources:
-            idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
-            _record_indexed_ts(str(src_ref), src_s, r_ts, int(r_off), int(r_len), now_key, idx_rec_time, future_rows)
 
 
 def _load_indexed_memory_times(
@@ -169,98 +153,70 @@ def _load_indexed_memory_times(
     con: sqlite3.Connection,
     fresh_set: set[str],
     excluded_sources: frozenset[str],
-    wanted_refs: set[str],
-    wanted_incoming: set[str],
-    today_iso: str,
-    now_key: str,
-    rec_time: dict[str, str],
-    incoming: dict[str, set[str]],
+    st: _ReviewState,
 ) -> None:
     if not fresh_set:
         return
     idx_rec_time: dict[str, str] = {}
     idx_incoming: dict[str, set[str]] = {}
     future_rows: dict[str, tuple[str, str, str, int, int]] = {}
-    if wanted_refs:
-        _query_indexed_refs(con, fresh_set, wanted_refs, now_key, idx_rec_time, future_rows)
-    if wanted_incoming:
-        _query_indexed_incoming(
-            con, fresh_set, excluded_sources, wanted_incoming, now_key, idx_rec_time, idx_incoming, future_rows
-        )
+    for r_ref, r_src, r_ts, r_off, r_len in index.iter_sql_chunks(
+        con, _SQL_REC_BY_REF, sorted(st.wanted_refs), head_params=("memory",)
+    ):
+        if (src_s := str(r_src)) in fresh_set:
+            _record_indexed_ts(str(r_ref), src_s, r_ts, int(r_off), int(r_len), st.now_key, idx_rec_time, future_rows)
+    for src_ref, r_src, to_ref, r_ts, r_off, r_len in index.iter_sql_chunks(
+        con, _SQL_INC_BY_TO, sorted(st.wanted_incoming), head_params=("memory",)
+    ):
+        if (src_s := str(r_src)) in fresh_set and src_s not in excluded_sources:
+            idx_incoming.setdefault(str(to_ref), set()).add(str(src_ref))
+            _record_indexed_ts(str(src_ref), src_s, r_ts, int(r_off), int(r_len), st.now_key, idx_rec_time, future_rows)
     if future_rows:
         for r_ref, obj in index.hydrate_rows(con, store, list(future_rows.values())).items():
-            if eff := _effective_record_time(obj, today_iso, now_key):
+            if eff := _effective_record_time(obj, st):
                 idx_rec_time[r_ref] = max(idx_rec_time.get(r_ref, ""), eff)
     for rk, rt in idx_rec_time.items():
-        rec_time[rk] = max(rec_time.get(rk, ""), rt)
+        st.rec_time[rk] = max(st.rec_time.get(rk, ""), rt)
     for ik, ivs in idx_incoming.items():
-        incoming.setdefault(ik, set()).update(ivs)
+        st.incoming.setdefault(ik, set()).update(ivs)
 
 
-def _process_memory_review_obj(
-    obj: dict[str, Any],
-    src: str,
-    brain_name: str,
-    wanted_refs: set[str],
-    wanted_incoming: set[str],
-    today_iso: str,
-    now_key: str,
-    rec_time: dict[str, str],
-    incoming: dict[str, set[str]],
-) -> None:
+def _process_memory_review_obj(obj: dict[str, Any], src: str, st: _ReviewState, *, include_incoming: bool) -> None:
     rec_id = str(obj.get("id") or "")
     ref_val = str(obj.get("ref") or (f"{src}:{rec_id}" if rec_id else ""))
     if not ref_val:
         return
     matched_incoming = False
-    if isinstance(lks := obj.get("links"), list) and wanted_incoming:
-        for lk in lks:
-            if (
-                isinstance(lk, dict)
-                and isinstance(lk.get("to"), str)
-                and not _is_related_link(lk)
-                and (tgt := bf_refs.strip_local_uri(str(lk["to"]), brain_name)) in wanted_incoming
-            ):
-                incoming.setdefault(tgt, set()).add(ref_val)
+    if include_incoming and st.wanted_incoming:
+        for tgt in _evidence_link_targets(obj, st.brain_name):
+            if tgt in st.wanted_incoming:
+                st.incoming.setdefault(tgt, set()).add(ref_val)
                 matched_incoming = True
-    if (matched_incoming or ref_val in wanted_refs) and (eff := _effective_record_time(obj, today_iso, now_key)):
-        rec_time[ref_val] = max(rec_time.get(ref_val, ""), eff)
+    if (matched_incoming or ref_val in st.wanted_refs) and (eff := _effective_record_time(obj, st)):
+        st.rec_time[ref_val] = max(st.rec_time.get(ref_val, ""), eff)
 
 
 def _scan_one_memory_source(
-    store: Store,
-    src: str,
-    brain_name: str,
-    wanted_refs: set[str],
-    wanted_incoming: set[str],
-    today_iso: str,
-    now_key: str,
-    rec_time: dict[str, str],
-    incoming: dict[str, set[str]],
-    problems: list[str],
-    scanned_records: int,
+    store: Store, src: str, st: _ReviewState, scanned_records: int, *, include_incoming: bool
 ) -> int:
-    mem_path = records.memory_file(src)
+    mem_path = memory_file(src)
     try:
         with closing(store.iter_lines(mem_path, models.MAX_FILE)) as lines:
             for idx_ln, raw_ln in enumerate(lines, 1):
                 if not (stripped := raw_ln.strip()):
                     continue
-                if (scanned_records := scanned_records + 1) > models.MAX_TOTAL_FILES:
-                    raise Error(f"memories exceeds the {models.MAX_TOTAL_FILES:,}-record total scan limit")
+                models.check_scan_limit(scanned_records := scanned_records + 1)
                 try:
                     obj = models.decode(stripped, f"{mem_path}:{idx_ln}", check_duplicates=False)
                 except Error as err:
-                    problems.append(str(err))
+                    st.problems.append(str(err))
                     continue
                 if isinstance(obj, dict):
-                    _process_memory_review_obj(
-                        obj, src, brain_name, wanted_refs, wanted_incoming, today_iso, now_key, rec_time, incoming
-                    )
+                    _process_memory_review_obj(obj, src, st, include_incoming=include_incoming)
+    except ScanLimitError:
+        raise
     except (Error, OSError) as err:
-        if isinstance(err, Error) and "total scan limit" in str(err):
-            raise
-        problems.append(str(err) if isinstance(err, Error) else f"{mem_path}: unreadable file")
+        st.problems.append(str(err) if isinstance(err, Error) else f"{mem_path}: unreadable file")
     return scanned_records
 
 
@@ -278,53 +234,29 @@ def _is_note_due(sa: object, upd: str, instant: datetime, now_iso: str) -> bool:
         return now_iso >= sa
 
 
-def _find_newer_evidence(
-    entry: dict[str, Any],
-    ref: str,
-    brain_name: str,
-    note_time: dict[str, str],
-    rec_time: dict[str, str],
-    incoming: dict[str, set[str]],
-) -> list[str]:
-    if ref not in note_time:
+def _find_newer_evidence(entry: dict[str, Any], ref: str, st: _ReviewState) -> list[str]:
+    if ref not in st.note_time:
         return []
-    outs = {
-        bf_refs.strip_local_uri(str(lk["to"]), brain_name)
-        for lk in (entry.get("links") or ())
-        if isinstance(lk, dict)
-        and lk.get("kind") in {"note", "record"}
-        and lk.get("to") != ref
-        and not _is_related_link(lk)
-    }
-    linked = outs | incoming.get(ref, set())
-    for norm_id in _review_alias_ids(entry, brain_name):
-        linked.update(*(incoming.get(k, ()) for k in bf_refs.alias_variants(norm_id)))
+    linked = set(_evidence_link_targets(entry, st.brain_name, kinds=("note", "record"), skip_ref=ref))
+    linked |= st.incoming.get(ref, set())
+    for norm_id in _review_alias_ids(entry, st.brain_name):
+        linked.update(*(st.incoming.get(k, ()) for k in bf_refs.alias_variants(norm_id)))
     linked.discard(ref)
-    return [t for t in sorted(linked) if (rec_time.get(t) or note_time.get(t) or "") > note_time[ref]]
+    return [t for t in sorted(linked) if (st.rec_time.get(t) or st.note_time.get(t) or "") > st.note_time[ref]]
 
 
-def _evaluate_note(
-    entry: dict[str, Any],
-    brain_name: str,
-    instant: datetime,
-    today_iso: str,
-    now_iso: str,
-    note_time: dict[str, str],
-    rec_time: dict[str, str],
-    incoming: dict[str, set[str]],
-) -> tuple[int, dict[str, Any] | None]:
+def _evaluate_note(entry: dict[str, Any], st: _ReviewState) -> tuple[int, dict[str, Any] | None]:
     ref, status = str(entry["ref"]), str(entry.get("status") or "stable")
     if status in _TERMINAL_STATUSES:
         return 0, None
     open_tasks = sum(1 for t in (entry.get("tasks") or ()) if isinstance(t, dict) and not t.get("done"))
     reasons: list[str] = []
     upd = str(entry.get("updated") or entry.get("created") or "")
-    if _is_future_ts(upd, today_iso, models.ts_key(now_iso)):
+    if _is_future_ts(upd, st.today_iso, st.now_key):
         reasons.append("future_updated")
-    if _is_note_due(entry.get("stale_after"), upd, instant, now_iso):
+    if _is_note_due(entry.get("stale_after"), upd, st.instant, st.now_iso):
         reasons.append("due")
-    newer = _find_newer_evidence(entry, ref, brain_name, note_time, rec_time, incoming)
-    if newer:
+    if newer := _find_newer_evidence(entry, ref, st):
         reasons.append("newer_evidence")
     if not reasons:
         return open_tasks, None
@@ -350,16 +282,13 @@ def validate_review_refs(raw_refs: Sequence[str]) -> list[str]:
 
 
 def _parse_review_ref(cfg: config.Config, raw: str) -> tuple[str, tuple[str, ...]]:
-    parsed = models.as_input(bf_refs.parse_link, "--ref", raw, cfg.name, note_dirs=cfg.notes, relative_base=False)
+    parsed = models.as_input(bf_refs.parse_link, "--ref", raw, cfg.name, relative_base=False)
     to = str(parsed["to"])
-    if parsed["kind"] != "note" or not bf_refs.is_allowed_note_path(to, cfg.notes):
-        raise InputError(f"--ref {raw!r}: must target a configured note directory")
+    if parsed["kind"] != "note" or not bf_refs.is_allowed_note_path(to):
+        raise InputError(f"--ref {raw!r}: must target a note directory (concepts, projects, actions)")
     if parsed["anchor"]:
         raise InputError(f"--ref {raw!r}: does not accept #anchor fragments; pass the note path")
-    if to.endswith(".md"):
-        return to, (to,)
-    cands = tuple(c for c in (to, f"{to}.md", f"{to}/index.md") if bf_refs.is_allowed_note_path(c, cfg.notes))
-    return to, cands
+    return to, bf_refs.note_candidates(to)
 
 
 def _resolve_target_entries(
@@ -385,19 +314,24 @@ def _query_indexed_note_evidence(
     note_time: dict[str, str],
     incoming: dict[str, set[str]],
     brain_name: str,
+    *,
+    view: config.ViewSpec | None = None,
 ) -> None:
     wanted_notes, wanted_incoming = _collect_wanted_targets(target_entries, note_time, brain_name, link_kind="note")
-    sql_out = "SELECT ref, sort_ts FROM records WHERE kind = 'note' AND ref IN "
-    for r_ref, r_ts in index_db.iter_sql_chunks(con, sql_out, sorted(wanted_notes - set(note_time))):
+    for r_ref, _, r_ts, _, _ in index.iter_sql_chunks(
+        con, _SQL_REC_BY_REF, sorted(wanted_notes - set(note_time)), head_params=("note",)
+    ):
+        ref_s = str(r_ref)
+        if view is not None and not view.allows_note(ref_s):
+            continue
         if ts := str(r_ts or ""):
-            note_time[str(r_ref)] = ts
-    sql_inc = (
-        "SELECT l.src_ref, l.to_ref, r.sort_ts "
-        "FROM links l JOIN records r ON r.ref = l.src_ref "
-        "WHERE r.kind = 'note' AND l.rel <> 'related-to' AND l.to_ref IN "
-    )
-    for src_ref, to_ref, r_ts in index_db.iter_sql_chunks(con, sql_inc, sorted(wanted_incoming)):
+            note_time[ref_s] = ts
+    for src_ref, _, to_ref, r_ts, _, _ in index.iter_sql_chunks(
+        con, _SQL_INC_BY_TO, sorted(wanted_incoming), head_params=("note",)
+    ):
         src_s, to_s = str(src_ref), str(to_ref)
+        if view is not None and not view.allows_note(src_s):
+            continue
         if src_s != to_s:
             incoming.setdefault(to_s, set()).add(src_s)
             if ts := str(r_ts or ""):
@@ -406,55 +340,60 @@ def _query_indexed_note_evidence(
 
 def _load_targeted_notes_indexed(
     store: Store,
+    con: sqlite3.Connection | None,
     cfg: config.Config,
     parsed_targets: Sequence[tuple[str, tuple[str, ...]]],
+    *,
+    view: config.ViewSpec | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, str], dict[str, set[str]]] | None:
-    con = index.open_readonly(store)
     if con is None:
         return None
     try:
-        brain_row = con.execute("SELECT value FROM meta WHERE key = 'brain'").fetchone()
-        if (
-            brain_row is None
-            or str(brain_row[0]) != cfg.name
-            or not index.is_source_fresh(con, store, "_notes", NOTES_FILE)
-        ):
+        if index.read_meta(con, "brain") != cfg.name or not index.is_source_fresh(con, store, "_notes", NOTES_FILE):
             return None
         all_cands = list(dict.fromkeys(c for _, cs in parsed_targets for c in cs))
         sql = "SELECT ref, source, kind, file_offset, byte_len FROM records WHERE kind = 'note' AND ref IN "
-        rows = [
-            (str(r[0]), str(r[1]), str(r[2]), int(r[3]), int(r[4]))
-            for r in index_db.iter_sql_chunks(con, sql, all_cands)
-        ]
+        rows = list(index.iter_sql_chunks(con, sql, all_cands))
         hydrated = index.hydrate_rows(con, store, rows) if rows else {}
         target_entries, resolved = _resolve_target_entries(parsed_targets, hydrated)
-        note_time: dict[str, str] = {}
-        for entry in target_entries:
-            if upd := str(entry.get("updated") or entry.get("created") or ""):
-                note_time[str(entry["ref"])] = models.ts_key(upd)
+        note_time = {
+            str(e["ref"]): models.ts_key(upd)
+            for e in target_entries
+            if (upd := str(e.get("updated") or e.get("created") or ""))
+        }
         incoming: dict[str, set[str]] = {}
-        _query_indexed_note_evidence(con, target_entries, note_time, incoming, cfg.name)
+        _query_indexed_note_evidence(con, target_entries, note_time, incoming, cfg.name, view=view)
         return target_entries, resolved, note_time, incoming
     except (sqlite3.Error, index.IndexStaleError):
         return None
-    finally:
-        con.close()
 
 
 def _load_review_scope(
-    store: Store, cfg: config.Config, clean_refs: Sequence[str], problems: list[str]
-) -> tuple[list[dict[str, Any]], list[str], dict[str, str], dict[str, set[str]], bool]:
+    store: Store,
+    con: sqlite3.Connection | None,
+    cfg: config.Config,
+    clean_refs: Sequence[str],
+    st: _ReviewState,
+    *,
+    view: config.ViewSpec | None = None,
+) -> tuple[list[dict[str, Any]], list[str], bool]:
     if not clean_refs:
-        entries, note_time, incoming = _load_note_review_data(store, cfg.name, problems)
-        return entries, [], note_time, incoming, False
-    parsed_targets = [_parse_review_ref(cfg, r) for r in clean_refs]
-    if indexed := _load_targeted_notes_indexed(store, cfg, parsed_targets):
-        entries, resolved, note_time, incoming = indexed
-        return entries, resolved, note_time, incoming, False
-    all_entries, note_time, incoming = _load_note_review_data(store, cfg.name, problems)
-    by_ref = {str(e["ref"]): e for e in all_entries}
-    entries, resolved = _resolve_target_entries(parsed_targets, by_ref)
-    return entries, resolved, note_time, incoming, True
+        return _load_note_review_data(store, st, view=view), [], False
+    parsed_targets: list[tuple[str, tuple[str, ...]]] = []
+    for raw_r in clean_refs:
+        req_to, cands = _parse_review_ref(cfg, raw_r)
+        if view is not None:
+            allowed_cands = tuple(c for c in cands if view.allows_note(c))
+            if not allowed_cands:
+                raise InputError(f"--ref {raw_r!r}: target is outside view {view.name!r}")
+            cands = allowed_cands
+        parsed_targets.append((req_to, cands))
+    if indexed := _load_targeted_notes_indexed(store, con, cfg, parsed_targets, view=view):
+        entries, resolved, st.note_time, st.incoming = indexed
+        return entries, resolved, False
+    all_entries = _load_note_review_data(store, st, view=view)
+    entries, resolved = _resolve_target_entries(parsed_targets, {str(e["ref"]): e for e in all_entries})
+    return entries, resolved, True
 
 
 def review(
@@ -464,90 +403,97 @@ def review(
     limit: int = 20,
     all_items: bool = False,
     refs: Sequence[str] = (),
+    view: str = "",
 ) -> dict[str, Any]:
     """Read-only staleness (`newer_evidence`, `due`, `future_updated`) and open task summary (indexed with JSONL fallback)."""
-    if not all_items and (limit < 1 or limit > 5000):
-        raise InputError("limit must be between 1 and 5000")
+    models.check_limit(limit, all_items=all_items)
     clean_refs = validate_review_refs(refs)
     cfg = config.load(store)
+    active_view = config.resolve_view(cfg, view)
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
-    today_iso, now_iso = instant.date().isoformat(), now_utc(instant)
-    now_key = models.ts_key(now_iso)
-    problems: list[str] = []
-
-    note_entries, resolved_refs, note_time, incoming, notes_stale = _load_review_scope(store, cfg, clean_refs, problems)
-    wanted_refs, wanted_incoming = _collect_wanted_targets(note_entries, note_time, cfg.name)
-    rec_time: dict[str, str] = {}
-
-    excluded_sources = frozenset(cfg.search_exclude)
-    wanted_ref_sources = {r.partition(":")[0] for r in wanted_refs if ":" in r}
-    skipped_excluded = excluded_sources - wanted_ref_sources
-    mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources, skipped=problems)
-    active_sources = [s for s in mem_sources if s not in skipped_excluded]
-    con, fresh_meta, stale_buckets, stale_idx = index.open_with_freshness(
-        store, mem_sources, include_notes=False, exact_sources=True, ignore_sources=skipped_excluded
+    now_iso = now_utc(instant)
+    st = _ReviewState(cfg.name, instant, instant.date().isoformat(), now_iso, models.ts_key(now_iso))
+    excluded_sources = frozenset() if active_view is not None else frozenset(cfg.search_exclude)
+    mem_sources = (
+        valid_memory_sources(store, skipped=st.problems, allow_sources=active_view.sources)
+        if active_view is not None
+        else valid_memory_sources(store, skipped=st.problems)
     )
-    stale_idx = stale_idx or notes_stale
-    scan_sources = list(active_sources)
-    if con is not None:
+    fresh_sources = list(active_view.sources) if active_view is not None else mem_sources
+
+    con = index.open_readonly(store)
+    notes_count: int | None = None
+    with closing(con) if con is not None else nullcontext():
+        build_sig = index.read_meta(con, "build_sig") if con is not None else ""
+        if active_view is None:
+            notes_count = index.fresh_source_count(con, store, "_notes", NOTES_FILE, brain_name=cfg.name)
+        note_entries, resolved_refs, notes_stale = _load_review_scope(store, con, cfg, clean_refs, st, view=active_view)
+        st.wanted_refs, st.wanted_incoming = _collect_wanted_targets(note_entries, st.note_time, cfg.name)
+        skipped_excluded = excluded_sources - {r.partition(":")[0] for r in st.wanted_refs if ":" in r}
+        active_sources = [s for s in mem_sources if s not in skipped_excluded]
+        scan_sources = list(active_sources)
         try:
-            if wanted_refs or wanted_incoming:
-                _load_indexed_memory_times(
-                    store,
-                    con,
-                    set(fresh_meta),
-                    excluded_sources,
-                    wanted_refs,
-                    wanted_incoming,
-                    today_iso,
-                    now_key,
-                    rec_time,
-                    incoming,
-                )
+            fresh_meta, stale_buckets, stale_idx = index.partition_freshness(
+                con,
+                store,
+                fresh_sources,
+                include_notes=False,
+                exact_sources=(active_view is None),
+                ignore_sources=skipped_excluded,
+                brain_name=cfg.name,
+            )
+            stale_idx = stale_idx or notes_stale
+            if con is not None and (st.wanted_refs or st.wanted_incoming):
+                _load_indexed_memory_times(store, con, set(fresh_meta), excluded_sources, st)
                 scan_sources = [s for s in active_sources if s in stale_buckets]
         except (sqlite3.Error, index.IndexStaleError, Error):
-            scan_sources = list(active_sources)
-            stale_idx = True
-        finally:
-            con.close()
+            scan_sources, stale_idx = list(active_sources), True
 
-    if scan_sources and (wanted_refs or wanted_incoming):
+    if scan_sources and (st.wanted_refs or st.wanted_incoming):
         scanned_records = 0
         for src in scan_sources:
             scanned_records = _scan_one_memory_source(
-                store,
-                src,
-                cfg.name,
-                wanted_refs,
-                set() if src in excluded_sources else wanted_incoming,
-                today_iso,
-                now_key,
-                rec_time,
-                incoming,
-                problems,
-                scanned_records,
+                store, src, st, scanned_records, include_incoming=src not in excluded_sources
             )
 
     stale: list[dict[str, Any]] = []
     tasks_open = 0
     for entry in sorted(note_entries, key=lambda x: str(x["ref"])):
-        open_n, stale_item = _evaluate_note(entry, cfg.name, instant, today_iso, now_iso, note_time, rec_time, incoming)
+        open_n, stale_item = _evaluate_note(entry, st)
         tasks_open += open_n
         if stale_item is not None:
             stale.append(stale_item)
 
     stale.sort(key=lambda x: (-len(x["reasons"]), -int(x.get("newer_count") or len(x.get("newer", ()))), x["ref"]))
-    stale_out, truncated = (stale if all_items else stale[:limit]), (not all_items) and len(stale) > limit
-    unbuilt = engine.unbuilt_note_dirs(store, cfg.notes, fast=True, cfg=cfg)
+    if active_view is not None:
+        if active_view.notes:
+            v_dirs = active_view.note_folders()
+            allowed_authored = [
+                p for p in markdown.authored_notes(store, folders=v_dirs, skipped=[]) if active_view.allows_note(p)
+            ]
+            unbuilt = engine.unbuilt_note_dirs(
+                store,
+                folders=v_dirs,
+                authored=allowed_authored,
+                fast=False,
+                cfg=cfg,
+                build_sig=build_sig,
+                allow_note=active_view.allows_note,
+            )
+        else:
+            unbuilt = []
+    else:
+        unbuilt = engine.unbuilt_note_dirs(store, fast=True, cfg=cfg, build_sig=build_sig, notes_count=notes_count)
     return {
-        "ok": not problems,
+        "ok": not st.problems,
         "brain": cfg.name,
+        **({"view": active_view.name} if active_view is not None else {}),
         **({"refs": resolved_refs} if resolved_refs else {}),
         "total_stale": len(stale),
         "total_tasks_open": tasks_open,
-        "stale": stale_out,
-        "truncated": truncated,
+        "stale": stale if all_items else stale[:limit],
+        "truncated": (not all_items) and len(stale) > limit,
         **({"unbuilt_notes": unbuilt} if unbuilt else {}),
         **({"index_stale": True} if stale_idx else {}),
-        "problems": list(dict.fromkeys(problems)),
+        "problems": list(dict.fromkeys(st.problems)),
     }

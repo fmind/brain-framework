@@ -7,14 +7,19 @@ import json
 import os
 import signal
 import sys
-import threading
+import time
 from pathlib import Path
 
 
 def main() -> int:
-    stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_args: stop.set())
-    signal.signal(signal.SIGINT, lambda *_args: stop.set())
+    stop = False
+
+    def _on_stop(*_args: object) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, _on_stop)
+    signal.signal(signal.SIGINT, _on_stop)
 
     state_dir = Path(os.environ.get("BF_STATE", ".")).resolve()
     inbox = state_dir / "inbox.jsonl"
@@ -24,7 +29,7 @@ def main() -> int:
     sys.stderr.write(json.dumps({"level": "info", "message": "inbox.listening", "path": inbox.name}) + "\n")
     sys.stderr.flush()
 
-    while not stop.is_set():
+    while not stop:
         if inbox.is_file() and not inbox.is_symlink():
             size = inbox.stat().st_size
             if size < offset:
@@ -49,7 +54,7 @@ def main() -> int:
                         sys.stdout.flush()
                         sys.stderr.write(json.dumps({"level": "info", "message": "inbox.emitted"}) + "\n")
                         sys.stderr.flush()
-        stop.wait(poll)
+        time.sleep(poll)
 
     sys.stderr.write(json.dumps({"level": "info", "message": "inbox.stopped"}) + "\n")
     sys.stderr.flush()

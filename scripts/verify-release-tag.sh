@@ -6,6 +6,11 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${GITHUB_SHA:?GITHUB_SHA is required}"
 
+if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([A-Za-z0-9.+-]*)?$ ]]; then
+  echo "release tag ${GITHUB_REF_NAME} does not match expected vX.Y.Z format" >&2
+  exit 1
+fi
+
 object="$(
   gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" \
     --jq '.object | [.type, .sha] | @tsv'

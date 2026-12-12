@@ -1,0 +1,441 @@
+"""Black-box acceptance specs for offline search, reading, outlines, review, status, and FTS5 cache fallback."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+import allure
+from tests.acceptance.harness import BfCli, py_run, tree_snapshot, write_bf_yaml, write_note, write_text
+
+pytestmark = allure.feature("Retrieval")
+
+
+@allure.story("Ranked search and backlinks")
+class TestRankedSearchAndBacklinks:
+    @allure.title("Excluded source is hidden by default and returned with --all-sources")
+    def test_excluded_source_hidden_until_requested(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`sources.<name>.search: exclude` MUST omit noisy feeds from default search while exposing them via `--all-sources`."""
+        write_bf_yaml(fresh_brain, "sources:\n  rss-feeds:\n    search: exclude\n")
+        bf_cli.ok(
+            "ingest",
+            "rss-feeds",
+            stdin=json.dumps([{"id": "1", "title": "Launch feed", "text": "Quantumlaunch release"}]),
+            brain=fresh_brain,
+        )
+
+        with allure.step("Query default scope vs --all-sources"):
+            default_q = bf_cli.ok_json("query", "Quantumlaunch", brain=fresh_brain)
+            all_q = bf_cli.ok_json("query", "Quantumlaunch", "--all-sources", brain=fresh_brain)
+
+        assert default_q["count"] == 0
+        assert default_q["excluded_count"] >= 1
+        assert [r["ref"] for r in all_q["items"]] == ["rss-feeds:1"]
+
+    @allure.title("Upper date bound filters dated records across FTS5 and JSONL fallback and rejects inverted ranges")
+    def test_since_until_date_bounds_and_inverted_range(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`--since`/`--until` MUST include records in `[since, until]`, exclude undated records, and exit `2` when inverted."""
+        records = [
+            {"id": "early", "title": "Milestone", "text": "datedbound", "created": "2026-09-15T10:00:00Z"},
+            {"id": "inside", "title": "Milestone", "text": "datedbound", "created": "2026-10-15T10:00:00Z"},
+            {"id": "late", "title": "Milestone", "text": "datedbound", "created": "2026-11-15T10:00:00Z"},
+            {"id": "undated", "title": "Milestone", "text": "datedbound"},
+        ]
+        bf_cli.ok("ingest", "logbook", stdin=json.dumps(records), brain=fresh_brain)
+        bf_cli.ok("build", brain=fresh_brain)
+
+        with allure.step("Query bounded range via FTS5 cache"):
+            fts = bf_cli.ok_json(
+                "query", "datedbound", "--since", "2026-10-01", "--until", "2026-11-01", brain=fresh_brain
+            )
+            assert [r["ref"] for r in fts["items"]] == ["logbook:inside"]
+
+        with allure.step("Verify identical bounds via read-only JSONL fallback"):
+            shutil.rmtree(fresh_brain / ".bf" / "cache")
+            fallback = bf_cli.ok_json(
+                "query", "datedbound", "--since", "2026-10-01", "--until", "2026-11-01", brain=fresh_brain
+            )
+            assert [r["ref"] for r in fallback["items"]] == ["logbook:inside"]
+
+        with allure.step("Reject inverted --since > --until with exit 2"):
+            inverted = bf_cli.run(
+                "query", "datedbound", "--since", "2026-11-01", "--until", "2026-10-01", brain=fresh_brain
+            )
+            assert inverted.returncode == 2
+
+    @allure.title("Repeatable scopes search a union of note folders and memory sources")
+    def test_repeatable_scopes_union_and_kind_conflict(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`-s/--scope` MUST accept multiple note/memory scopes across FTS5 and fallback and exit `2` on `--kind` conflicts."""
+        write_note(
+            fresh_brain,
+            "projects/q4.md",
+            "# Q4\n\nBudgetunion note.\n",
+            ntype="project",
+            status="active",
+            created="2026-10-05",
+            updated="2026-10-05",
+        )
+        bf_cli.ok(
+            "ingest",
+            "gmail",
+            stdin=json.dumps([{"id": "m1", "title": "Mail", "text": "Budgetunion message"}]),
+            brain=fresh_brain,
+        )
+        bf_cli.ok(
+            "ingest",
+            "other",
+            stdin=json.dumps([{"id": "o1", "title": "Other", "text": "Budgetunion ignored"}]),
+            brain=fresh_brain,
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        with allure.step("Query union -s projects -s gmail via FTS5"):
+            res = bf_cli.ok_json("query", "Budgetunion", "-s", "projects", "-s", "gmail", brain=fresh_brain)
+            refs = [r["ref"] for r in res["items"]]
+            assert refs[0] == "projects/q4.md"  # curated note boosted ahead of memory
+            assert set(refs) == {"projects/q4.md", "gmail:m1"}
+
+        with allure.step("Query same union via JSONL fallback"):
+            shutil.rmtree(fresh_brain / ".bf" / "cache")
+            fb = bf_cli.ok_json("query", "Budgetunion", "-s", "projects", "-s", "gmail", brain=fresh_brain)
+            assert {r["ref"] for r in fb["items"]} == {"projects/q4.md", "gmail:m1"}
+
+        with allure.step("Reject conflicting --kind memory with -s projects"):
+            conflict = bf_cli.run("query", "Budgetunion", "--kind", "memory", "-s", "projects", brain=fresh_brain)
+            assert conflict.returncode == 2
+
+    @allure.title("Whole-note H1 heading is omitted from query anchor while H2 section returns its anchor")
+    def test_h1_omitted_from_query_anchor(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf query` MUST emit section anchors only for `level >= 2` headings, never whole-note H1 intros."""
+        write_note(
+            fresh_brain,
+            "projects/launch.md",
+            (
+                "# Launch\n\n"
+                "UniqueIntroToken appears only in the H1 intro.\n\n"
+                "## Decision {#decision}\n\n"
+                "UniqueSectionToken appears inside the H2 decision section.\n"
+            ),
+            ntype="project",
+            status="active",
+            created="2026-10-05",
+            updated="2026-10-05",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        h1_hit = bf_cli.ok_json("query", "UniqueIntroToken", brain=fresh_brain)["items"][0]
+        h2_hit = bf_cli.ok_json("query", "UniqueSectionToken", brain=fresh_brain)["items"][0]
+        assert "anchor" not in h1_hit
+        assert h2_hit["anchor"] == "decision"
+
+
+@allure.story("Uniform bounded reading and outlines")
+class TestBoundedReadingAndOutlines:
+    @allure.title("Outline inspects heading sizes without loading body text")
+    def test_outline_emits_heading_sizes_without_text(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf read --outline` MUST emit `"kind": "outline"` with heading `lines`/`bytes` and no `text` field."""
+        payload = bf_cli.ok_json("read", "concepts/welcome.md", "--outline", brain=fresh_brain)
+        assert payload["ok"] is True
+        assert payload["kind"] == "outline"
+        assert "text" not in payload
+        assert payload["headings"]
+        first = payload["headings"][0]
+        assert {"level", "id", "title", "lines", "bytes"} <= set(first)
+
+    @allure.title("Compact note JSON omits derived arrays unless --full is requested")
+    def test_compact_note_json_vs_full(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Default `bf read` JSON MUST omit `headings`, `links`, `tasks`, and `sha256` unless `--full` is passed."""
+        write_note(
+            fresh_brain,
+            "projects/rich.md",
+            "# Rich\n\n## Plan {#plan}\n\nSee [Welcome](../concepts/welcome.md).\n\n- [ ] Finish milestone.\n",
+            ntype="project",
+            status="active",
+            created="2026-10-05",
+            updated="2026-10-05",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        compact = bf_cli.ok_json("read", "projects/rich.md", brain=fresh_brain)["record"]
+        full = bf_cli.ok_json("read", "projects/rich.md", "--full", brain=fresh_brain)["record"]
+
+        for field in ("headings", "links", "tasks", "sha256"):
+            assert field not in compact
+            assert field in full
+
+    @allure.title("Bounded --max-bytes read preserves valid JSON envelope")
+    def test_bounded_read_preserves_envelope(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf read --max-bytes` MUST stay within the requested byte budget while emitting a valid JSON envelope."""
+        long_body = "\n".join(f"Paragraph line {i} with repeated filler tokens." for i in range(40))
+        write_note(
+            fresh_brain, "concepts/long.md", f"# Long\n\n{long_body}\n", created="2026-10-05", updated="2026-10-05"
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        payload = bf_cli.ok_json("read", "concepts/long.md", "--max-bytes", "500", brain=fresh_brain)
+        assert payload["ok"] is True
+        assert payload["truncated"] is True
+        assert len(payload["record"]["text"].encode("utf-8")) <= 500
+
+    @allure.title("Batch read resolves targets in order, reports missing refs, and rejects raw format")
+    def test_batch_read_order_missing_and_raw_rejection(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Multi-target `bf read` MUST return ordered results, exit `1` if any ref is missing, and exit `2` on `--format raw`."""
+        bf_cli.ok(
+            "ingest",
+            "workspace",
+            stdin=json.dumps([{"id": "brief", "title": "Brief", "text": "Ship one page."}]),
+            brain=fresh_brain,
+        )
+
+        with allure.step("Batch read two existing targets"):
+            payload = bf_cli.ok_json("read", "concepts/welcome.md", "workspace:brief", brain=fresh_brain)
+            assert (payload["count"], payload["found"], payload["missing"]) == (2, 2, 0)
+            assert [r["ref"] for r in payload["results"]] == ["concepts/welcome.md", "workspace:brief"]
+
+        with allure.step("Batch read with one missing target exits 1"):
+            partial = bf_cli.run("read", "concepts/welcome.md", "workspace:missing", brain=fresh_brain)
+            assert partial.returncode == 1
+            pp = partial.json()
+            assert (pp["count"], pp["found"], pp["missing"]) == (2, 1, 1)
+
+        with allure.step("Batch read rejects --format raw with exit 2"):
+            raw = bf_cli.run("read", "concepts/welcome.md", "workspace:brief", "--format", "raw", brain=fresh_brain)
+            assert raw.returncode == 2
+
+
+@allure.story("Read-only review and status")
+class TestReviewAndStatus:
+    @allure.title("Targeted review evaluates only specified refs and fails closed on missing ref")
+    def test_targeted_review_ref_filter_and_missing_ref(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf review --ref` MUST restrict evaluation to named refs and exit `1` if any requested ref is absent."""
+        for slug in ("a", "b"):
+            write_note(
+                fresh_brain,
+                f"projects/{slug}.md",
+                f"# Project {slug}\n",
+                ntype="project",
+                status="active",
+                created="2026-10-01",
+                updated="2026-10-01",
+                extra_fm="stale_after: 1d\n",
+            )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        targeted = bf_cli.ok_json("review", "--ref", "projects/a.md", brain=fresh_brain)
+        assert [item["ref"] for item in targeted["stale"]] == ["projects/a.md"]
+
+        missing = bf_cli.run("review", "--ref", "projects/nonexistent.md", brain=fresh_brain)
+        assert missing.returncode == 1
+
+    @allure.title("Status text omits healthy loops unless --loops is passed")
+    def test_status_text_omits_healthy_loops_by_default(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf status --format text` MUST stay concise by hiding healthy loops unless `--loops` is requested."""
+        write_bf_yaml(fresh_brain, f"loops:\n  quiet-ok:\n    run: {py_run('pass')}\n")
+        bf_cli.ok("run", "quiet-ok", brain=fresh_brain)
+
+        summary_text = bf_cli.ok("status", "--format", "text", brain=fresh_brain)
+        loops_text = bf_cli.ok("status", "--loops", "--format", "text", brain=fresh_brain)
+        assert "quiet-ok" not in summary_text.stdout
+        assert "quiet-ok" in loops_text.stdout
+
+    @allure.title("Review flags newer evidence on cites links, skips related-to, and caps future record dates")
+    def test_review_staleness_semantics(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf review` MUST flag `newer_evidence` on evidence links, skip `rel=related-to`, and fall back to `ingested_at` on future dates."""
+        today = datetime.now(UTC).date().isoformat()
+        future_iso = f"{datetime.now(UTC).year + 10}-07-12T10:00:00Z"
+        records = [
+            {
+                "id": "fresh-cite",
+                "title": "Newer evidence",
+                "text": "Updated finding.",
+                "created": "2026-11-20T10:00:00Z",
+                "updated": "2026-11-20T10:00:00Z",
+            },
+            {
+                "id": "future-event",
+                "title": "Future event",
+                "text": "Scheduled far ahead.",
+                "created": future_iso,
+                "updated": future_iso,
+            },
+        ]
+        bf_cli.ok("ingest", "events", stdin=json.dumps(records), brain=fresh_brain)
+        write_note(
+            fresh_brain,
+            "projects/cited.md",
+            "# Cited\n\nSee [Evidence](events:fresh-cite){rel=cites}.\n",
+            ntype="project",
+            status="active",
+        )
+        write_note(
+            fresh_brain,
+            "projects/related.md",
+            "# Related\n\nSee [Related](events:fresh-cite){rel=related-to}.\n",
+            ntype="project",
+            status="active",
+        )
+        write_note(
+            fresh_brain,
+            "projects/future-ok.md",
+            "# Future ok\n\nSee [Event](events:future-event){rel=cites}.\n",
+            ntype="project",
+            status="active",
+            updated=today,
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        before = tree_snapshot(fresh_brain)
+
+        with allure.step("Run read-only bf review and verify staleness classification"):
+            rev = bf_cli.ok_json("review", brain=fresh_brain)
+            stale_by_ref = {entry["ref"]: entry for entry in rev["stale"]}
+            assert "newer_evidence" in stale_by_ref["projects/cited.md"]["reasons"]
+            assert "projects/related.md" not in stale_by_ref
+            assert "newer_evidence" not in stale_by_ref.get("projects/future-ok.md", {}).get("reasons", [])
+            assert tree_snapshot(fresh_brain) == before
+
+        with allure.step("Verify rel=related-to still indexes backlinks and passes bf check"):
+            backlinks = bf_cli.ok_json("query", "--links-to", "events:fresh-cite", brain=fresh_brain)
+            assert "projects/related.md" in {r["ref"] for r in backlinks["items"]}
+            bf_cli.ok("check", brain=fresh_brain)
+
+    @allure.title("Incoming alias review is opt-in and excluded feeds skip incoming review churn")
+    def test_identity_aliases_and_excluded_feeds_skip_incoming_churn(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Incoming alias matching MUST be opt-in (`review_aliases: true`) and excluded sources MUST not cascade incoming `newer_evidence`."""
+        write_bf_yaml(fresh_brain, "sources:\n  noisy-feed:\n    search: exclude\n")
+        write_note(
+            fresh_brain,
+            "concepts/alice.md",
+            "# Alice\n",
+            created="2026-11-01",
+            updated="2026-11-01",
+            extra_fm="entity: person:alice\n",
+        )
+        write_note(
+            fresh_brain,
+            "concepts/hub.md",
+            "# Acme Hub\n",
+            created="2026-11-01",
+            updated="2026-11-01",
+            extra_fm="entity: org:acme\naliases: [crm:acme]\nreview_aliases: false\n",
+        )
+        write_note(
+            fresh_brain,
+            "projects/tracked.md",
+            "# Tracked\n",
+            ntype="project",
+            status="active",
+            created="2026-11-01",
+            updated="2026-11-01",
+        )
+        bf_cli.ok(
+            "ingest",
+            "chat",
+            stdin=json.dumps(
+                [
+                    {
+                        "id": "m1",
+                        "title": "Hi Alice",
+                        "text": "Mention",
+                        "created": "2026-11-20T10:00:00Z",
+                        "updated": "2026-11-20T10:00:00Z",
+                        "links": ["person:alice", "crm:acme"],
+                    }
+                ]
+            ),
+            brain=fresh_brain,
+        )
+        bf_cli.ok(
+            "ingest",
+            "noisy-feed",
+            stdin=json.dumps(
+                [
+                    {
+                        "id": "n1",
+                        "title": "Noisy",
+                        "text": "Chatter",
+                        "created": "2026-11-20T10:00:00Z",
+                        "updated": "2026-11-20T10:00:00Z",
+                        "links": ["bf:///projects/tracked.md"],
+                    }
+                ]
+            ),
+            brain=fresh_brain,
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        rev = bf_cli.ok_json("review", brain=fresh_brain)
+        stale_refs = {entry["ref"] for entry in rev["stale"]}
+        assert "concepts/alice.md" not in stale_refs
+        assert "concepts/hub.md" not in stale_refs
+        assert "projects/tracked.md" not in stale_refs
+
+    @allure.severity(allure.severity_level.CRITICAL)
+    @allure.title("Declarative read-only views confine query, read, review, and status fail-closed")
+    def test_declarative_readonly_views_fail_closed(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`views:` (`--view` / `BF_VIEW`) MUST confine retrieval to allowlisted notes/sources and block writes/overrides."""
+        write_bf_yaml(
+            fresh_brain,
+            "sources:\n  cal:\n    search: exclude\n  private-feed: {}\n"
+            "views:\n  family:\n    notes: [concepts/shared.md]\n    sources: [cal]\n",
+        )
+        write_note(fresh_brain, "concepts/shared.md", "# Shared\n\nShared household token.\n", updated="2026-11-01")
+        write_note(fresh_brain, "concepts/secret.md", "# Secret\n\nShared private secret.\n", updated="2026-11-01")
+        bf_cli.ok(
+            "ingest",
+            "cal",
+            stdin=json.dumps([{"id": "1", "title": "Visit", "text": "Shared calendar item"}]),
+            brain=fresh_brain,
+        )
+        bf_cli.ok(
+            "ingest",
+            "private-feed",
+            stdin=json.dumps([{"id": "1", "title": "Bank", "text": "Shared private bank"}]),
+            brain=fresh_brain,
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        with allure.step("Query, read, and status via BF_VIEW=family see only allowlisted slice"):
+            q = bf_cli.ok_json("query", "Shared", brain=fresh_brain, env={"BF_VIEW": "family"})
+            assert q["view"] == "family"
+            assert {it["ref"] for it in q["items"]} == {"concepts/shared.md", "cal:1"}
+            st = bf_cli.ok_json("status", brain=fresh_brain, env={"BF_VIEW": "family"})
+            assert st["counts"] == {"notes": 1, "memories": 1, "sources": 1, "loops": 0}
+            assert bf_cli.ok_json("read", "cal:1", brain=fresh_brain, env={"BF_VIEW": "family"})["ref"] == "cal:1"
+
+        with allure.step("Out-of-view targets, view overrides, and write commands exit 2"):
+            assert (
+                bf_cli.run("read", "concepts/secret.md", brain=fresh_brain, env={"BF_VIEW": "family"}).returncode == 2
+            )
+            assert bf_cli.run("read", "private-feed:1", brain=fresh_brain, env={"BF_VIEW": "family"}).returncode == 2
+            assert (
+                bf_cli.run(
+                    "query", "Shared", "--view", "other", brain=fresh_brain, env={"BF_VIEW": "family"}
+                ).returncode
+                == 2
+            )
+            assert bf_cli.run("build", brain=fresh_brain, env={"BF_VIEW": "family"}).returncode == 2
+
+
+@allure.story("Disposable read-only FTS5 cache and fallback")
+class TestDisposableFts5Cache:
+    @allure.severity(allure.severity_level.CRITICAL)
+    @allure.title("Deleted or WAL-tainted cache falls back read-only and rebuilds cleanly")
+    def test_deleted_and_wal_tainted_cache_fallback(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`.bf/cache/index.sqlite3` MUST stay disposable, refuse WAL sidecars read-only, and rebuild via `bf build`."""
+        with allure.step("Delete .bf/cache/, confirm JSONL fallback, and rebuild"):
+            shutil.rmtree(fresh_brain / ".bf" / "cache")
+            fb = bf_cli.ok_json("query", "welcome", brain=fresh_brain)
+            assert fb["count"] >= 1
+            assert not (fresh_brain / ".bf" / "cache").exists()
+            bf_cli.ok("build", brain=fresh_brain)
+            assert (fresh_brain / ".bf" / "cache" / "index.sqlite3").is_file()
+
+        with allure.step("Plant index.sqlite3-wal sidecar and confirm read-only fallback with index_stale=true"):
+            write_text(fresh_brain, ".bf/cache/index.sqlite3-wal", "tainted-wal", mode=0o600)
+            before = tree_snapshot(fresh_brain)
+            q = bf_cli.ok_json("query", "welcome", brain=fresh_brain)
+            st = bf_cli.ok_json("status", brain=fresh_brain)
+            assert q["count"] >= 1
+            assert st["index_stale"] is True
+            assert tree_snapshot(fresh_brain) == before

@@ -1,4 +1,4 @@
-"""Tests for the bf v20 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
+"""Tests for the bf v21 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
 
 from __future__ import annotations
 
@@ -8,37 +8,38 @@ import os
 import signal
 import subprocess
 import sys
-import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from tests.conftest import CliRunner, make_brain, wait_until
 
-from bf import __version__, cli, events, index
+from bf import __version__, cli, engine, events, index, index_sync, records, render_read, render_text, review
 from bf import main as bf_main
+from bf import status as status_mod
+from bf import watch as watch_mod
 from bf.models import FORMAT, MAX_BATCH, NOTES_FILE
 from bf.storage import Store
 
 
-def test_cli_commands_and_exit_codes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_commands_and_exit_codes(tmp_path: Path, run_cli: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     dot_dir = tmp_path / "dot-brain"
     dot_dir.mkdir()
     monkeypatch.chdir(dot_dir)
-    assert cli.run(["init", "."]) == 0
-    dot_reply = json.loads(capsys.readouterr().out)
-    assert dot_reply == {"ok": True, "brain": "dot-brain", "path": str(dot_dir.resolve())}
+    assert run_cli.json(["init", "."]) == {"ok": True, "brain": "dot-brain", "path": str(dot_dir.resolve())}
     monkeypatch.chdir(tmp_path)
 
     target = tmp_path / "my-brain"
-    assert cli.run(["init", str(target), "--name", "cli-demo"]) == 0
-    init_reply = json.loads(capsys.readouterr().out)
-    assert init_reply == {"ok": True, "brain": "cli-demo", "path": str(target.resolve())}
+    assert run_cli.json(["init", str(target), "--name", "cli-demo"]) == {
+        "ok": True,
+        "brain": "cli-demo",
+        "path": str(target.resolve()),
+    }
+    c = run_cli.bind(target)
 
     stdin_payload = b'[{"id":"m-1","title":"Stdin item","text":"hello"}]\n'
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_payload), encoding="utf-8"))
-    assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 0
-    ing_reply = json.loads(capsys.readouterr().out)
+    ing_reply = c.json(["ingest", "notes-feed"])
     assert (ing_reply["ok"], ing_reply["source"], ing_reply["added"], ing_reply["dry_run"]) == (
         True,
         "notes-feed",
@@ -47,49 +48,30 @@ def test_cli_commands_and_exit_codes(
     )
 
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_payload), encoding="utf-8"))
-    assert cli.run(["ingest", "notes-feed", "--schema", "missing", "--brain", str(target)]) == 1
-    assert "explicitly requested schema not found" in capsys.readouterr().err
+    assert "explicitly requested schema not found" in c.fail(["ingest", "notes-feed", "--schema", "missing"], code=1)
 
     (target / "schemas" / "shared.json").write_text('{"type":"object","required":["owner"]}\n')
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin_payload), encoding="utf-8"))
-    assert cli.run(["ingest", "notes-feed", "--schema", "shared", "--brain", str(target)]) == 1
-    assert "missing required 'owner'" in capsys.readouterr().err
+    assert "missing required 'owner'" in c.fail(["ingest", "notes-feed", "--schema", "shared"], code=1)
 
     batch_file = tmp_path / "batch.json"
     batch_file.write_text('[{"id":"m-2","title":"File item","owner":"alice"}]\n')
-    assert (
-        cli.run(
-            [
-                "ingest",
-                "notes-feed",
-                "--input",
-                str(batch_file),
-                "--schema",
-                "shared",
-                "--dry-run",
-                "--brain",
-                str(target),
-            ]
-        )
-        == 0
-    )
-    dry_reply = json.loads(capsys.readouterr().out)
+    dry_reply = c.json(["ingest", "notes-feed", "--input", str(batch_file), "--schema", "shared", "--dry-run"])
     assert (dry_reply["added"], dry_reply["dry_run"]) == (1, True)
 
-    assert cli.run(["ingest", "notes-feed", "--input", str(tmp_path / "missing.json"), "--brain", str(target)]) == 1
-    assert "bf: cannot read input file" in capsys.readouterr().err
+    assert "bf: cannot read input file" in c.fail(
+        ["ingest", "notes-feed", "--input", str(tmp_path / "missing.json")], code=1
+    )
 
     class _TtyStdin(io.StringIO):
         def isatty(self) -> bool:
             return True
 
     monkeypatch.setattr(sys, "stdin", _TtyStdin(""))
-    assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 2
-    assert "stdin is a terminal" in capsys.readouterr().err
+    assert "stdin is a terminal" in c.fail(["ingest", "notes-feed"])
 
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"x" * (MAX_BATCH + 1)), encoding="utf-8"))
-    assert cli.run(["ingest", "notes-feed", "--brain", str(target)]) == 1
-    assert "exceeds" in capsys.readouterr().err
+    assert "exceeds" in c.fail(["ingest", "notes-feed"], code=1)
 
     for removed_cmd in (
         ["new", "concept", "x"],
@@ -108,8 +90,7 @@ def test_cli_commands_and_exit_codes(
         ["run", "--prune", "--brain", str(target)],
         ["run", "--reset", "x", "--brain", str(target)],
     ):
-        assert cli.run(removed_cmd) == 2, removed_cmd
-        capsys.readouterr()
+        run_cli.fail(removed_cmd)
 
     act_dir = target / "actions" / "audit-cli"
     (act_dir / "inputs").mkdir(parents=True)
@@ -117,160 +98,77 @@ def test_cli_commands_and_exit_codes(
     (act_dir / "index.md").write_text(
         "---\ntype: action\nstatus: open\ncreated: 2026-11-16\n---\n\n# Audit CLI\n\n- [ ] Check help text\n"
     )
-    assert cli.run(["build", "--dry-run", "--brain", str(target)]) == 0
-    b_dry = json.loads(capsys.readouterr().out)
+    b_dry = c.json(["build", "--dry-run"])
     assert (b_dry["ok"], b_dry["dry_run"], b_dry["notes"], b_dry["written"]) == (True, True, 2, 1)
-    assert cli.run(["build", "--brain", str(target)]) == 0
-    b_real = json.loads(capsys.readouterr().out)
+    b_real = c.json(["build"])
     assert (b_real["ok"], b_real["dry_run"], b_real["notes"]) == (True, False, 2)
 
-    assert cli.run(["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions"]) == 0
-    assert "{rel=...}" in json.loads(capsys.readouterr().out)["text"]
-    assert cli.run(["read", "concepts/welcome.md", "--format", "raw", "--brain", str(target)]) == 0
-    assert "# Welcome" in capsys.readouterr().out
     assert (
-        cli.run(
-            [
-                "--brain",
-                str(target),
-                "read",
-                "bf:///concepts/welcome.md#conventions",
-                "--brain",
-                str(tmp_path / "other"),
-            ]
-        )
-        == 2
+        "{rel=...}" in run_cli.json(["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions"])["text"]
     )
-    assert "conflicting --brain" in capsys.readouterr().err
-    assert cli.run(["read", "concepts/welcome.md", "--brain", ""]) == 2
-    assert "empty" in capsys.readouterr().err
-    assert cli.run(["--brain", str(target), "init", str(tmp_path / "b2")]) == 2
-    assert "does not accept --brain" in capsys.readouterr().err
+    assert "# Welcome" in c.text(["read", "concepts/welcome.md", "--format", "raw"])
+    assert "conflicting --brain" in run_cli.fail(
+        ["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions", "--brain", str(tmp_path / "other")]
+    )
+    assert "empty" in run_cli.fail(["read", "concepts/welcome.md", "--brain", ""])
+    assert "does not accept --brain" in run_cli.fail(["--brain", str(target), "init", str(tmp_path / "b2")])
 
-    assert cli.run(["read", "--brain", str(target)]) == 2
-    capsys.readouterr()
-    assert cli.run(["read", "notes-feed:m-1#.title", "--brain", str(target)]) == 2
-    capsys.readouterr()
+    c.fail(["read"])
+    c.fail(["read", "notes-feed:m-1#.title"])
 
-    assert cli.run(["query", "Conventions", "-s", "concepts", "-n", "5", "--brain", str(target)]) == 0
-    q_fts = json.loads(capsys.readouterr().out)
-    assert q_fts["engine"] == "fts5"
+    q_fts = c.json(["query", "Conventions", "-s", "concepts", "-n", "5"])
+    assert (q_fts["engine"], q_fts["truncated"]) == ("fts5", False)
     assert q_fts["count"] >= 1
-    assert q_fts["truncated"] is False
+    assert "concepts/welcome.md" in c.text(["query", "--kind", "note", "--format", "text"])
+    run_cli.text(["query", "--brain", str(target), "--", "-unknown"])
 
-    assert cli.run(["query", "--kind", "note", "--format", "text", "--brain", str(target)]) == 0
-    assert "concepts/welcome.md" in capsys.readouterr().out
-
-    assert cli.run(["query", "--brain", str(target), "--", "-unknown"]) == 0
-    capsys.readouterr()
-
-    assert cli.run(["query", "--brain", str(target)]) == 2
-    assert "pass QUERY or at least one filter" in capsys.readouterr().err
-    assert cli.run(["review", "--brain", str(target), "--", "extra"]) == 2
-    capsys.readouterr()
+    assert "pass QUERY or at least one filter" in c.fail(["query"])
+    run_cli.fail(["review", "--brain", str(target), "--", "extra"])
 
     (target / "bf.yaml").write_text(
         f"version: {FORMAT}\nname: cli-demo\nloops:\n  check-a:\n    run: [bf, check]\n  check-b:\n    run: [bf, check]\n"
     )
-    assert cli.run(["run", "--brain", str(target)]) == 2
-    capsys.readouterr()
-    assert cli.run(["run", "check-a", "--due", "--brain", str(target)]) == 2
-    capsys.readouterr()
-    assert cli.run(["run", "--due", "--brain", str(target), "--", "x"]) == 2
-    capsys.readouterr()
-    assert cli.run(["run", "--all", "--brain", str(target), "--", "x"]) == 2
-    capsys.readouterr()
-    assert cli.run(["run", "--dry-run", "check-*", "--brain", str(target)]) == 0
-    glob_out = json.loads(capsys.readouterr().out)
+    for bad_run in (
+        ["run", "--brain", str(target)],
+        ["run", "check-a", "--due", "--brain", str(target)],
+        ["run", "--due", "--brain", str(target), "--", "x"],
+        ["run", "--all", "--brain", str(target), "--", "x"],
+    ):
+        run_cli.fail(bad_run)
+    glob_out = c.json(["run", "--dry-run", "check-*"])
     assert glob_out["dry_run"] is True
     assert [r["loop"] for r in glob_out["results"]] == ["check-a", "check-b"]
-    assert cli.run(["run", "--dry-run", "--all", "--brain", str(target)]) == 0
-    assert json.loads(capsys.readouterr().out)["ran"] == 2
-    assert cli.run(["--brain", str(target), "run", "--due"]) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert c.json(["run", "--dry-run", "--all"])["ran"] == 2
+    assert run_cli.json(["--brain", str(target), "run", "--due"])["ok"] is True
 
-    assert cli.run(["check", "--brain", str(target)]) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert c.json(["check"])["ok"] is True
 
-    assert cli.run(["status", "--brain", str(target)]) == 0
-    st_out = json.loads(capsys.readouterr().out)
+    st_out = c.json(["status"])
     assert st_out["ok"] is True
     assert set(st_out["counts"]) == {"notes", "memories", "sources", "loops"}
     assert st_out["counts"]["notes"] == 2
     assert st_out["attention"] == []
     assert "loops" not in st_out
-    assert cli.run(["status", "--loops", "--brain", str(target)]) == 0
-    assert "check-a" in json.loads(capsys.readouterr().out)["loops"]
-    assert cli.run(["status", "--format", "text", "--brain", str(target)]) == 0
-    assert "HEALTHY" in capsys.readouterr().out
-    assert cli.run(["status", "--check", "--brain", str(target)]) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert "check-a" in c.json(["status", "--loops"])["loops"]
+    assert "HEALTHY" in c.text(["status", "--format", "text"])
+    assert c.json(["status", "--check"])["ok"] is True
 
-    assert (
-        cli.run(
-            [
-                "emit",
-                "custom.ping",
-                "--source",
-                "agent",
-                "--data",
-                '{"id":"p1","x":1}',
-                "--dry-run",
-                "--brain",
-                str(target),
-            ]
-        )
-        == 0
-    )
-    em_dry = json.loads(capsys.readouterr().out)
+    em_dry = c.json(["emit", "custom.ping", "--source", "agent", "--data", '{"id":"p1","x":1}', "--dry-run"])
     assert (em_dry["ok"], em_dry["dry_run"]) == (True, True)
-    assert (
-        cli.run(
-            [
-                "emit",
-                "custom.ping",
-                "--source",
-                "agent",
-                "--data",
-                '{"id":"p1","x":1}',
-                "--dedupe",
-                "--brain",
-                str(target),
-            ]
-        )
-        == 0
+    em_out = c.json(["emit", "custom.ping", "--source", "agent", "--data", '{"id":"p1","x":1}', "--dedupe"])
+    assert (em_out["ok"], em_out["deduped"], em_out["dry_run"], em_out["event"]["kind"]) == (
+        True,
+        False,
+        False,
+        "custom.ping",
     )
-    em_out = json.loads(capsys.readouterr().out)
-    assert (em_out["ok"], em_out["deduped"], em_out["dry_run"]) == (True, False, False)
-    assert em_out["event"]["kind"] == "custom.ping"
-    assert (
-        cli.run(
-            [
-                "emit",
-                "custom.ping",
-                "--source",
-                "agent",
-                "--data",
-                '{"id":"p1","x":1}',
-                "--dedupe",
-                "--brain",
-                str(target),
-            ]
-        )
-        == 0
-    )
-    em_dup = json.loads(capsys.readouterr().out)
-    assert em_dup["deduped"] is True
-    assert em_dup["event"]["seq"] == em_out["event"]["seq"]
-    assert cli.run(["emit", "custom.ping", "--dedupe", "--brain", str(target)]) == 2
-    assert "requires a non-empty string 'id'" in capsys.readouterr().err
-    assert cli.run(["emit", "custom.default", "--brain", str(target)]) == 0
-    em_def = json.loads(capsys.readouterr().out)["event"]
+    em_dup = c.json(["emit", "custom.ping", "--source", "agent", "--data", '{"id":"p1","x":1}', "--dedupe"])
+    assert (em_dup["deduped"], em_dup["event"]["seq"]) == (True, em_out["event"]["seq"])
+    assert "requires a non-empty string 'id'" in c.fail(["emit", "custom.ping", "--dedupe"])
+    em_def = c.json(["emit", "custom.default"])["event"]
     assert (em_def["source"], em_def["data"]) == ("bf", {})
-    assert cli.run(["emit", "custom.ping", "--data", "{bad", "--brain", str(target)]) == 2
-    capsys.readouterr()
-    assert cli.run(["emit", "custom.ping", "--data", "[1,2]", "--brain", str(target)]) == 2
-    capsys.readouterr()
+    c.fail(["emit", "custom.ping", "--data", "{bad"])
+    c.fail(["emit", "custom.ping", "--data", "[1,2]"])
 
     called_watch: list[tuple[Path, str]] = []
 
@@ -280,38 +178,28 @@ def test_cli_commands_and_exit_codes(
         return {"ok": True, "brain": "cli-demo", "exit_code": 0 if len(called_watch) == 1 else 143}
 
     monkeypatch.setattr("bf.watch.serve", fake_watch_serve)
-    assert cli.run(["watch", "--format", "jsonl", "--brain", str(target)]) == 0
-    assert cli.run(["watch", "--brain", str(target)]) == 143
+    c.text(["watch", "--format", "jsonl"])
+    c.text(["watch"], code=143)
     assert called_watch == [(target.resolve(), "jsonl"), (target.resolve(), "auto")]
 
-    assert cli.run(["review", "-n", "10", "--brain", str(target)]) == 0
-    rv_ok = json.loads(capsys.readouterr().out)
-    assert rv_ok["ok"] is True
-    assert rv_ok["brain"] == "cli-demo"
+    rv_ok = c.json(["review", "-n", "10"])
+    assert (rv_ok["ok"], rv_ok["brain"]) == (True, "cli-demo")
 
     (target / "concepts" / "broken.md").write_text("---\nid: forbidden\n---\n# Bad\n")
-    assert cli.run(["build", "--brain", str(target)]) == 1
-    assert json.loads(capsys.readouterr().out)["problems"]
-    assert cli.run(["check", "--brain", str(target)]) == 1
-    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert c.json(["build"], code=1)["problems"]
+    assert c.json(["check"], code=1)["ok"] is False
     (target / "memories" / "corrupt.jsonl").write_text('{"links":[{"to":"x"}]}\n{bad\n')
     (target / ".bf" / "cache" / index.INDEX_NAME).unlink(missing_ok=True)
-    assert cli.run(["review", "--brain", str(target)]) == 1
-    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert c.json(["review"], code=1)["ok"] is False
     (target / "memories" / "corrupt.jsonl").unlink()
 
-    assert cli.run(["--unknown-flag"]) == 2
-    assert "bf: invalid input:" in capsys.readouterr().err
-    assert cli.run(["query", "--sc", "concepts", "--brain", str(target)]) == 2
-    assert "bf: invalid input:" in capsys.readouterr().err
+    assert "bf: invalid input:" in run_cli.fail(["--unknown-flag"])
+    assert "bf: invalid input:" in c.fail(["query", "--sc", "concepts"])
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"[]"), encoding="utf-8"))
-    assert cli.run(["ingest", "concepts", "--brain", str(target)]) == 2
-    assert "reserved" in capsys.readouterr().err
+    assert "reserved" in c.fail(["ingest", "concepts"])
 
-    from bf import review as review_mod
-
-    monkeypatch.setattr(review_mod, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
-    assert cli.run(["review", "--brain", str(target)]) == 130
+    monkeypatch.setattr(review, "review", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+    c.text(["review"], code=130)
 
 
 class _StdinBuf:
@@ -339,10 +227,7 @@ def _assert_sigterm_waiter(b: Path) -> None:
         stderr=subprocess.PIPE,
     ) as sig_proc:
         try:
-            dl = time.monotonic() + 5.0
-            while time.monotonic() < dl and not (b / "routines" / "waiter.up").exists():
-                time.sleep(0.02)
-            assert (b / "routines" / "waiter.up").exists()
+            assert wait_until(lambda: (b / "routines" / "waiter.up").exists(), timeout=5.0)
             sig_proc.send_signal(signal.SIGTERM)
             assert sig_proc.wait(timeout=5) == 143
         finally:
@@ -352,44 +237,26 @@ def _assert_sigterm_waiter(b: Path) -> None:
 
 
 def test_cli_schema_state_formats_and_sigterm_exit_143(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, run_cli: CliRunner, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("BF_BRAIN", raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
-    lazy_proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; from bf import cli; assert cli.run(['schema', 'bf']) == 0; "
-                "assert not any(m in sys.modules for m in ('bf.engine', 'bf.markdown', 'bf.query', 'bf.records', 'bf.index'))"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert lazy_proc.returncode == 0
-    assert json.loads(lazy_proc.stdout)["title"] == "Config"
-    assert cli.run(["schema"]) == 0
-    assert set(json.loads(capsys.readouterr().out)) == {"bf", "record"}
+    assert run_cli.json(["schema", "bf"])["title"] == "Config"
+    assert set(run_cli.json(["schema"])) == {"bf", "record"}
     for bad_s in ("unknown", "evals", "concepts", "usages", ""):
-        assert cli.run(["schema", bad_s]) == 2
-        capsys.readouterr()
-    assert cli.run(["--brain", str(tmp_path), "schema", "bf"]) == 2
-    capsys.readouterr()
-    assert cli.run(["init", str(tmp_path / "empty-name"), "--name", ""]) == 2
-    capsys.readouterr()
-    assert cli.run(["init", str(tmp_path / "bool-name"), "--name", "true", "--description", "Custom desc."]) == 0
-    assert json.loads(capsys.readouterr().out)["brain"] == "true"
+        run_cli.fail(["schema", bad_s])
+    run_cli.fail(["--brain", str(tmp_path), "schema", "bf"])
+    run_cli.fail(["init", str(tmp_path / "empty-name"), "--name", ""])
+    assert (
+        run_cli.json(["init", str(tmp_path / "bool-name"), "--name", "true", "--description", "Custom desc."])["brain"]
+        == "true"
+    )
     assert "Custom desc." in (tmp_path / "bool-name" / "bf.yaml").read_text()
-    assert cli.run(["init", str(tmp_path / "bad-desc"), "--description", "x" * 1025]) == 2
-    capsys.readouterr()
+    run_cli.fail(["init", str(tmp_path / "bad-desc"), "--description", "x" * 1025])
 
     b = tmp_path / "f20"
-    assert cli.run(["init", str(b), "--name", "f20"]) == 0
-    capsys.readouterr()
+    run_cli.json(["init", str(b), "--name", "f20"])
+    c = run_cli.bind(b)
     (b / "concepts" / "topic-a.md").write_text("---\ntype: architecture\nstatus: draft\n---\n\n# Topic A\n")
     (b / "projects" / "bundle-proj").mkdir(parents=True)
     (b / "projects" / "bundle-proj" / "index.md").write_text(
@@ -398,115 +265,80 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     (b / "concepts" / "stale-tab.md").write_text(
         "---\ntype: guide\nstatus: stable\nupdated: 2020-01-01\nstale_after: 30d\n---\n\n# Stale\tTab\n"
     )
-    assert cli.run(["build", "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["build"])
 
-    assert cli.run(["read", "concepts/topic-a.md", "--brain", str(b)]) == 0
-    rd_rec = json.loads(capsys.readouterr().out)
+    rd_rec = c.json(["read", "concepts/topic-a.md"])
     assert (rd_rec["ok"], rd_rec["kind"], rd_rec["record"]["ref"]) == (True, "note", "concepts/topic-a.md")
-    assert cli.run(["read", "concepts/topic-a.md", "--format", "raw", "--brain", str(b)]) == 0
-    assert "# Topic A" in capsys.readouterr().out
-    assert cli.run(["read", "concepts/topic-a.md", "--format", "raw", "--max-bytes", "15", "--brain", str(b)]) == 0
-    raw_cap = capsys.readouterr()
-    assert len(raw_cap.out.encode("utf-8")) <= 15
-    assert "truncated" in raw_cap.err
-    assert cli.run(["read", "concepts/topic-a.md", "--full", "--max-bytes", "260", "--brain", str(b)]) == 0
-    rd_cap = json.loads(capsys.readouterr().out)
+    assert "# Topic A" in c.text(["read", "concepts/topic-a.md", "--format", "raw"])
+    raw_out, raw_err = c.out_err(["read", "concepts/topic-a.md", "--format", "raw", "--max-bytes", "15"])
+    assert len(raw_out.encode("utf-8")) <= 15
+    assert "truncated" in raw_err
+    rd_cap = c.json(["read", "concepts/topic-a.md", "--full", "--max-bytes", "260"])
     assert rd_cap["truncated"] is True
     assert "record" in rd_cap
-    assert cli.run(["read", "concepts/topic-a.md", "--max-bytes", "140", "--brain", str(b)]) == 2
-    assert "too small" in capsys.readouterr().err
+    assert "too small" in c.fail(["read", "concepts/topic-a.md", "--max-bytes", "140"])
 
-    assert cli.run(["query", "--kind", "note", "-n", "1", "--format", "jsonl", "--brain", str(b)]) == 0
-    q_trunc = capsys.readouterr()
-    assert len(q_trunc.out.splitlines()) == 1
-    assert "truncated" in q_trunc.err
-    assert cli.run(["query", "--kind", "note", "--format", "jsonl", "--brain", str(b)]) == 0
-    jsonl_rows = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    assert any(r["ref"] == "concepts/topic-a.md" and "text" not in r for r in jsonl_rows)
+    q_out, q_err = c.out_err(["query", "--kind", "note", "-n", "1", "--format", "jsonl"])
+    assert len(q_out.splitlines()) == 1
+    assert "truncated" in q_err
+    assert any(
+        r["ref"] == "concepts/topic-a.md" and "text" not in r
+        for r in c.jsonl(["query", "--kind", "note", "--format", "jsonl"])
+    )
 
-    assert cli.run(["review", "--format", "jsonl", "--brain", str(b)]) == 0
-    rev_jsonl = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    assert any(r["ref"] == "concepts/stale-tab.md" for r in rev_jsonl)
-    assert cli.run(["review", "--format", "tsv", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    assert any(r["ref"] == "concepts/stale-tab.md" for r in c.jsonl(["review", "--format", "jsonl"]))
+    c.fail(["review", "--format", "tsv"])
 
-    assert cli.run(["check", "--all", "--strict", "--brain", str(b)]) == 0
-    chk = json.loads(capsys.readouterr().out)
-    assert chk["ok"] is True
-    assert chk["scope"] == "all"
-    assert chk["counts"]["notes"] == 4
-    assert cli.run(["check", "--only", "notes", "--format", "text", "--brain", str(b)]) == 0
-    chk_notes_txt = capsys.readouterr().out
+    chk = c.json(["check", "--all", "--strict"])
+    assert (chk["ok"], chk["scope"], chk["counts"]["notes"]) == (True, "all", 4)
+    chk_notes_txt = c.text(["check", "--only", "notes", "--format", "text"])
     assert "Check (notes):" in chk_notes_txt
     assert "[OK]" in chk_notes_txt
-    assert cli.run(["check", "--only", "config", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["scope"] == "config"
-    assert cli.run(["check", "--only", "invalid", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    assert cli.run(["review", "--format", "text", "--brain", str(b)]) == 0
-    rev_txt = capsys.readouterr().out
+    assert c.json(["check", "--only", "config"])["scope"] == "config"
+    c.fail(["check", "--only", "invalid"])
+    rev_txt = c.text(["review", "--format", "text"])
     assert "STALE" in rev_txt
     assert "concepts/stale-tab.md" in rev_txt
-    assert cli.run(["check", "-n", "10", "--all", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    c.fail(["check", "-n", "10", "--all"])
 
     (b / "concepts" / "unbuilt.md").write_text("---\ntype: guide\nstatus: stable\n---\n# Unbuilt\n")
     before_jsonl = (b / NOTES_FILE).read_bytes()
-    assert cli.run(["check", "--brain", str(b)]) == 1
-    assert json.loads(capsys.readouterr().out)["ok"] is False
-    assert cli.run(["check", "--format", "text", "--brain", str(b)]) == 1
-    assert "FAILED" in capsys.readouterr().out
+    assert c.json(["check"], code=1)["ok"] is False
+    assert "FAILED" in c.text(["check", "--format", "text"], code=1)
     assert (b / NOTES_FILE).read_bytes() == before_jsonl
     (b / "concepts" / "unbuilt.md").unlink()
-    assert cli.run(["build", "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["build"])
 
     (b / "actions" / "fresh.md").write_text("---\ntype: action\nstatus: open\ncreated: 2026-11-22\n---\n# Fresh\n")
-    assert cli.run(["status", "--format", "text", "--brain", str(b)]) == 0
-    assert "unbuilt notes: actions" in capsys.readouterr().out
-    assert cli.run(["query", "--kind", "note", "--format", "jsonl", "--brain", str(b)]) == 0
-    q_unbuilt = capsys.readouterr()
-    assert "unbuilt notes in actions" in q_unbuilt.err
-    assert cli.run(["query", "--kind", "note", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["unbuilt_notes"] == ["actions"]
+    assert "unbuilt notes: actions" in c.text(["status", "--format", "text"])
+    _, q_unbuilt_err = c.out_err(["query", "--kind", "note", "--format", "jsonl"])
+    assert "unbuilt notes in actions" in q_unbuilt_err
+    assert c.json(["query", "--kind", "note"])["unbuilt_notes"] == ["actions"]
     (b / "actions" / "fresh.md").unlink()
 
-    assert cli.run(["emit", "BAD_KIND", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    assert cli.run(["emit", "ok.ev", "--source", "BAD_SRC", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    c.fail(["emit", "BAD_KIND"])
+    c.fail(["emit", "ok.ev", "--source", "BAD_SRC"])
 
     monkeypatch.setattr(sys, "stdin", _StdinBuf(b'{"id":"e-in","ok":true}\n'))
-    assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["event"]["data"]["id"] == "e-in"
-    monkeypatch.setattr(sys, "stdin", _StdinBuf(b"{bad"))
-    assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    monkeypatch.setattr(sys, "stdin", _StdinBuf(b"", tty=True))
-    assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    monkeypatch.setattr(sys, "stdin", _StdinBuf(b"   \n"))
-    assert cli.run(["emit", "stdin.ev", "--data", "-", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    assert c.json(["emit", "stdin.ev", "--data", "-"])["event"]["data"]["id"] == "e-in"
+    for bad_in in (_StdinBuf(b"{bad"), _StdinBuf(b"", tty=True), _StdinBuf(b"   \n")):
+        monkeypatch.setattr(sys, "stdin", bad_in)
+        c.fail(["emit", "stdin.ev", "--data", "-"])
 
     (b / "bf.yaml").write_text(f'version: {FORMAT}\nname: f20\nloops:\n  miss:\n    run: ["false"]\n')
     (b / ".bf" / "state").mkdir(parents=True, mode=0o700, exist_ok=True)
     (b / ".bf" / "state" / "miss.json").write_text('{"name":"miss","status":"failed","consecutive_failures":2}\n')
     (b / ".bf" / "state" / "miss.json").chmod(0o600)
-    assert cli.run(["status", "--loops", "--brain", str(b)]) == 0
-    st_out = json.loads(capsys.readouterr().out)
+    st_out = c.json(["status", "--loops"])
     assert st_out["ok"] is False
     assert st_out["problems"]
-    assert cli.run(["status", "--check", "--loops", "--brain", str(b)]) == 1
-    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert c.json(["status", "--check", "--loops"], code=1)["ok"] is False
 
     (b / "memories" / "badsrc.jsonl").write_text('{"links":[{"to":"x"}]}\n{broken\n')
     (b / ".bf" / "cache" / index.INDEX_NAME).unlink(missing_ok=True)
-    assert cli.run(["review", "--format", "jsonl", "--brain", str(b)]) == 1
-    cap = capsys.readouterr()
-    assert cap.err.startswith("bf: ")
-    assert "badsrc.jsonl" in cap.err
+    rev_err = c.fail(["review", "--format", "jsonl"], code=1)
+    assert rev_err.startswith("bf: ")
+    assert "badsrc.jsonl" in rev_err
     (b / "memories" / "badsrc.jsonl").unlink()
 
     (b / ".bf" / "state" / "orphan-loop.json").write_text('{"name":"orphan-loop","status":"failed"}\n')
@@ -517,48 +349,38 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     (b / ".bf" / "locks" / "loop-orphan-loop.lock").write_text("")
     (b / "logs" / "orphan-loop.jsonl").write_text("{}\n")
     (b / "logs" / "orphan-loop.jsonl").chmod(0o600)
-    assert cli.run(["state", "--brain", str(b), "prune", "--dry-run"]) == 0
-    prune_dry = json.loads(capsys.readouterr().out)
+    prune_dry = run_cli.json(["state", "--brain", str(b), "prune", "--dry-run"])
     assert prune_dry["dry_run"] is True
     assert "orphan-loop" in prune_dry["pruned"]["states"]
     assert "orphan-dir" in prune_dry["pruned"]["dirs"]
     assert "loop-orphan-loop.lock" in prune_dry["pruned"]["locks"]
     assert "orphan-loop" in prune_dry["pruned"]["logs"]
     assert (b / ".bf" / "state" / "orphan-loop.json").is_file()
-    assert cli.run(["state", "prune", "--brain", str(b)]) == 0
-    pruned_out = json.loads(capsys.readouterr().out)
-    assert pruned_out["dry_run"] is False
+    assert c.json(["state", "prune"])["dry_run"] is False
     assert not (b / ".bf" / "state" / "orphan-loop.json").exists()
     assert not (b / ".bf" / "state" / "orphan-dir").exists()
     assert not (b / ".bf" / "locks" / "loop-orphan-loop.lock").exists()
     assert not (b / "logs" / "orphan-loop.jsonl").exists()
 
-    assert cli.run(["state", "reset", "miss", "--dry-run", "--brain", str(b)]) == 0
-    reset_dry = json.loads(capsys.readouterr().out)
+    reset_dry = c.json(["state", "reset", "miss", "--dry-run"])
     assert (reset_dry["dry_run"], reset_dry["reset"]) == (True, ["miss"])
-    assert cli.run(["state", "reset", "miss", "--brain", str(b)]) == 0
-    reset_ok = json.loads(capsys.readouterr().out)
+    reset_ok = c.json(["state", "reset", "miss"])
     assert (reset_ok["dry_run"], reset_ok["reset"]) == (False, ["miss"])
     # Reset anchors event_seq to latest instead of 0 so old events are not replayed.
     reset_doc = json.loads((b / ".bf" / "state" / "miss.json").read_text())
-    assert reset_doc["status"] == "idle"
-    assert reset_doc["event_seq"] == reset_ok["event_seq"]
+    assert (reset_doc["status"], reset_doc["event_seq"]) == ("idle", reset_ok["event_seq"])
 
     (b / "concepts" / "linker.md").write_text(
         "---\ntype: guide\nstatus: stable\n---\n# Linker\n\nSee [Topic A](topic-a.md).\n"
     )
-    assert cli.run(["build", "--brain", str(b)]) == 0
-    capsys.readouterr()
-    assert cli.run(["query", "--links-to", "concepts/topic-a.md", "--brain", str(b)]) == 0
-    assert [it["ref"] for it in json.loads(capsys.readouterr().out)["items"]] == ["concepts/linker.md"]
-    assert cli.run(["query", "Topic A", "--all-sources", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["count"] >= 1
-    assert cli.run(["state", "reset", "--all", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["reset"] == ["miss"]
-    assert cli.run(["state", "reset", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    assert cli.run(["state", "reset", "no-such", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    c.json(["build"])
+    assert [it["ref"] for it in c.json(["query", "--links-to", "concepts/topic-a.md"])["items"]] == [
+        "concepts/linker.md"
+    ]
+    assert c.json(["query", "Topic A", "--all-sources"])["count"] >= 1
+    assert c.json(["state", "reset", "--all"])["reset"] == ["miss"]
+    c.fail(["state", "reset"])
+    c.fail(["state", "reset", "no-such"])
 
     _assert_sigterm_waiter(b)
 
@@ -586,41 +408,41 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
 
     for bad_stdin in (None, closed_io, _ErrTty(), _NoBuf()):
         monkeypatch.setattr(sys, "stdin", bad_stdin)
-        assert cli.run(["ingest", "closed-src", "--brain", str(b)]) == 2
-        assert "stdin is closed" in capsys.readouterr().err
-        assert cli.run(["emit", "closed.ev", "--data", "-", "--brain", str(b)]) == 2
-        assert "stdin is closed" in capsys.readouterr().err
+        assert "stdin is closed" in c.fail(["ingest", "closed-src"])
+        assert "stdin is closed" in c.fail(["emit", "closed.ev", "--data", "-"])
 
     with monkeypatch.context() as mp_w:
-        mp_w.setattr(index, "sync_all", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly")))
-        mp_w.setattr(index, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly")))
+        mp_w.setattr(index_sync, "sync_all", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly")))
+        mp_w.setattr(
+            index_sync, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("cache readonly"))
+        )
         (b / "concepts" / "warn-idx.md").write_text("---\ntype: guide\nstatus: stable\n---\n# Warn\n")
-        assert cli.run(["build", "--brain", str(b)]) == 0
-        cap_bw = capsys.readouterr()
-        assert "inaccessible file or directory" in json.loads(cap_bw.out)["index_warning"]
-        assert "bf: warning: inaccessible file or directory" in cap_bw.err
+        bw_out, bw_err = c.out_err(["build"])
+        assert "inaccessible file or directory" in json.loads(bw_out)["index_warning"]
+        assert "bf: warning: inaccessible file or directory" in bw_err
         monkeypatch.setattr(sys, "stdin", _StdinBuf(b'[{"id":"w1","title":"W"}]\n'))
-        assert cli.run(["ingest", "warn-src", "--brain", str(b)]) == 0
-        cap_iw = capsys.readouterr()
-        assert "inaccessible file or directory" in json.loads(cap_iw.out)["index_warning"]
-        assert "bf: warning: inaccessible file or directory" in cap_iw.err
+        iw_out, iw_err = c.out_err(["ingest", "warn-src"])
+        assert "inaccessible file or directory" in json.loads(iw_out)["index_warning"]
+        assert "bf: warning: inaccessible file or directory" in iw_err
 
     for empty_argv in (
         ["init", ""],
         ["init", "   "],
-        ["ingest", "empty-src", "--schema", "", "--brain", str(b)],
-        ["query", "Topic", "--scope", "", "--brain", str(b)],
-        ["query", "Topic", "--type", "", "--brain", str(b)],
-        ["query", "Topic", "--status", "", "--brain", str(b)],
-        ["query", "Topic", "--tag", "", "--brain", str(b)],
-        ["query", "Topic", "--since", "", "--brain", str(b)],
-        ["query", "Topic", "--links-to", "", "--brain", str(b)],
-        ["query", "Topic", "--exclude", "", "--brain", str(b)],
-        ["emit", "empty.ev", "--data", "", "--brain", str(b)],
-        ["emit", "empty.ev", "--data", "   ", "--brain", str(b)],
     ):
-        assert cli.run(empty_argv) == 2
-        capsys.readouterr()
+        run_cli.fail(empty_argv)
+    for empty_b_argv in (
+        ["ingest", "empty-src", "--schema", ""],
+        ["query", "Topic", "--scope", ""],
+        ["query", "Topic", "--type", ""],
+        ["query", "Topic", "--status", ""],
+        ["query", "Topic", "--tag", ""],
+        ["query", "Topic", "--since", ""],
+        ["query", "Topic", "--links-to", ""],
+        ["query", "Topic", "--exclude", ""],
+        ["emit", "empty.ev", "--data", ""],
+        ["emit", "empty.ev", "--data", "   "],
+    ):
+        c.fail(empty_b_argv)
 
     with pytest.raises(SystemExit) as root_help:
         cli.run(["--help"])
@@ -630,8 +452,7 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert "Automate when ready (sensors, loops & supervision):" in root_help_txt
     assert root_help_txt.index("init") < root_help_txt.index("ingest")
 
-    assert cli.run(["state"]) == 2
-    assert "bf state --help" in capsys.readouterr().err
+    assert "bf state --help" in run_cli.fail(["state"])
     with pytest.raises(SystemExit) as st_help:
         cli.run(["state", "reset", "--help"])
     assert st_help.value.code == 0
@@ -639,92 +460,47 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     assert "latest_event_seq" not in st_help_txt
     assert "event_seq" in st_help_txt
 
-    assert (
-        cli.run(
-            ["emit", "wake.check", "--in", "30m", "--data", '{"id":"wk-1"}', "--dedupe", "--dry-run", "--brain", str(b)]
-        )
-        == 0
-    )
-    assert json.loads(capsys.readouterr().out)["mode"] == "timer"
-    assert cli.run(["emit", "wake.check", "--in", "30m", "--data", '{"id":"wk-1"}', "--dedupe", "--brain", str(b)]) == 0
-    tmr_out = json.loads(capsys.readouterr().out)
-    assert (tmr_out["mode"], tmr_out["deduped"]) == ("timer", False)
-    assert "scheduled" not in tmr_out
-    assert cli.run(["emit", "wake.check", "--data", '{"id":"ev-1"}', "--brain", str(b)]) == 0
-    ev_out = json.loads(capsys.readouterr().out)
-    assert ev_out["mode"] == "event"
+    dry_em = c.json(["emit", "wake.check", "--data", '{"id":"wk-1"}', "--dedupe", "--dry-run"])
+    assert (dry_em["ok"], dry_em["dry_run"], dry_em["deduped"]) == (True, True, False)
+    ev_out = c.json(["emit", "wake.check", "--data", '{"id":"ev-1"}', "--dedupe"])
+    assert (ev_out["ok"], ev_out["deduped"]) == (True, False)
     assert "scheduled" not in ev_out
-    assert (
-        cli.run(["emit", "wake.check", "--at", "2026-12-01T09:00:00Z", "--data", '{"id":"wk-2"}', "--brain", str(b)])
-        == 0
-    )
-    assert json.loads(capsys.readouterr().out)["timer"]["deliver_at"] == "2026-12-01T09:00:00Z"
-    for bad_em in (
-        ["emit", "wake.check", "--in", "0s", "--brain", str(b)],
-        ["emit", "wake.check", "--at", "2026-12-01", "--brain", str(b)],
-        ["emit", "wake.check", "--in", "5m", "--at", "2026-12-01T09:00:00Z", "--brain", str(b)],
-    ):
-        assert cli.run(bad_em) == 2
-        capsys.readouterr()
+    for bad_em in (["emit", "wake.check", "--in", "30m"], ["emit", "wake.check", "--at", "2026-12-01T09:00:00Z"]):
+        c.fail(bad_em)
 
-    assert cli.run(["events", "--brain", str(b)]) == 0
-    ev_j = json.loads(capsys.readouterr().out)
-    assert (ev_j["ok"], ev_j["mode"], ev_j["pending_timers"]) == (True, "events", 2)
-    assert cli.run(["events", "--timers", "--format", "text", "--brain", str(b)]) == 0
-    assert "wake.check" in capsys.readouterr().out
-    assert cli.run(["events", "--format", "text", "--brain", str(b)]) == 0
-    assert "Events: f20" in capsys.readouterr().out
-    assert cli.run(["events", "--format", "jsonl", "-n", "1", "--brain", str(b)]) == 0
-    capsys.readouterr()
-    assert cli.run(["events", "--since", "0", "-n", "1", "--brain", str(b)]) == 0
-    ev_s0 = json.loads(capsys.readouterr().out)
-    assert ev_s0["items"][0]["seq"] == 1
-    assert cli.run(["events", "--since", "999999", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["items"] == []
+    ev_j = c.json(["events"])
+    assert ev_j["ok"] is True
+    assert "pending_timers" not in ev_j
+    assert "Events: f20" in c.text(["events", "--format", "text"])
+    c.text(["events", "--format", "jsonl", "-n", "1"])
+    assert c.json(["events", "--since", "0", "-n", "1"])["items"][0]["seq"] == 1
+    assert c.json(["events", "--since", "999999"])["items"] == []
     for bad_ev in (
-        ["events", "--timers", "--since", "0", "--brain", str(b)],
-        ["events", "--timers", "--since", "1", "--brain", str(b)],
-        ["events", "--kind", "", "--brain", str(b)],
-        ["events", "--source", "", "--brain", str(b)],
-        ["events", "--since", "-5", "--brain", str(b)],
-        ["emit", "loop.wake", "--in", "9" * 5000 + "s", "--brain", str(b)],
+        ["events", "--timers"],
+        ["events", "--kind", ""],
+        ["events", "--source", ""],
+        ["events", "--since", "-5"],
     ):
-        assert cli.run(bad_ev) == 2
-        capsys.readouterr()
-    assert (
-        cli.run(
-            ["emit", "loop.big", "--data", '{"x":"' + ("a" * (events.MAX_EVENT_LINE + 16)) + '"}', "--brain", str(b)]
-        )
-        == 1
+        c.fail(bad_ev)
+    assert "exceeds" in c.fail(
+        ["emit", "loop.big", "--data", '{"x":"' + ("a" * (events.MAX_EVENT_LINE + 16)) + '"}'], code=1
     )
-    assert "exceeds" in capsys.readouterr().err
     monkeypatch.setattr(sys, "stdin", _StdinBuf(b"x" * (events.MAX_EVENT_LINE + 16)))
-    assert cli.run(["emit", "loop.big", "--data", "-", "--brain", str(b)]) == 1
-    assert "exceeds" in capsys.readouterr().err
+    assert "exceeds" in c.fail(["emit", "loop.big", "--data", "-"], code=1)
 
-    assert cli.run(["pause", "waiter", "--dry-run", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["paused"] == ["waiter"]
-    assert cli.run(["pause", "waiter", "--for", "2h", "--brain", str(b)]) == 0
-    p_out = json.loads(capsys.readouterr().out)
+    assert c.json(["pause", "waiter", "--dry-run"])["paused"] == ["waiter"]
+    p_out = c.json(["pause", "waiter", "--for", "2h"])
     assert p_out["paused"] == ["waiter"]
     assert p_out["paused_until"]
-    assert cli.run(["status", "--format", "text", "--brain", str(b)]) == 0
-    assert "paused" in capsys.readouterr().out
-    assert cli.run(["resume", "waiter", "--dry-run", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["resumed"] == ["waiter"]
-    assert cli.run(["resume", "waiter", "--brain", str(b)]) == 0
-    assert json.loads(capsys.readouterr().out)["resumed"] == ["waiter"]
-    for bad_p in (
-        ["pause", "--brain", str(b)],
-        ["pause", "waiter", "--for", "0s", "--brain", str(b)],
-        ["resume", "--brain", str(b)],
-    ):
-        assert cli.run(bad_p) == 2
-        capsys.readouterr()
+    assert "paused" in c.text(["status", "--format", "text"])
+    assert c.json(["resume", "waiter", "--dry-run"])["resumed"] == ["waiter"]
+    assert c.json(["resume", "waiter"])["resumed"] == ["waiter"]
+    for bad_p in (["pause"], ["pause", "waiter", "--for", "0s"], ["resume"]):
+        c.fail(bad_p)
 
 
 def test_python_m_bf_entrypoint_and_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_cli: CliRunner, capsys: pytest.CaptureFixture[str]
 ) -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "bf", "--version"],
@@ -744,14 +520,12 @@ def test_python_m_bf_entrypoint_and_version(
     capsys.readouterr()
 
     (b / "bf.yaml").write_text(f"version: {FORMAT}\nname: entry\nloops:\n  echo-p:\n    run: [echo, base]\n")
-    assert cli.run(["--brain", str(b), "run", "echo-p", "--dry-run", "--", "--flag"]) == 0
-    dry_p = json.loads(capsys.readouterr().out)
+    dry_p = run_cli.json(["--brain", str(b), "run", "echo-p", "--dry-run", "--", "--flag"])
     assert dry_p["results"][0]["argv"][-1] == "--flag"
 
     fifo_p = tmp_path / "in.fifo"
     os.mkfifo(fifo_p)
-    assert cli.run(["ingest", "src1", "--input", str(fifo_p), "--brain", str(b)]) == 2
-    assert "regular file" in capsys.readouterr().err
+    assert "regular file" in run_cli.bind(b).fail(["ingest", "src1", "--input", str(fifo_p)])
 
     with monkeypatch.context() as mp:
         mp.setattr("os.name", "nt")
@@ -761,7 +535,7 @@ def test_python_m_bf_entrypoint_and_version(
 
 
 def test_cli_validation_order_jsonl_hints_and_broken_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_cli: CliRunner
 ) -> None:
     """Bad CLI args exit 2 BEFORE brain/config lookup or I/O; jsonl query hints; broken status keeps inside_brain."""
     non_brain = tmp_path / "not-a-brain"
@@ -772,49 +546,48 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     monkeypatch.delenv("BF_BRAIN", raising=False)
     monkeypatch.chdir(broken)
 
-    for target_brain in (str(non_brain), str(broken)):
+    for target_brain in (non_brain, broken):
+        cb = run_cli.bind(target_brain)
         for argv in (
-            ["pause", "--brain", target_brain],
-            ["pause", "a", "--all", "--brain", target_brain],
-            ["pause", "a", "--for", "0s", "--brain", target_brain],
-            ["resume", "--brain", target_brain],
-            ["state", "reset", "--brain", target_brain],
-            ["state", "show", "", "--brain", target_brain],
-            ["state", "show", "BAD_NAME", "--brain", target_brain],
-            ["state", "show", "../bf", "--brain", target_brain],
-            ["run", "--brain", target_brain],
-            ["events", "--since", "-1", "--brain", target_brain],
-            ["events", "--kind", "BAD", "--brain", target_brain],
-            ["events", "--source", "BAD", "--brain", target_brain],
-            ["events", "--limit", "0", "--brain", target_brain],
-            ["emit", "BAD KIND", "--brain", target_brain],
-            ["check", "--limit", "0", "--brain", target_brain],
-            ["review", "--limit", "0", "--brain", target_brain],
-            ["review", "--ref", "", "--brain", target_brain],
-            ["review", "--ref", "#frag", "--brain", target_brain],
-            ["read", "", "--brain", target_brain],
-            ["read", "#anchor", "--brain", target_brain],
-            ["read", "#", "--brain", target_brain],
-            ["read", "concepts/a.md", "concepts/b.md", "--format", "raw", "--brain", target_brain],
-            ["read", "concepts/a.md", "", "--brain", target_brain],
-            ["read", "concepts/a.md", "#frag", "--brain", target_brain],
-            ["ingest", "src1", "--input", "", "--brain", target_brain],
-            ["ingest", "BAD_SRC", "--input", str(tmp_path / "missing.json"), "--brain", target_brain],
-            ["query", "--brain", target_brain],
-            ["query", "--limit", "0", "--brain", target_brain],
-            ["query", "--tag", "  ", "--brain", target_brain],
-            ["status", "--watch", "0.1", "--brain", target_brain],
-            ["status", "--watch", "3601", "--brain", target_brain],
-            ["status", "--watch", "--format", "json", "--brain", target_brain],
-            ["status", "--watch", "--check", "--brain", target_brain],
+            ["pause"],
+            ["pause", "a", "--all"],
+            ["pause", "a", "--for", "0s"],
+            ["resume"],
+            ["state", "reset"],
+            ["state", "show", ""],
+            ["state", "show", "BAD_NAME"],
+            ["state", "show", "../bf"],
+            ["run"],
+            ["events", "--since", "-1"],
+            ["events", "--kind", "BAD"],
+            ["events", "--source", "BAD"],
+            ["events", "--limit", "0"],
+            ["emit", "BAD KIND"],
+            ["check", "--limit", "0"],
+            ["review", "--limit", "0"],
+            ["review", "--ref", ""],
+            ["review", "--ref", "#frag"],
+            ["read", ""],
+            ["read", "#anchor"],
+            ["read", "#"],
+            ["read", "concepts/a.md", "concepts/b.md", "--format", "raw"],
+            ["read", "concepts/a.md", ""],
+            ["read", "concepts/a.md", "#frag"],
+            ["ingest", "src1", "--input", ""],
+            ["ingest", "BAD_SRC", "--input", str(tmp_path / "missing.json")],
+            ["query"],
+            ["query", "--limit", "0"],
+            ["query", "--tag", "  "],
+            ["status", "--watch", "0.1"],
+            ["status", "--watch", "3601"],
+            ["status", "--watch", "--format", "json"],
+            ["status", "--watch", "--check"],
         ):
-            assert cli.run(argv) == 2, argv
-            capsys.readouterr()
+            cb.fail(argv)
 
-    assert cli.run(["status", "--brain", str(broken)]) == 0
-    st_broken = json.loads(capsys.readouterr().out)
-    assert st_broken["ok"] is False
-    assert st_broken["inside_brain"] is True
+    c_brk = run_cli.bind(broken)
+    st_broken = c_brk.json(["status"])
+    assert (st_broken["ok"], st_broken["inside_brain"]) == (False, True)
     assert any("version" in p for p in st_broken["problems"])
 
     (broken / ".bf" / "state").mkdir(parents=True, mode=0o700)
@@ -824,32 +597,24 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     ev_bad.write_text("{}\n")
     ev_bad.chmod(0o644)
     try:
-        assert cli.run(["status", "--brain", str(broken)]) == 0
-        st_double = json.loads(capsys.readouterr().out)
-        assert st_double["ok"] is False
-        assert st_double["events_seq"] == 0
+        st_double = c_brk.json(["status"])
+        assert (st_double["ok"], st_double["events_seq"]) == (False, 0)
         assert len(st_double["problems"]) >= 2
     finally:
         ev_bad.chmod(0o600)
 
     qb = tmp_path / "qhint"
-    assert cli.run(["init", str(qb)]) == 0
-    capsys.readouterr()
-    (qb / "bf.yaml").write_text(f"version: {FORMAT}\nname: qhint\nsearch:\n  exclude: [telemetry]\n")
+    run_cli.json(["init", str(qb)])
+    cq = run_cli.bind(qb)
+    (qb / "bf.yaml").write_text(f"version: {FORMAT}\nname: qhint\nsources:\n  telemetry:\n    search: exclude\n")
     (qb / ".bf" / "cache" / "index.sqlite3").unlink()
     (qb / "concepts" / "extra.md").write_text("---\ntype: guide\nstatus: stable\n---\n# Extra\n")
-    assert cli.run(["query", "welcome", "--format", "jsonl", "--brain", str(qb)]) == 0
-    captured = capsys.readouterr()
-    assert "1 excluded source(s)" in captured.err
-    assert "search index stale" in captured.err
-    assert cli.run(["review", "--format", "jsonl", "--brain", str(qb)]) == 0
-    rev_err = capsys.readouterr().err
+    _, q_err = cq.out_err(["query", "welcome", "--format", "jsonl"])
+    assert "1 excluded source(s)" in q_err
+    assert "search index stale" in q_err
+    _, rev_err = cq.out_err(["review", "--format", "jsonl"])
     assert "unbuilt notes in concepts" in rev_err
-    assert cli.run(["read", "#only-fragment", "--brain", str(qb)]) == 2
-    capsys.readouterr()
-
-    from bf import status as status_mod
-    from bf import watch as watch_mod
+    cq.fail(["read", "#only-fragment"])
 
     seen_calls: list[tuple[str, tuple[object, ...]]] = []
 
@@ -864,9 +629,9 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     with monkeypatch.context() as mp_w:
         mp_w.setattr(status_mod, "watch_status", _fake_watch_status)
         mp_w.setattr(watch_mod, "serve", _fake_serve)
-        assert cli.run(["status", "--watch", "--brain", str(qb)]) == 0
-        assert cli.run(["status", "--watch", "1.5", "--format", "text", "--brain", str(qb)]) == 0
-        assert cli.run(["watch", "--format", "live", "--brain", str(qb)]) == 0
+        cq.text(["status", "--watch"])
+        cq.text(["status", "--watch", "1.5", "--format", "text"])
+        cq.text(["watch", "--format", "live"])
     assert seen_calls == [
         ("status", ("qhint", 2.0, True)),
         ("status", ("qhint", 1.5, True)),
@@ -876,18 +641,15 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
     with monkeypatch.context() as mp_c:
         mp_c.delenv("NO_COLOR", raising=False)
         mp_c.setenv("FORCE_COLOR", "1")
-        assert cli.run(["status", "--format", "text", "--brain", str(qb)]) == 0
-        colored_out = capsys.readouterr().out
-        assert "\033[1;32mHEALTHY\033[0m" in colored_out
+        assert "\033[1;32mHEALTHY\033[0m" in cq.text(["status", "--format", "text"])
         for argv in (
             ["--no-color", "status", "--format", "text", "--brain", str(qb)],
             ["status", "--no-color", "--format", "text", "--brain", str(qb)],
         ):
-            assert cli.run(argv) == 0
-            assert "\033[" not in capsys.readouterr().out
+            assert "\033[" not in run_cli.text(argv)
 
 
-def test_cli_state_show_read_only_and_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_state_show_read_only_and_exit_codes(tmp_path: Path, run_cli: CliRunner) -> None:
     """`bf state show LOOP` supports `--brain` before/after `show`, never mutates disk, and maps exit codes 0/1/2."""
     b = tmp_path / "show-cli"
     b.mkdir()
@@ -899,44 +661,36 @@ def test_cli_state_show_read_only_and_exit_codes(tmp_path: Path, capsys: pytest.
         f"    run: [{sys.executable!r}, -c, 'import json; print(json.dumps({{\"cursor\": 7}}))']\n"
     )
     mtime_before = b.stat().st_mtime_ns
+    c = run_cli.bind(b)
 
     for argv in (["state", "show", "alpha", "--brain", str(b)], ["state", "--brain", str(b), "show", "alpha"]):
-        assert cli.run(argv) == 0
-        out = json.loads(capsys.readouterr().out)
+        out = run_cli.json(argv)
         assert (out["ok"], out["brain"], out["loop"], out["exists"]) == (True, "show-cli", "alpha", False)
-        assert out["state"]["status"] == "idle"
-        assert out["state"]["updated"] == ""
-        assert out["state"]["event_seq"] == 0
+        assert (out["state"]["status"], out["state"]["updated"], out["state"]["event_seq"]) == ("idle", "", 0)
     assert not (b / ".bf").exists()
     assert b.stat().st_mtime_ns == mtime_before
 
-    assert cli.run(["state", "show", "unknown-loop", "--brain", str(b)]) == 2
-    assert "unknown loop" in capsys.readouterr().err
+    assert "unknown loop" in c.fail(["state", "show", "unknown-loop"])
     assert not (b / ".bf").exists()
 
-    assert cli.run(["run", "alpha", "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["run", "alpha"])
     st_file = b / ".bf" / "state" / "alpha.json"
     st_mtime = st_file.stat().st_mtime_ns
-    assert cli.run(["state", "show", "alpha", "--brain", str(b)]) == 0
-    shown = json.loads(capsys.readouterr().out)
-    assert shown["exists"] is True
-    assert shown["state"]["status"] == "ok"
-    assert shown["state"]["last_run"] == {"cursor": 7}
+    shown = c.json(["state", "show", "alpha"])
+    assert (shown["exists"], shown["state"]["status"], shown["state"]["last_run"]) == (True, "ok", {"cursor": 7})
     assert shown["state"]["last_success"] != ""
     assert st_file.stat().st_mtime_ns == st_mtime
 
     st_file.write_text("[]\n")
     st_file.chmod(0o600)
-    assert cli.run(["state", "show", "alpha", "--brain", str(b)]) == 1
-    assert "expected a JSON object" in capsys.readouterr().err
+    assert "expected a JSON object" in c.fail(["state", "show", "alpha"], code=1)
 
 
-def test_cli_read_format_text_and_max_bytes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_read_format_text_and_max_bytes(tmp_path: Path, run_cli: CliRunner) -> None:
     """`bf read --format text` renders notes, `#anchor` sections, memory records, and attachments within `--max-bytes`."""
     b = tmp_path / "read-text"
-    assert cli.run(["init", str(b), "--name", "read-text"]) == 0
-    capsys.readouterr()
+    run_cli.json(["init", str(b), "--name", "read-text"])
+    c = run_cli.bind(b)
 
     (b / "concepts" / "guide.md").write_text(
         "---\n"
@@ -958,8 +712,7 @@ def test_cli_read_format_text_and_max_bytes(tmp_path: Path, capsys: pytest.Captu
         "---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# Bundle\n", encoding="utf-8"
     )
     (bundle / "notes.txt").write_text("Raw attachment body.\n", encoding="utf-8")
-    assert cli.run(["build", "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["build"])
 
     rec_file = tmp_path / "memos.json"
     rec_file.write_text(
@@ -976,92 +729,66 @@ def test_cli_read_format_text_and_max_bytes(tmp_path: Path, capsys: pytest.Captu
         ),
         encoding="utf-8",
     )
-    assert cli.run(["ingest", "memos", "--input", str(rec_file), "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["ingest", "memos", "--input", str(rec_file)])
 
-    assert cli.run(["read", "concepts/guide.md", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    note_out = capsys.readouterr().out
+    note_out = c.text(["read", "concepts/guide.md", "--format", "text", "--no-color"])
     assert "Guide Title  concepts/guide.md" in note_out
     assert "kind=note  type=guide  status=stable  updated=2026-12-01  tags=alpha,beta" in note_out
     assert "url=https://example.test/guide" in note_out
     assert "Intro paragraph." in note_out
 
-    assert cli.run(["read", "concepts/guide.md#details", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    sec_out = capsys.readouterr().out
+    sec_out = c.text(["read", "concepts/guide.md#details", "--format", "text", "--no-color"])
     assert "Details  concepts/guide.md#details" in sec_out
     assert "Detailed section text." in sec_out
 
-    assert cli.run(["read", "actions/demo-bundle/notes.txt", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    file_out = capsys.readouterr().out
+    file_out = c.text(["read", "actions/demo-bundle/notes.txt", "--format", "text", "--no-color"])
     assert "actions/demo-bundle/notes.txt" in file_out
     assert "Raw attachment body." in file_out
 
-    assert cli.run(["read", "memos:m1", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    rec_out = capsys.readouterr().out
+    rec_out = c.text(["read", "memos:m1", "--format", "text", "--no-color"])
     assert "Memo One  memos:m1" in rec_out
     assert "kind=memory" in rec_out
     assert "tags=ops" in rec_out
     assert "Memory body text." in rec_out
 
-    assert (
-        cli.run(["read", "concepts/guide.md", "--format", "text", "--max-bytes", "32", "--no-color", "--brain", str(b)])
-        == 0
-    )
-    cap = capsys.readouterr()
-    assert len(cap.out.encode("utf-8")) <= 32
-    assert "truncated output to 32 bytes" in cap.err
+    cap_out, cap_err = c.out_err(["read", "concepts/guide.md", "--format", "text", "--max-bytes", "32", "--no-color"])
+    assert len(cap_out.encode("utf-8")) <= 32
+    assert "truncated output to 32 bytes" in cap_err
 
 
-def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, run_cli: CliRunner) -> None:
     """Batch `bf read` and targeted `bf review --ref` preserve single-target contracts and enforce exit codes 0/1/2."""
     b = tmp_path / "batch-cli"
-    assert cli.run(["init", str(b), "--name", "batch-cli"]) == 0
-    capsys.readouterr()
+    run_cli.json(["init", str(b), "--name", "batch-cli"])
+    c = run_cli.bind(b)
 
     (b / "concepts" / "guide.md").write_text(
         "---\ntype: guide\nstatus: stable\nupdated: 2020-01-01\nstale_after: 30d\n---\n"
         "# Guide Title\n\nIntro paragraph.\n\n## Details {#details}\n\nDetailed section text.\n\n- [ ] Guide task\n",
         encoding="utf-8",
     )
+    today_s = datetime.now(UTC).date().isoformat()
     (b / "concepts" / "fresh.md").write_text(
-        "---\ntype: guide\nstatus: stable\nupdated: 2026-12-01\n---\n# Fresh\n\nFresh body.\n",
+        f"---\ntype: guide\nstatus: stable\nupdated: {today_s}\n---\n# Fresh\n\nFresh body.\n",
         encoding="utf-8",
     )
     (b / "concepts" / "other-stale.md").write_text(
         "---\ntype: guide\nstatus: stable\nupdated: 2020-01-01\nstale_after: 30d\n---\n# Other Stale\n\n- [ ] Other\n",
         encoding="utf-8",
     )
-    assert cli.run(["build", "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["build"])
 
     rec_file = tmp_path / "memos.json"
     rec_file.write_text(json.dumps([{"id": "m1", "title": "Memo One", "text": "Memory body."}]), encoding="utf-8")
-    assert cli.run(["ingest", "memos", "--input", str(rec_file), "--brain", str(b)]) == 0
-    capsys.readouterr()
+    c.json(["ingest", "memos", "--input", str(rec_file)])
 
     # Single target stays 100% identical (no batch wrapper).
-    assert cli.run(["read", "concepts/guide.md", "--brain", str(b)]) == 0
-    single = json.loads(capsys.readouterr().out)
-    assert single["ok"] is True
-    assert single["kind"] == "note"
+    single = c.json(["read", "concepts/guide.md"])
+    assert (single["ok"], single["kind"]) == (True, "note")
     assert "results" not in single
 
     # Multiple targets deduplicate preserving order and return structured batch JSON.
-    assert (
-        cli.run(
-            [
-                "read",
-                "concepts/guide.md",
-                "concepts/guide.md#details",
-                "memos:m1",
-                "concepts/guide.md",
-                "--brain",
-                str(b),
-            ]
-        )
-        == 0
-    )
-    batch_ok = json.loads(capsys.readouterr().out)
+    batch_ok = c.json(["read", "concepts/guide.md", "concepts/guide.md#details", "memos:m1", "concepts/guide.md"])
     assert (batch_ok["ok"], batch_ok["brain"], batch_ok["count"], batch_ok["found"], batch_ok["missing"]) == (
         True,
         "batch-cli",
@@ -1072,22 +799,15 @@ def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, capsys: pytest.C
     assert [r["kind"] for r in batch_ok["results"]] == ["note", "section", "memory"]
 
     # Batch supports --outline, --full, and per-target --max-bytes.
-    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--outline", "--brain", str(b)]) == 0
-    batch_ol = json.loads(capsys.readouterr().out)
+    batch_ol = c.json(["read", "concepts/guide.md", "memos:m1", "--outline"])
     assert batch_ol["ok"] is True
     assert [r["kind"] for r in batch_ol["results"]] == ["outline", "outline"]
 
-    assert (
-        cli.run(["read", "concepts/guide.md", "concepts/fresh.md", "--full", "--max-bytes", "320", "--brain", str(b)])
-        == 0
-    )
-    batch_cap = json.loads(capsys.readouterr().out)
-    assert batch_cap["ok"] is True
-    assert batch_cap["results"][0]["truncated"] is True
+    batch_cap = c.json(["read", "concepts/guide.md", "concepts/fresh.md", "--full", "--max-bytes", "320"])
+    assert (batch_cap["ok"], batch_cap["results"][0]["truncated"]) == (True, True)
 
     # Missing target records per-item error and exits 1 while keeping found targets intact.
-    assert cli.run(["read", "concepts/guide.md", "concepts/missing.md", "memos:m1", "--brain", str(b)]) == 1
-    batch_miss = json.loads(capsys.readouterr().out)
+    batch_miss = c.json(["read", "concepts/guide.md", "concepts/missing.md", "memos:m1"], code=1)
     assert (batch_miss["ok"], batch_miss["count"], batch_miss["found"], batch_miss["missing"]) == (False, 3, 2, 1)
     assert batch_miss["results"][1] == {
         "ok": False,
@@ -1096,73 +816,253 @@ def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, capsys: pytest.C
     }
 
     # --format text separates items with blank-line `---` divider and formats errors calmly.
-    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    txt_ok = capsys.readouterr().out
+    txt_ok = c.text(["read", "concepts/guide.md", "memos:m1", "--format", "text", "--no-color"])
     assert "Guide Title  concepts/guide.md" in txt_ok
     assert "\n\n---\n\n" in txt_ok
     assert "Memo One  memos:m1" in txt_ok
 
-    assert (
-        cli.run(
-            ["read", "concepts/guide.md", "concepts/missing.md", "--format", "text", "--no-color", "--brain", str(b)]
-        )
-        == 1
-    )
-    txt_miss = capsys.readouterr().out
+    txt_miss = c.text(["read", "concepts/guide.md", "concepts/missing.md", "--format", "text", "--no-color"], code=1)
     assert "\n\n---\n\nERROR  concepts/missing.md  note concepts/missing.md not found\n" in txt_miss
 
-    assert (
-        cli.run(
-            [
-                "read",
-                "concepts/guide.md",
-                "memos:m1",
-                "--format",
-                "text",
-                "--max-bytes",
-                "32",
-                "--no-color",
-                "--brain",
-                str(b),
-            ]
-        )
-        == 0
+    cap_out, cap_err = c.out_err(
+        ["read", "concepts/guide.md", "memos:m1", "--format", "text", "--max-bytes", "32", "--no-color"]
     )
-    cap_txt = capsys.readouterr()
-    assert "\n\n---\n\n" in cap_txt.out
-    assert "truncated output to 32 bytes" in cap_txt.err
+    assert "\n\n---\n\n" in cap_out
+    assert "truncated output to 32 bytes" in cap_err
 
     # --format raw with multiple targets, disallowed path, and >100 targets all exit 2.
-    assert cli.run(["read", "concepts/guide.md", "memos:m1", "--format", "raw", "--brain", str(b)]) == 2
-    assert "single target" in capsys.readouterr().err
-    assert cli.run(["read", "concepts/guide.md", "README.md", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    assert cli.run(["read", *(f"concepts/n{i}.md" for i in range(101)), "--brain", str(b)]) == 2
-    assert "too many targets" in capsys.readouterr().err
+    assert "single target" in c.fail(["read", "concepts/guide.md", "memos:m1", "--format", "raw"])
+    c.fail(["read", "concepts/guide.md", "README.md"])
+    assert "too many targets" in c.fail(["read", *(f"concepts/n{i}.md" for i in range(101))])
 
     # Targeted `bf review --ref` filters review to requested note(s) across JSON, JSONL, and text.
-    assert cli.run(["review", "--ref", "concepts/guide.md", "--ref", "bf:///concepts/fresh.md", "--brain", str(b)]) == 0
-    rev_ref = json.loads(capsys.readouterr().out)
-    assert rev_ref["ok"] is True
-    assert rev_ref["refs"] == ["concepts/guide.md", "concepts/fresh.md"]
-    assert rev_ref["total_stale"] == 1
-    assert rev_ref["total_tasks_open"] == 1
+    rev_ref = c.json(["review", "--ref", "concepts/guide.md", "--ref", "bf:///concepts/fresh.md"])
+    assert (rev_ref["ok"], rev_ref["refs"], rev_ref["total_stale"], rev_ref["total_tasks_open"]) == (
+        True,
+        ["concepts/guide.md", "concepts/fresh.md"],
+        1,
+        1,
+    )
     assert [it["ref"] for it in rev_ref["stale"]] == ["concepts/guide.md"]
 
-    assert cli.run(["review", "--ref", "concepts/guide.md", "--format", "text", "--no-color", "--brain", str(b)]) == 0
-    rev_txt = capsys.readouterr().out
+    rev_txt = c.text(["review", "--ref", "concepts/guide.md", "--format", "text", "--no-color"])
     assert "Review (1 ref): batch-cli" in rev_txt
     assert "concepts/guide.md" in rev_txt
     assert "concepts/other-stale.md" not in rev_txt
 
-    assert cli.run(["review", "--ref", "concepts/guide.md", "--format", "jsonl", "--brain", str(b)]) == 0
-    rev_rows = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    assert [r["ref"] for r in rev_rows] == ["concepts/guide.md"]
+    assert [r["ref"] for r in c.jsonl(["review", "--ref", "concepts/guide.md", "--format", "jsonl"])] == [
+        "concepts/guide.md"
+    ]
 
     # Missing compiled ref fails closed with exit 1; invalid/disallowed ref fails with exit 2.
-    assert cli.run(["review", "--ref", "concepts/missing.md", "--brain", str(b)]) == 1
-    assert "not found in compiled notes" in capsys.readouterr().err
-    assert cli.run(["review", "--ref", "concepts/guide.md#details", "--brain", str(b)]) == 2
-    capsys.readouterr()
-    assert cli.run(["review", "--ref", "README.md", "--brain", str(b)]) == 2
-    capsys.readouterr()
+    assert "not found in compiled notes" in c.fail(["review", "--ref", "concepts/missing.md"], code=1)
+    c.fail(["review", "--ref", "concepts/guide.md#details"])
+    c.fail(["review", "--ref", "README.md"])
+
+
+def test_cli_state_ack_and_query_until_repeatable_scope(
+    tmp_path: Path, run_cli: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise `bf state ack` (`json|text`, `--dry-run`, error codes) and `bf query --until` + repeatable `-s/--scope`."""
+    monkeypatch.setenv("NO_COLOR", "1")
+    b = tmp_path / "cli-up"
+    run_cli.json(["init", str(b), "--name", "cli-up"])
+    c = run_cli.bind(b)
+
+    # Configure a loop and seed dead-lettered state.
+    (b / "bf.yaml").write_text(
+        f"version: {FORMAT}\nname: cli-up\nloops:\n  triage:\n    run: [{sys.executable!r}, -c, 'pass']\n"
+    )
+    assert "NO-OP" in c.text(["state", "ack", "triage", "--format", "text"])
+
+    st_dir = b / ".bf" / "state"
+    st_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    st_file = st_dir / "triage.json"
+    st_file.write_text(
+        json.dumps(
+            {
+                "name": "triage",
+                "status": "ok",
+                "event_seq": 55,
+                "runs": 12,
+                "last_success": "2026-12-01T10:00:00Z",
+                "dead_lettered": 3,
+                "last_dead_letter_seq": 42,
+            }
+        )
+        + "\n"
+    )
+    st_file.chmod(0o600)
+
+    dry_txt = c.text(["state", "ack", "triage", "--dry-run", "--format", "text"])
+    assert "DRY RUN" in dry_txt
+    assert "would clear 3 dead-lettered event(s)" in dry_txt
+    assert "last_dead_letter_seq=42" in dry_txt
+    assert json.loads(st_file.read_text())["dead_lettered"] == 3
+
+    assert run_cli.json(["state", "--brain", str(b), "ack", "triage"]) == {
+        "ok": True,
+        "brain": "cli-up",
+        "loop": "triage",
+        "exists": True,
+        "cleared": 3,
+        "dead_lettered": 0,
+        "previous_last_dead_letter_seq": 42,
+        "dry_run": False,
+    }
+    saved = json.loads(st_file.read_text())
+    assert (saved["dead_lettered"], saved["last_dead_letter_seq"], saved["event_seq"], saved["runs"]) == (0, 0, 55, 12)
+
+    # Re-acking in text mode shows NO-OP; seed again to cover text ACKED path too.
+    assert "NO-OP" in c.text(["state", "ack", "triage", "--format", "text"])
+    st_file.write_text(json.dumps({"name": "triage", "dead_lettered": 1, "last_dead_letter_seq": 7}) + "\n")
+    st_file.chmod(0o600)
+    ack_txt = c.text(["state", "ack", "triage", "--format", "text", "--no-color"])
+    assert "ACKED" in ack_txt
+    assert "cleared 1 dead-lettered event(s)" in ack_txt
+
+    # Error paths: unknown loop / invalid name / invalid format -> 2; corrupt file -> 1.
+    for bad_ack in (
+        ["state", "ack", "missing"],
+        ["state", "ack", "BAD_NAME"],
+        ["state", "ack", "triage", "--format", "xml"],
+    ):
+        c.fail(bad_ack)
+
+    st_file.write_text("{corrupt\n")
+    st_file.chmod(0o600)
+    assert "bf:" in c.fail(["state", "ack", "triage"], code=1)
+
+    # CLI `bf query --until` and repeatable `-s/--scope`.
+    (b / "concepts" / "oct.md").write_text(
+        "---\ntype: guide\nstatus: stable\nupdated: 2026-10-15\n---\n# Oct\n\nneedle\n"
+    )
+    (b / "projects" / "nov.md").write_text(
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-15\n---\n# Nov\n\nneedle\n"
+    )
+    (b / "actions" / "dec.md").write_text(
+        "---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# Dec\n\nneedle\n"
+    )
+    c.json(["build"])
+
+    assert {it["ref"] for it in c.json(["query", "needle", "-s", "concepts", "-s", "projects"])["items"]} == {
+        "concepts/oct.md",
+        "projects/nov.md",
+    }
+    assert {
+        it["ref"] for it in c.json(["query", "needle", "--since", "2026-10-01", "--until", "2026-11-15"])["items"]
+    } == {
+        "concepts/oct.md",
+        "projects/nov.md",
+    }
+    q_txt = c.text(["query", "--until", "2026-10-31", "--format", "text"])
+    assert "concepts/oct.md" in q_txt
+    assert "projects/nov.md" not in q_txt
+    assert "actions/dec.md" not in q_txt
+
+    for bad_q in (
+        ["query", "--until", ""],
+        ["query", "--since", "2026-12-01", "--until", "2026-11-01"],
+        ["query", "-s", "concepts", "-s", ""],
+    ):
+        c.fail(bad_q)
+
+
+def test_format_shorthand_and_compact_text_renderers(tmp_path: Path, run_cli: CliRunner) -> None:
+    """`-f`/`--format`, compact text renderers, and memory `bytes`/`~size` hints work end-to-end."""
+    store = make_brain(tmp_path, "fmt-ux", yaml_extra="loops:\n  sync:\n    when: 1h\n    run: [echo, ok]\n")
+    records.ingest(store, "issues", json.dumps([{"id": "1", "title": "Launch bug", "text": "Fix timeout."}]).encode())
+    assert engine.build(store)["ok"] is True
+
+    c = run_cli.bind(store.root)
+    st_txt = c.text(["status", "--loops", "-f", "text", "--no-color"])
+    assert "every 1h" in st_txt
+    assert "every 3600" not in st_txt
+    assert c.json(["status", "-f", "json"])["brain"] == "fmt-ux"
+    q_txt = c.text(["query", "timeout", "-f", "text", "--no-color"])
+    assert "issues:1" in q_txt
+    assert "~12 B" in q_txt
+
+    st_show = render_text.format_state_show_text(
+        {
+            "brain": "fmt-ux",
+            "loop": "sync",
+            "exists": True,
+            "state": {"status": "ok", "last_run": {"records": 5, "added": 2, "updated": 1}},
+        }
+    )
+    assert "last_run: +2 ~1 (5 total)" in st_show
+    assert '{"added"' not in st_show
+
+    logs_scoped = render_text.format_logs_text(
+        {
+            "brain": "fmt-ux",
+            "loop": "sync",
+            "total": 1,
+            "items": [
+                {
+                    "time": "2026-12-05T10:00:00Z",
+                    "severity": "ERROR",
+                    "loop": "sync",
+                    "run": "sync-1-abcdef",
+                    "message": "boom",
+                    "exit_code": 1,
+                }
+            ],
+        }
+    )
+    assert "LOOP" not in logs_scoped
+    assert "run=sync-1-abcdef" not in logs_scoped
+    assert "exit=1" in logs_scoped
+
+    ev_txt = render_text.format_events_text(
+        {
+            "brain": "fmt-ux",
+            "total": 1,
+            "items": [
+                {
+                    "seq": 1,
+                    "time": "2026-12-05T10:00:00Z",
+                    "kind": "notes.built",
+                    "source": "bf",
+                    "data": {"notes": 3, "written": 1},
+                }
+            ],
+        }
+    )
+    assert "notes=3 written=1" in ev_txt
+
+    ol_txt = render_read.format_read_text(
+        {
+            "kind": "outline",
+            "target_kind": "note",
+            "ref": "concepts/welcome.md",
+            "title": "Welcome",
+            "lines": 10,
+            "bytes": 200,
+            "headings": [
+                {"level": 1, "id": "welcome", "title": "Welcome", "lines": 10, "bytes": 200},
+                {"level": 2, "id": "start", "title": "Start", "lines": 5, "bytes": 100},
+            ],
+        }
+    )
+    assert "#welcome" not in ol_txt
+    assert "#start" in ol_txt
+
+    rev_more = render_text.format_review_text(
+        {
+            "ok": True,
+            "brain": "fmt-ux",
+            "total_stale": 1,
+            "total_tasks_open": 0,
+            "stale": [
+                {
+                    "ref": "projects/p.md",
+                    "reasons": ["newer_evidence"],
+                    "newer": ["issues:1"],
+                    "newer_truncated": True,
+                }
+            ],
+        }
+    )
+    assert "newer: issues:1 (+more)" in rev_more

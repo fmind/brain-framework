@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -15,6 +15,7 @@ from bf.markdown_syntax import (
 )
 from bf.models import (
     DEFAULT_NOTES,
+    NOTE_DIRS,
     Error,
     clean,
     digest,
@@ -27,17 +28,21 @@ from bf.storage import LINKED, Store
 
 __all__ = [
     "OUTLINE_META_KEYS",
+    "ParsedHeading",
     "anchor_ids",
     "authored_notes",
     "compile_note",
+    "compile_note_for_check",
     "compile_note_outline",
     "compile_note_section",
     "compile_note_text_view",
     "compiled_anchors",
     "is_authored_note",
+    "leaf_sections",
     "note_role",
 ]
 
+_ACTION_IO_DIRS = frozenset(("inputs", "outputs"))
 _RESERVED_FM = frozenset(("id", "ref", "source", "kind", "text", "headings", "tasks", "sha256", "ingested_at"))
 _OMIT_OPT = frozenset(
     (
@@ -56,19 +61,21 @@ _OMIT_OPT = frozenset(
 )
 
 
-def note_role(path: str, note_dirs: Iterable[str] = DEFAULT_NOTES) -> tuple[str, bool] | None:
-    """Return `(source_dir, is_bundle)` if `path` matches an authored Markdown note under `note_dirs` (no dotfiles)."""
+def note_role(path: str) -> tuple[str, bool] | None:
+    """Return `(source_dir, is_bundle)` if `path` matches an authored Markdown note under fixed note dirs (no dotfiles or `actions/*/**/{inputs,outputs}`)."""
     parts = path.split("/")
     if not path.endswith(".md") or len(parts) < 2 or any(p.startswith(".") for p in parts):
         return None
-    if parts[0] not in set(note_dirs):
+    if parts[0] not in NOTE_DIRS:
+        return None
+    if parts[0].lower() == "actions" and any(p.lower() in _ACTION_IO_DIRS for p in parts[2:-1]):
         return None
     return parts[0], len(parts) >= 3 and parts[-1] == "index.md"
 
 
-def is_authored_note(store: Store, path: str, note_dirs: Iterable[str] = DEFAULT_NOTES) -> bool:
+def is_authored_note(store: Store, path: str) -> bool:
     """Return `True` only if `path` is an authored note (not a sibling/attachment inside an `index.md` bundle)."""
-    if note_role(path, note_dirs) is None:
+    if note_role(path) is None:
         return False
     parts = path.split("/")
     for depth in range(2, len(parts)):
@@ -87,7 +94,6 @@ def _record_note_issue(skipped: list[str] | None, msg: str, err: Exception | Non
 def _scan_note_dir(
     store: Store,
     directory: str,
-    dirs: tuple[str, ...],
     paths: list[str],
     seen: list[int],
     skipped: list[str] | None,
@@ -98,18 +104,18 @@ def _scan_note_dir(
     seen[0] += len(sub_dirs) + len(top_files)
     if seen[0] > models.MAX_FILES:
         raise Error(f"{directory}: exceeds the {models.MAX_FILES:,}-entry scan limit")
-    flat_set = {rel for rel in top_files if note_role(rel, dirs) is not None}
+    flat_set = {rel for rel in top_files if note_role(rel) is not None}
     paths.extend(flat_set)
+    in_action_subdir = directory.startswith("actions/")
     for sub in sub_dirs:
-        if sub.startswith("."):
+        if sub.startswith(".") or (in_action_subdir and sub.lower() in _ACTION_IO_DIRS):
             continue
-        _visit_note_subdir(store, f"{directory}/{sub}", dirs, flat_set, paths, seen, skipped)
+        _visit_note_subdir(store, f"{directory}/{sub}", flat_set, paths, seen, skipped)
 
 
 def _visit_note_subdir(
     store: Store,
     sub_path: str,
-    dirs: tuple[str, ...],
     flat_set: set[str],
     paths: list[str],
     seen: list[int],
@@ -119,7 +125,7 @@ def _visit_note_subdir(
     try:
         info = store.stat(idx_rel)
     except FileNotFoundError:
-        _scan_note_dir(store, sub_path, dirs, paths, seen, skipped)
+        _scan_note_dir(store, sub_path, paths, seen, skipped)
         return
     except PermissionError as err:
         _record_note_issue(skipped, f"{idx_rel}: permission denied", err)
@@ -139,12 +145,13 @@ def _visit_note_subdir(
 
 
 def authored_notes(
-    store: Store, note_dirs: Iterable[str] = DEFAULT_NOTES, *, skipped: list[str] | None = None
+    store: Store, folders: Iterable[str] = DEFAULT_NOTES, *, skipped: list[str] | None = None
 ) -> list[str]:
-    """Return sorted authored Markdown note paths across `note_dirs` (flat `.md` and `<slug>/index.md` bundles)."""
-    dirs, paths, seen = tuple(note_dirs), [], [0]
-    for folder in dirs:
-        _scan_note_dir(store, folder, dirs, paths, seen, skipped)
+    """Return sorted authored Markdown note paths across `folders` (flat `.md` and `<slug>/index.md` bundles)."""
+    paths: list[str] = []
+    seen = [0]
+    for folder in folders:
+        _scan_note_dir(store, folder, paths, seen, skipped)
     return sorted(paths)
 
 
@@ -163,23 +170,34 @@ def compiled_anchors(item: dict[str, Any]) -> set[str]:
     }
 
 
+def _body_lines(body: str) -> list[str]:
+    return body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def _slice_section(body_lines: Sequence[str], start: int, end: int) -> str:
+    return strip_unsafe_text("\n".join(body_lines[start:end])).strip()
+
+
+def _heading_end_line(parsed_headings: Sequence[ParsedHeading], idx: int, total_lines: int) -> int:
+    level = parsed_headings[idx].level
+    return next((h.start_line for h in parsed_headings[idx + 1 :] if h.level <= level), total_lines)
+
+
+def _text_metrics(text: str) -> tuple[int, int]:
+    return (len(text.split("\n")), len(text.encode("utf-8"))) if text else (0, 0)
+
+
 def _section_from_parsed(ref: str, body: str, parsed_headings: list[ParsedHeading], anchor: str) -> dict[str, Any]:
     target_idx = next((i for i, h in enumerate(parsed_headings) if h.id == anchor), None)
     if target_idx is None:
         raise Error(f"{ref}: missing anchor #{anchor}")
     target = parsed_headings[target_idx]
-    body_lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    end_line = next(
-        (h.start_line for h in parsed_headings[target_idx + 1 :] if h.level <= target.level),
-        len(body_lines),
-    )
-    heading_obj: dict[str, Any] = {"id": target.id, "title": target.title, "level": target.level}
-    if target.meta:
-        heading_obj["meta"] = target.meta
+    lines = _body_lines(body)
+    end_line = _heading_end_line(parsed_headings, target_idx, len(lines))
     return {
         "anchor": anchor,
-        "heading": heading_obj,
-        "text": models.strip_unsafe_text("\n".join(body_lines[target.start_line : end_line])).strip(),
+        "heading": target.to_dict(),
+        "text": _slice_section(lines, target.start_line, end_line),
     }
 
 
@@ -219,26 +237,25 @@ def _parse_frontmatter_links(path: str, fm_links: object) -> list[tuple[str, dic
     return specs
 
 
-def _compile_note_parts(
-    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
-) -> tuple[dict[str, Any], str, list[ParsedHeading]]:
-    """Compile a Markdown note in one AST pass, returning `(compiled_record, raw_body, parsed_headings)`."""
-    if (role := note_role(path, note_dirs)) is None:
+def compile_note_for_check(
+    path: str, data: bytes, *, brain_name: str, collect_citations: bool = False
+) -> tuple[dict[str, Any], str, list[ParsedHeading], list[tuple[str, str]]]:
+    """Compile a Markdown note in one AST pass, returning `(compiled_record, raw_body, parsed_headings, citations)`."""
+    if (role := note_role(path)) is None:
         raise Error(f"{path}: not an authored note path")
     source_dir, is_bundle = role
     frontmatter, body = split_frontmatter(path, data, parse_yaml=True)
-    frontmatter = sanitize_record_strings(frontmatter)
-    if forbidden := sorted(_RESERVED_FM & frontmatter.keys()):
+    fm = sanitize_record_strings(frontmatter)
+    if forbidden := sorted(_RESERVED_FM & fm.keys()):
         raise Error(f"{path}: frontmatter cannot override computed field {', '.join(forbidden)}")
-    plain_text, parsed_headings, raw_links, tasks, _ = parse_body(path, body)
-    fm = dict(frontmatter)
+    plain_text, parsed_headings, raw_links, tasks, _, citations = parse_body(
+        path, body, collect_citations=collect_citations
+    )
     if (fm_title := fm.pop("title", None)) is not None and not isinstance(fm_title, str):
         raise Error(f"{path}: title must be a string")
     stem = (PurePosixPath(path).parent.name if is_bundle else PurePosixPath(path).stem).replace("-", " ")
     h1_title = next((h.title for h in parsed_headings if h.level == 1 and h.title.strip()), stem)
-    title = clean(
-        strip_unsafe_text(fm_title.strip() if isinstance(fm_title, str) else "") or h1_title, f"{path}: title"
-    )
+    title = clean((fm_title.strip() if isinstance(fm_title, str) else "") or h1_title, f"{path}: title")
     tags = refs.normalize_tags(fm.pop("tags"), path) if "tags" in fm and fm["tags"] is not None else []
     _normalize_frontmatter_fields(path, fm)
 
@@ -246,42 +263,52 @@ def _compile_note_parts(
     links: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     for target, link_meta, sec in [*fm_specs, *raw_links]:
-        parsed = refs.parse_link(path, target, brain_name, note_dirs=note_dirs, section=sec, attr_meta=link_meta)
+        parsed = refs.parse_link(path, target, brain_name, section=sec, attr_meta=link_meta)
         refs.add_link(seen, links, parsed)
 
-    headings_dicts = [
-        {"id": h.id, "title": h.title, "level": h.level, **({"meta": h.meta} if h.meta else {})}
-        for h in parsed_headings
-    ]
-    specs = (
-        ("headings", headings_dicts, {"id", "title", "level"}),
-        ("links", links, {"to", "kind"}),
-        ("tasks", tasks, {"text", "done"}),
-    )
     comp = {
-        key: [{fk: fv for fk, fv in item.items() if fk in keep or fv not in ("", {}, [], None)} for item in seq]
-        for key, seq, keep in specs
+        "headings": [h.to_dict() for h in parsed_headings],
+        "links": [
+            {fk: fv for fk, fv in item.items() if fk in {"to", "kind"} or fv not in ("", {}, [], None)}
+            for item in links
+        ],
+        "tasks": [
+            {fk: fv for fk, fv in item.items() if fk in {"text", "done"} or fv not in ("", {}, [], None)}
+            for item in tasks
+        ],
     }
     base = {"ref": path, "source": source_dir, "kind": "note", "title": title, "text": plain_text}
     merged = {**fm, **base, "tags": tags, **comp, "sha256": digest(data)}
     sanitized = sanitize_record_strings(merged)
     compiled = {k: v for k, v in sanitized.items() if not (k in _OMIT_OPT and v in ("", {}, [], None))}
     encode(compiled)
-    return compiled, body, parsed_headings
+    return compiled, body, parsed_headings, citations
 
 
-def compile_note(
-    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
-) -> dict[str, Any]:
+def compile_note(path: str, data: bytes, *, brain_name: str) -> dict[str, Any]:
     """Compile a Markdown note into a sanitized, schema-ready JSON record (`kind: 'note'`)."""
-    return _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)[0]
+    return compile_note_for_check(path, data, brain_name=brain_name)[0]
 
 
-def compile_note_text_view(
-    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
-) -> tuple[dict[str, Any], str, list[str]]:
+def leaf_sections(body: str, parsed_headings: Sequence[ParsedHeading]) -> list[tuple[str, int, int]]:
+    """Return `(anchor_id, lines, utf8_bytes)` for each un-subdivided section segment (never summing child headings)."""
+    if not parsed_headings:
+        clean_body = strip_unsafe_text(body).strip()
+        return [("", *_text_metrics(clean_body))] if clean_body else []
+    lines = _body_lines(body)
+    total = len(parsed_headings)
+    out: list[tuple[str, int, int]] = []
+    if parsed_headings[0].start_line > 0 and (preamble := _slice_section(lines, 0, parsed_headings[0].start_line)):
+        out.append(("", *_text_metrics(preamble)))
+    for idx, heading in enumerate(parsed_headings):
+        end_line = parsed_headings[idx + 1].start_line if idx + 1 < total else len(lines)
+        out.append((heading.id, *_text_metrics(_slice_section(lines, heading.start_line, end_line))))
+    return out
+
+
+def compile_note_text_view(path: str, data: bytes, *, brain_name: str) -> tuple[dict[str, Any], str, list[str]]:
     """Compile a note once and return `(record, sanitized_markdown_body, frontmatter_link_targets)`."""
-    comp, body, _ = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
+    comp, body, _, _ = compile_note_for_check(path, data, brain_name=brain_name)
     fm_links = [
         str(lk["to"])
         for lk in (comp.get("links") or ())
@@ -290,11 +317,9 @@ def compile_note_text_view(
     return comp, strip_unsafe_text(body).strip(), fm_links
 
 
-def compile_note_section(
-    path: str, data: bytes, anchor: str, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
-) -> dict[str, Any]:
+def compile_note_section(path: str, data: bytes, anchor: str, *, brain_name: str) -> dict[str, Any]:
     """Validate and extract `#anchor` from an authored Markdown note in a single frontmatter + AST pass."""
-    comp, body, parsed_headings = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
+    comp, body, parsed_headings, _ = compile_note_for_check(path, data, brain_name=brain_name)
     sec = _section_from_parsed(path, body, parsed_headings, anchor)
     for key in ("status", "updated", "created"):
         if val := comp.get(key):
@@ -316,32 +341,22 @@ OUTLINE_META_KEYS = (
 )
 
 
-def compile_note_outline(
-    path: str, data: bytes, *, brain_name: str, note_dirs: Iterable[str] = DEFAULT_NOTES
-) -> dict[str, Any]:
+def compile_note_outline(path: str, data: bytes, *, brain_name: str) -> dict[str, Any]:
     """Compile metadata, heading outline with per-section line/byte sizes, and link/task counts without body text."""
-    comp, body, parsed_headings = _compile_note_parts(path, data, brain_name=brain_name, note_dirs=note_dirs)
-    body_lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    clean_body = strip_unsafe_text(body).strip()
-    total_lines = len(clean_body.splitlines()) if clean_body else 0
-    total_bytes = len(clean_body.encode("utf-8"))
-    outline_headings: list[dict[str, Any]] = []
-    for idx, h in enumerate(parsed_headings):
-        end_line = next(
-            (nxt.start_line for nxt in parsed_headings[idx + 1 :] if nxt.level <= h.level),
-            len(body_lines),
+    comp, body, parsed_headings, _ = compile_note_for_check(path, data, brain_name=brain_name)
+    lines = _body_lines(body)
+    total_lines, total_bytes = _text_metrics(strip_unsafe_text(body).strip())
+    outline_headings = [
+        h.to_dict(
+            lines=(
+                m := _text_metrics(
+                    _slice_section(lines, h.start_line, _heading_end_line(parsed_headings, idx, len(lines)))
+                )
+            )[0],
+            bytes=m[1],
         )
-        sec_text = strip_unsafe_text("\n".join(body_lines[h.start_line : end_line])).strip()
-        h_obj: dict[str, Any] = {
-            "id": h.id,
-            "title": h.title,
-            "level": h.level,
-            "lines": len(sec_text.split("\n")) if sec_text else 0,
-            "bytes": len(sec_text.encode("utf-8")),
-        }
-        if h.meta:
-            h_obj["meta"] = h.meta
-        outline_headings.append(h_obj)
+        for idx, h in enumerate(parsed_headings)
+    ]
     tasks = comp.get("tasks") or ()
     open_tasks = sum(1 for t in tasks if isinstance(t, dict) and not t.get("done"))
     return {

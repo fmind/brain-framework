@@ -1,36 +1,216 @@
-"""Unified JSONL record storage (`memories/<source>.jsonl`, `memories/_notes.jsonl`), validation, and ingestion."""
+"""Unified JSONL record storage (`memories/<source>.jsonl`, `memories/_notes.jsonl`), parsing, validation, and ingestion."""
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterable
 from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from bf import events, index, models, schemas
-from bf.models import Error, InputError, decode, encode, failure, now_utc, printable, redact_secrets
-from bf.records_parse import parse_batch as parse_batch
-from bf.records_parse import prepare_record
-from bf.storage import Store, memory_file, source_lock, valid_memory_sources
+from bf import config, events, index_sync, models, refs, schemas, storage
+from bf.models import (
+    DEFAULT_NOTES,
+    RESERVED_MEMORY_SOURCES,
+    Error,
+    InputError,
+    clean,
+    decode,
+    encode,
+    now_utc,
+    safe_error,
+    sanitize_record_strings,
+)
+from bf.storage import Store, memory_file, source_lock
 
-__all__ = ["Mode", "forgotten_ids", "ingest", "iter_jsonl", "memory_file", "valid_memory_sources"]
+__all__ = [
+    "Mode",
+    "forgotten_ids",
+    "ingest",
+    "parse_batch",
+]
 Mode = Literal["upsert", "snapshot"]
 MAX_EVENT_REFS = 64
 MAX_EVENT_REFS_BYTES = 32_768
+_NOTE_ROOTS = tuple(f"{folder}/" for folder in DEFAULT_NOTES)
 
 
-@dataclass
+@dataclass(slots=True)
 class _MergeStats:
     next_lines: dict[str, bytes]
     changed_by_ref: dict[str, dict[str, Any]]
     added_refs: list[str]
     updated_refs: list[str]
     removed_ids: list[str]
-    added: int
-    updated: int
     unchanged: int
     skipped_forgotten: int
+
+
+def _parse_incomplete_flag(inc: object, label: str) -> tuple[bool, int]:
+    if isinstance(inc, dict) and set(inc) == {"missed"} and type(m := inc["missed"]) is int and m >= 0:
+        return m > 0, m
+    if isinstance(inc, bool):
+        return inc, 0
+    raise Error(f"{label}.incomplete: expected a boolean or {{'missed': non-negative integer}}")
+
+
+def _check_record_array(raw: object, label: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
+        raise Error(f"{label}: expected a JSON array of record objects")
+    return [dict(x) for x in raw]
+
+
+def _parse_envelope_dict(whole: dict[str, Any], label: str) -> tuple[list[dict[str, Any]], bool, int]:
+    if set(whole) == {"incomplete"}:
+        inc_flag, missed = _parse_incomplete_flag(whole["incomplete"], label)
+        return [], inc_flag, missed
+    if "records" not in whole or "id" in whole:
+        return [dict(whole)], False, 0
+    if extra := sorted(set(whole) - {"records", "incomplete"}):
+        raise Error(f"{label}: unknown batch envelope keys {', '.join(extra)}")
+    recs = _check_record_array(whole["records"], f"{label}.records")
+    inc_flag, missed = _parse_incomplete_flag(whole["incomplete"], label) if "incomplete" in whole else (False, 0)
+    return recs, inc_flag, missed
+
+
+def _try_decode_whole_object(text: str, label: str) -> dict[str, Any] | None:
+    try:
+        whole = decode(text, label)
+    except Error as err:
+        if "duplicate key" in str(err) or "must be finite" in str(err):
+            raise
+        return None
+    return whole if isinstance(whole, dict) else None
+
+
+def parse_batch(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]], bool, int]:
+    """Parse JSON array, `{"records": [...], "incomplete"?}` envelope, single object, or streaming JSONL with `{"incomplete": ...}` trailer."""
+    if len(data) > models.MAX_BATCH:
+        raise Error(f"{label} exceeds {models.MAX_BATCH} bytes; split the batch")
+    try:
+        text = data.decode("utf-8").removeprefix("\ufeff").strip()
+    except UnicodeDecodeError as error:
+        raise Error(f"{label} is not valid UTF-8") from error
+    if not text:
+        return [], False, 0
+    if text.startswith("["):
+        return _check_record_array(decode(text, label), label), False, 0
+    if text.startswith("{") and (whole := _try_decode_whole_object(text, label)) is not None:
+        return _parse_envelope_dict(whole, label)
+    items: list[dict[str, Any]] = []
+    incomplete = False
+    missed_total = 0
+    for num, ln in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+        if stripped := ln.strip():
+            line_lbl = f"{label} line {num}"
+            if not isinstance(parsed := decode(stripped, line_lbl), dict):
+                raise Error(f"{line_lbl}: expected a JSON object")
+            if set(parsed) == {"incomplete"}:
+                line_inc, line_missed = _parse_incomplete_flag(parsed.get("incomplete"), line_lbl)
+                incomplete = incomplete or line_inc
+                missed_total += line_missed
+            else:
+                items.append(dict(parsed))
+    return items, incomplete, missed_total
+
+
+def _unpack_link_dict(item: dict[str, Any], label: str) -> tuple[str, str, dict[str, str], bool, str]:
+    if extra := sorted(set(item) - {"to", "kind", "anchor", "meta", "section"}):
+        raise Error(f"{label}.links: unknown link keys {', '.join(extra)}; put metadata under 'meta'")
+    for field_key in ("kind", "anchor", "section"):
+        if item.get(field_key) is not None and not isinstance(item[field_key], str):
+            raise Error(f"{label}.links: {field_key} must be a string")
+    meta = {} if item.get("meta") is None else item["meta"]
+    if not isinstance(meta, dict) or not all(isinstance(x, str) for kv in meta.items() for x in kv):
+        raise Error(f"{label}.links: link meta must map strings to strings")
+    tgt, frag = str(item["to"]), str(item.get("anchor") or "")
+    if frag and "#" in tgt and tgt.partition("#")[2] != frag:
+        raise Error(f"{label}.links: conflicting #anchor on target")
+    tgt = f"{tgt}#{frag}" if frag and "#" not in tgt else tgt
+    return tgt, str(item.get("section") or ""), meta, not tgt.startswith(_NOTE_ROOTS), str(item.get("kind") or "")
+
+
+def normalize_record_links(raw_links: object, label: str, brain_name: str) -> list[dict[str, Any]]:
+    if raw_links is None:
+        return []
+    if not isinstance(raw_links, list):
+        raise Error(f"{label}.links must be a list")
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for item in raw_links:
+        if isinstance(item, str):
+            if not item.strip():
+                raise Error(f"{label}.links entries must be nonempty link targets")
+            tgt, sec, meta, req, kind = item, "", None, not item.startswith(_NOTE_ROOTS), ""
+        elif isinstance(item, dict) and isinstance(item.get("to"), str):
+            tgt, sec, meta, req, kind = _unpack_link_dict(item, label)
+        else:
+            raise Error(f"{label}.links entries must be target strings or link objects")
+        parsed = refs.parse_link(
+            label, tgt, brain_name, section=sec, attr_meta=meta, relative_base=False, require_uri=req
+        )
+        if kind and parsed["kind"] != kind:
+            raise Error(f"{label}.links: link kind {kind!r} does not match target")
+        if prob := refs.record_link_problem(parsed):
+            raise Error(f"{label}: {prob}")
+        refs.add_link(seen, out, parsed)
+    return refs.dedupe_typed_links(out)
+
+
+def _validate_record_id(raw: dict[str, Any], label: str) -> str:
+    raw_id_orig = raw.get("id")
+    if not isinstance(raw_id_orig, str):
+        raise Error(f"{label}: missing required string 'id'")
+    if models.invisible(raw_id_orig):
+        raise Error(f"{label}.id must contain no invisible format characters")
+    rec_id = clean(models.strip_unsafe_text(raw_id_orig), f"{label}.id")
+    if not refs.is_valid_record_id(rec_id):
+        raise Error(f"{label}.id must contain no whitespace, '#', '//' prefix, or non-URL '?'")
+    return rec_id
+
+
+def _normalize_optional_record_fields(rec: dict[str, Any], label: str) -> None:
+    if (txt := rec.get("text")) is None:
+        rec["text"] = ""
+    elif not isinstance(txt, str) or len(txt) > 4 << 20:
+        raise Error(f"{label}.text {'exceeds 4 MiB' if isinstance(txt, str) else 'must be a string'}")
+    if "url" in rec:
+        if not isinstance(rec["url"], str):
+            raise Error(f"{label}.url must be a string")
+        if rec["url"]:
+            rec["url"] = refs.validate_url(rec["url"], f"{label}.url")
+        else:
+            rec.pop("url")
+    for field_name in ("created", "updated"):
+        if field_name in rec:
+            if not isinstance(val := rec[field_name], str):
+                raise Error(f"{label}.{field_name} must be an ISO 8601 date or timestamp string")
+            if not val:
+                del rec[field_name]
+            else:
+                rec[field_name] = models.normalize_iso_date_or_time(val, f"{label}.{field_name}")
+    if "stale_after" in rec and rec["stale_after"] is not None:
+        rec["stale_after"] = models.validate_stale_after(rec["stale_after"], f"{label}.stale_after")
+
+
+def _prepare_record(raw: dict[str, Any], source: str, idx: int, brain_name: str) -> dict[str, Any]:
+    label = f"{source}[{idx}]"
+    rec_id = _validate_record_id(raw, label)
+    rec = sanitize_record_strings(dict(raw))
+    if not isinstance(raw_title := rec.get("title"), str):
+        raise Error(f"{label}: missing required string 'title'")
+    exp_ref = f"{source}:{rec_id}"
+    rec["id"] = rec_id
+    rec["title"] = clean(models.strip_unsafe_text(raw_title), f"{label}.title")
+    for key, exp in (("source", source), ("ref", exp_ref), ("kind", "memory")):
+        if key in rec and rec[key] != exp:
+            raise Error(f"{label}.{key} must {'equal' if key == 'kind' else 'match'} {exp!r}")
+    rec["source"], rec["ref"], rec["kind"] = source, exp_ref, "memory"
+    _normalize_optional_record_fields(rec, label)
+    rec["tags"] = refs.normalize_tags(rec["tags"], label) if rec.get("tags") is not None else []
+    rec["links"] = normalize_record_links(rec.get("links"), label, brain_name)
+    rec.pop("ingested_at", None)
+    encode(rec)
+    return rec
 
 
 def _bound_refs(ref_list: list[str]) -> tuple[list[str], bool]:
@@ -47,18 +227,6 @@ def _bound_refs(ref_list: list[str]) -> tuple[list[str], bool]:
     return kept, False
 
 
-def iter_jsonl(store: Store, path: str, *, check_duplicates: bool = False) -> Generator[tuple[bytes, dict[str, Any]]]:
-    """Stream `(raw_line_bytes, parsed_dict)` for each non-empty line in JSONL file `path`."""
-    with closing(store.iter_lines(path, models.MAX_FILE)) as lines:
-        for idx, raw_line in enumerate(lines, 1):
-            if not (stripped := raw_line.strip()):
-                continue
-            parsed = decode(stripped, f"{path}:{idx}", check_duplicates=check_duplicates)
-            if not isinstance(parsed, dict):
-                raise Error(f"{path}:{idx}: expected a JSON object")
-            yield stripped, parsed
-
-
 def forgotten_ids(store: Store, source: str) -> set[str]:
     """Return the set of explicitly forgotten record IDs from `memories/<source>.forgotten`."""
     try:
@@ -71,7 +239,7 @@ def forgotten_ids(store: Store, source: str) -> set[str]:
         raise Error(f"memories/{source}.forgotten: file is not valid UTF-8") from None
     prefix = f"{source}:"
     out: set[str] = set()
-    for ln in text.splitlines():
+    for ln in text.split("\n"):
         item = ln.strip()
         if not item or item.startswith("#"):
             continue
@@ -87,7 +255,7 @@ def validate_ingest_args(
     """Validate brain-independent `bf ingest` arguments before reading stdin/files or `bf.yaml`."""
     if not models.NAME_RE.fullmatch(source):
         raise InputError("source must start with a lowercase letter and use only lowercase letters, digits, or '-'")
-    if source in models.RESERVED_SOURCES:
+    if source in RESERVED_MEMORY_SOURCES:
         raise InputError(f"source {source!r} is reserved; choose a sensor name")
     if mode not in {"upsert", "snapshot"}:
         raise InputError("mode must be upsert or snapshot")
@@ -96,7 +264,7 @@ def validate_ingest_args(
     if schema_name:
         if not models.NAME_RE.fullmatch(schema_name):
             raise InputError("schema name must use lowercase letters, digits, or '-'")
-        if schema_name in models.RESERVED_SOURCES:
+        if schema_name in RESERVED_MEMORY_SOURCES:
             raise InputError(f"schema name {schema_name!r} is reserved")
 
 
@@ -104,14 +272,13 @@ def _prepare_and_validate_batch(
     raw_items: list[dict[str, Any]],
     source: str,
     brain_name: str,
-    note_dirs: Iterable[str],
     stamp: str,
     user_validator: Any,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     prepared: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_items):
-        rec = prepare_record(item, source, idx, brain_name, note_dirs)
+        rec = _prepare_record(item, source, idx, brain_name)
         if (rec_id := str(rec["id"])) in seen_ids:
             raise Error(f"{source}: duplicate record id {rec_id!r} in input batch")
         seen_ids.add(rec_id)
@@ -126,19 +293,37 @@ def _prepare_and_validate_batch(
     return prepared, seen_ids
 
 
-def _load_existing_records(
-    store: Store, target_file: str, seen_ids: set[str]
-) -> tuple[tuple[int, int, int] | None, dict[str, tuple[bytes, dict[str, Any] | None]]]:
+@dataclass(frozen=True, slots=True)
+class _ExistingSource:
+    pre_stat: tuple[int, int, int] | None
+    rows: dict[str, tuple[bytes, dict[str, Any] | None]]
+    clean_append: bool
+
+
+def _load_existing_records(store: Store, target_file: str, seen_ids: set[str]) -> _ExistingSource:
     pre_stat: tuple[int, int, int] | None = None
     existing: dict[str, tuple[bytes, dict[str, Any] | None]] = {}
-    with suppress(FileNotFoundError):
-        st_pre = store.stat(target_file)
+    clean_append = False
+    with suppress(FileNotFoundError), store.open_for_reads(target_file) as (fd, st_pre):
         pre_stat = (st_pre.st_mtime_ns, st_pre.st_size, st_pre.st_ino)
-        with closing(iter_jsonl(store, target_file, check_duplicates=False)) as existing_rows:
-            for raw_ln, parsed in existing_rows:
+        clean_append = st_pre.st_size > 0
+        with closing(storage.iter_lines_fd(fd, target_file, models.MAX_FILE, closefd=False)) as raw_lines:
+            for idx, (_, raw_ln) in enumerate(raw_lines, 1):
+                stripped = raw_ln.strip()
+                if raw_ln != stripped + b"\n":
+                    clean_append = False
+                if not stripped:
+                    continue
+                parsed = decode(stripped, f"{target_file}:{idx}", check_duplicates=False)
+                if not isinstance(parsed, dict):
+                    raise Error(f"{target_file}:{idx}: expected a JSON object")
                 if isinstance(eid := parsed.get("id"), str) and eid:
-                    existing[eid] = (raw_ln, parsed if eid in seen_ids else None)
-    return pre_stat, existing
+                    if eid in existing:
+                        clean_append = False
+                    existing[eid] = (stripped, parsed if eid in seen_ids else None)
+                else:
+                    clean_append = False
+    return _ExistingSource(pre_stat, existing, clean_append)
 
 
 def _merge_records(
@@ -155,103 +340,133 @@ def _merge_records(
     changed_by_ref: dict[str, dict[str, Any]] = {}
     added_refs: list[str] = []
     updated_refs: list[str] = []
-    added = updated = unchanged = skipped_forgotten = 0
+    unchanged = skipped_forgotten = 0
     for rec in prepared:
         rec_id = str(rec["id"])
         if rec_id in forgotten:
             skipped_forgotten += 1
             continue
-        stamped = {**rec, "ingested_at": stamp}
         ref = f"{source}:{rec_id}"
-        if rec_id not in existing:
-            next_lines[rec_id] = encode(stamped).rstrip(b"\n")
-            changed_by_ref[ref] = stamped
-            added_refs.append(ref)
-            added += 1
-            continue
-        old_raw, old_rec = existing[rec_id]
-        cmp_old = {k: v for k, v in (old_rec or {}).items() if k != "ingested_at"}
-        if old_rec is not None and encode(cmp_old) == encode(rec):
-            next_lines[rec_id] = old_raw
-            unchanged += 1
-        else:
-            next_lines[rec_id] = encode(stamped).rstrip(b"\n")
-            changed_by_ref[ref] = stamped
-            updated_refs.append(ref)
-            updated += 1
+        if (prev := existing.get(rec_id)) is not None:
+            old_raw, old_rec = prev
+            cmp_old = {k: v for k, v in (old_rec or {}).items() if k != "ingested_at"}
+            if old_rec is not None and encode(cmp_old) == encode(rec):
+                next_lines[rec_id] = old_raw
+                unchanged += 1
+                continue
+        stamped = {**rec, "ingested_at": stamp}
+        next_lines[rec_id] = encode(stamped).rstrip(b"\n")
+        changed_by_ref[ref] = stamped
+        (updated_refs if prev is not None else added_refs).append(ref)
     if not snap_complete:
         for eid, (old_raw, _) in existing.items():
             if eid not in forgotten and eid not in next_lines:
                 next_lines[eid] = old_raw
     removed_ids = [eid for eid in existing if eid not in next_lines]
-    existing_n, surviving, removed = len(existing), len(next_lines), len(removed_ids)
-    too_many = surviving == 0 or (existing_n >= 10 and removed * 2 > existing_n)
-    if snap_complete and existing and not allow_removal and too_many:
-        raise Error(f"{source}: snapshot would remove {removed} of {existing_n} records; pass --allow-removal")
-    return _MergeStats(
-        next_lines, changed_by_ref, added_refs, updated_refs, removed_ids, added, updated, unchanged, skipped_forgotten
+    unforgotten_existing = sum(1 for eid in existing if eid not in forgotten)
+    unexpected_removed = sum(1 for eid in removed_ids if eid not in forgotten)
+    surviving = len(next_lines)
+    too_many = unexpected_removed > 0 and (
+        surviving == 0 or (unforgotten_existing >= 10 and unexpected_removed * 2 > unforgotten_existing)
     )
+    if snap_complete and unforgotten_existing and not allow_removal and too_many:
+        raise Error(
+            f"{source}: snapshot would remove {unexpected_removed} of {unforgotten_existing} records; pass --allow-removal"
+        )
+    return _MergeStats(next_lines, changed_by_ref, added_refs, updated_refs, removed_ids, unchanged, skipped_forgotten)
+
+
+def _ordered_write_keys(mode: Mode, existing_keys: list[str], next_lines: dict[str, bytes]) -> list[str]:
+    if mode != "upsert" or not existing_keys:
+        return sorted(next_lines)
+    kept = [k for k in existing_keys if k in next_lines]
+    kept_set = set(kept)
+    return [*kept, *sorted(k for k in next_lines if k not in kept_set)]
+
+
+def _write_source_file(
+    store: Store,
+    source: str,
+    target_file: str,
+    mode: Mode,
+    existing_src: _ExistingSource,
+    stats: _MergeStats,
+) -> tuple[dict[str, tuple[int, int]], tuple[int, int, int] | None, bool]:
+    row_offsets: dict[str, tuple[int, int]] = {}
+    surviving = len(stats.next_lines)
+    if surviving == 0:
+        with suppress(FileNotFoundError):
+            store.delete(target_file)
+        return row_offsets, existing_src.pre_stat, False
+
+    pre_stat = existing_src.pre_stat
+    chunks: list[bytes] = []
+    pos = 0
+    existing_pos = 0
+    for key in _ordered_write_keys(mode, list(existing_src.rows), stats.next_lines):
+        line_b = stats.next_lines[key]
+        line_len = len(line_b) + 1
+        row_offsets[f"{source}:{key}"] = (pos, line_len)
+        chunks.append(line_b)
+        chunks.append(b"\n")
+        pos += line_len
+        if key in existing_src.rows:
+            existing_pos = pos
+    if pos > models.MAX_FILE:
+        raise Error(f"{target_file}: file exceeds {models.MAX_FILE} bytes")
+    store.write(target_file, b"".join(chunks), mode=0o600, dir_mode=0o700)
+    append_only = (
+        mode == "upsert"
+        and pre_stat is not None
+        and existing_src.clean_append
+        and not stats.updated_refs
+        and not stats.removed_ids
+        and bool(stats.added_refs)
+        and existing_pos == pre_stat[1]
+    )
+    return row_offsets, pre_stat, append_only
 
 
 def _write_and_sync_source(
     store: Store,
-    brain_name: str,
-    reserved: frozenset[str],
+    cfg: config.Config,
     source: str,
     target_file: str,
-    pre_stat: tuple[int, int, int] | None,
+    mode: Mode,
+    existing_src: _ExistingSource,
     stats: _MergeStats,
     *,
     incomplete: bool,
     incomplete_missed: int = 0,
 ) -> tuple[str, dict[str, Any]]:
-    row_offsets: dict[str, tuple[int, int]] = {}
+    row_offsets, sync_pre_stat, append_only = _write_source_file(store, source, target_file, mode, existing_src, stats)
     surviving = len(stats.next_lines)
-    if surviving > 0:
-        chunks: list[bytes] = []
-        pos = 0
-        for key in sorted(stats.next_lines):
-            line_b = stats.next_lines[key]
-            line_len = len(line_b) + 1
-            row_offsets[f"{source}:{key}"] = (pos, line_len)
-            chunks.append(line_b)
-            chunks.append(b"\n")
-            pos += line_len
-        if pos > models.MAX_FILE:
-            raise Error(f"{target_file}: file exceeds {models.MAX_FILE} bytes")
-        store.write(target_file, b"".join(chunks), mode=0o600, dir_mode=0o700)
-    else:
-        with suppress(FileNotFoundError):
-            store.delete(target_file)
-
-    changed_rows = [
-        (row_offsets[ref][0], row_offsets[ref][1], rec_obj)
-        for ref, rec_obj in stats.changed_by_ref.items()
-        if ref in row_offsets
-    ]
+    changed_rows = [(*row_offsets[ref], rec_obj) for ref, rec_obj in stats.changed_by_ref.items()]
     index_warning = ""
     try:
-        index.sync_source_delta(
+        index_sync.sync_source_delta(
             store,
-            brain_name,
+            cfg.name,
             source,
             target_file,
-            pre_stat=pre_stat,
+            pre_stat=sync_pre_stat,
             changed_rows=changed_rows,
             row_offsets=row_offsets,
             removed_refs=[f"{source}:{eid}" for eid in stats.removed_ids],
             total_count=surviving,
-            reserved=reserved,
+            index_fts=(source not in cfg.search_exclude),
+            append_only=append_only,
+            excluded_sources=cfg.search_exclude,
             locked=False,
         )
     except (Error, OSError) as err:
-        index_warning = redact_secrets(printable(failure(err)))
+        index_warning = safe_error(err)
     added_out, added_trunc = _bound_refs(sorted(stats.added_refs))
     updated_out, updated_trunc = _bound_refs(sorted(stats.updated_refs))
     event_data = {
         "records": surviving,
-        "added": stats.added,
-        "updated": stats.updated,
+        "added": len(stats.added_refs),
+        "updated": len(stats.updated_refs),
         "removed": len(stats.removed_ids),
         "incomplete": incomplete,
         **({"incomplete_missed": incomplete_missed} if incomplete_missed > 0 else {}),
@@ -274,12 +489,8 @@ def ingest(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Validate against core record schema + optional `schemas/<schema>.json`, write canonical JSONL, best-effort sync FTS5, and emit `records.ingested`."""
-    from bf import config
-
     validate_ingest_args(source, mode=mode, schema_name=schema_name, allow_removal=allow_removal)
     cfg = config.load(store)
-    if source in cfg.reserved_sources:
-        raise InputError(f"source {source!r} is reserved; choose a sensor name")
 
     configured_schema = cfg.source_schemas.get(source, "")
     eff_schema = schema_name or configured_schema or source
@@ -289,38 +500,35 @@ def ingest(
 
     raw_items, incomplete, incomplete_missed = parse_batch(data)
     stamp = now_utc(now)
-    prepared, seen_ids = _prepare_and_validate_batch(raw_items, source, cfg.name, cfg.notes, stamp, user_validator)
+    prepared, seen_ids = _prepare_and_validate_batch(raw_items, source, cfg.name, stamp, user_validator)
 
     target_file = memory_file(source)
-    emitted_event_data: dict[str, Any] | None = None
     index_warning = ""
     with nullcontext() if dry_run else source_lock(store, source):
         forgotten = forgotten_ids(store, source)
-        pre_stat, existing = _load_existing_records(store, target_file, seen_ids)
+        existing_src = _load_existing_records(store, target_file, seen_ids)
         stats = _merge_records(
             prepared,
-            existing,
+            existing_src.rows,
             forgotten,
             source,
             stamp,
             snap_complete=(mode == "snapshot" and not incomplete),
             allow_removal=allow_removal,
         )
-        if not dry_run and (stats.added or stats.updated or stats.removed_ids):
+        if not dry_run and (stats.added_refs or stats.updated_refs or stats.removed_ids):
             index_warning, emitted_event_data = _write_and_sync_source(
                 store,
-                cfg.name,
-                cfg.reserved_sources,
+                cfg,
                 source,
                 target_file,
-                pre_stat,
+                mode,
+                existing_src,
                 stats,
                 incomplete=incomplete,
                 incomplete_missed=incomplete_missed,
             )
-
-    if emitted_event_data is not None:
-        events.append_event(store, "records.ingested", source, emitted_event_data, now=now)
+            events.append_event(store, "records.ingested", source, emitted_event_data, now=now)
 
     out_doc: dict[str, Any] = {
         "ok": True,
@@ -328,8 +536,8 @@ def ingest(
         "source": source,
         "mode": mode,
         "records": len(stats.next_lines),
-        "added": stats.added,
-        "updated": stats.updated,
+        "added": len(stats.added_refs),
+        "updated": len(stats.updated_refs),
         "unchanged": stats.unchanged,
         "removed": len(stats.removed_ids),
         "forgotten": stats.skipped_forgotten,

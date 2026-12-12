@@ -56,8 +56,7 @@ bf watch                                                    # Supervises inbox d
 In a second terminal, `cd` into that printed demo directory (redefining the `bf()` helper if `bf` is not on your `PATH`), then append a JSON line to `.bf/state/inbox/inbox.jsonl` to watch `inbox` emit `loop.message` and wake `triage` live:
 
 ```bash
-mkdir -p .bf/state/inbox
-printf '{"text":"urgent pricing change"}\n' >> .bf/state/inbox/inbox.jsonl
+(umask 077 && mkdir -p .bf/state/inbox && printf '{"text":"urgent pricing change"}\n' >> .bf/state/inbox/inbox.jsonl)
 bf events --format text
 ```
 

@@ -10,10 +10,10 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tests.conftest import ROOT
+
 from bf import engine, events, loops, query, review, verify
 from bf.storage import Store
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_example_brain_end_to_end(tmp_path: Path) -> None:

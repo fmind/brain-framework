@@ -1,4 +1,4 @@
-"""Tests for v20 loop execution, schedules, concurrency, env_from least privilege, backoff, and dry-run."""
+"""Tests for v21 loop execution, schedules, concurrency, env_from least privilege, backoff, and dry-run."""
 
 from __future__ import annotations
 
@@ -6,20 +6,30 @@ import json
 import shutil
 import sys
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
+from tests.conftest import load_jsonl as _load_jsonl
+from tests.conftest import make_brain, wait_until
 
-from bf import cli, config, cron, daemon, engine, events, loops, models, proc, records, render, state, status, watch
+from bf import (
+    cli,
+    config,
+    cron,
+    daemon,
+    engine,
+    events,
+    loops,
+    models,
+    proc,
+    render,
+    state,
+    status,
+    watch,
+)
 from bf.models import FORMAT, NOTES_FILE, Error, InputError
-from bf.storage import Store
-
-
-def _load_jsonl(store: Store, path: str) -> list[dict[str, Any]]:
-    return [rec for _, rec in records.iter_jsonl(store, path)]
+from bf.storage import Store, memory_file, private_dir
 
 
 def test_loops_schedules_events_where_convention_daemons_emit_and_timeout(tmp_path: Path) -> None:
@@ -108,7 +118,7 @@ def test_loops_schedules_events_where_convention_daemons_emit_and_timeout(tmp_pa
 
     conv_res = loops.run_loops(store, ("conv-sensor",), now=t0)
     assert conv_res["ok"]
-    assert _load_jsonl(store, records.memory_file("conv-sensor"))[0]["id"] == "c1"
+    assert _load_jsonl(store, memory_file("conv-sensor"))[0]["id"] == "c1"
     glob_dry = loops.run_loops(store, ("conv-*",), dry_run=True, now=t0)
     assert [r["loop"] for r in glob_dry["results"]] == ["conv-sensor"]
     all_dry = loops.run_loops(store, all_loops=True, dry_run=True, now=t0)
@@ -140,14 +150,14 @@ def test_loops_schedules_events_where_convention_daemons_emit_and_timeout(tmp_pa
     assert due1["ok"], due1
     assert [r["loop"] for r in due1["results"]] == ["feed", "brief"]
     assert "concepts/dirty-due.md" not in store.read(NOTES_FILE).decode()
-    assert set(loops.load_unit_state(store, "brief")["schedule_last"]) == {"every:86400", "cron:0 8 * * 0"}
-    feed_saved = _load_jsonl(store, records.memory_file("feed"))[0]
+    assert set(state.load_unit_state(store, "brief")["schedule_last"]) == {"every:86400", "cron:0 8 * * 0"}
+    feed_saved = _load_jsonl(store, memory_file("feed"))[0]
     assert feed_saved["id"] == "f1"
     assert feed_saved["text"] == "2026-11-14T09:00:00Z"
 
     t_ov = t0 + timedelta(minutes=2)
     assert loops.run_loops(store, ("feed",), now=t_ov)["ok"]
-    feed_ov = _load_jsonl(store, records.memory_file("feed"))[0]
+    feed_ov = _load_jsonl(store, memory_file("feed"))[0]
     assert feed_ov["text"] == "2026-11-15T08:50:00Z"
 
     t1 = t0 + timedelta(minutes=5)
@@ -239,13 +249,13 @@ def test_loops_schedules_events_where_convention_daemons_emit_and_timeout(tmp_pa
         "  rev:\n    run: [bf, review]\n"
         "  chk:\n    run: [bf, check]\n"
         "  rel-script:\n    run: [routines/exec_rel.py]\n    ingest: snapshot\n"
-        f"  bad-ing:\n    run: [{sys.executable!r}, sensors/bad_json.py]\n    ingest:\n      source: feed\n"
+        f"  bad-ing:\n    run: [{sys.executable!r}, sensors/bad_json.py]\n    ingest: upsert\n"
         f"  exit-fail:\n    run: [{sys.executable!r}, -c, 'import sys; sys.exit(2)']\n".encode(),
     )
     rev_chk = loops.run_loops(store, ("rev", "chk", "rel-script"), now=t1)
     assert rev_chk["ok"]
     assert loops.run_loops(store, ("rel-script",), now=t1)["ok"]
-    assert _load_jsonl(store, records.memory_file("rel-script"))[0]["id"] == "r1"
+    assert _load_jsonl(store, memory_file("rel-script"))[0]["id"] == "r1"
     bad_ing = loops.run_loops(store, ("bad-ing",), now=t1)
     assert not bad_ing["ok"]
     pf_res = loops.run_loops(store, ("exit-fail",), now=t1)
@@ -320,10 +330,7 @@ def test_concurrency_per_loop_locks_dead_letter_and_where_predicates(tmp_path: P
     t_hold = threading.Thread(target=lambda: loops.run_loops(store, ("hold",), stop_event=stop_hold), daemon=True)
     t_hold.start()
     try:
-        dl = time.monotonic() + 5.0
-        while time.monotonic() < dl and not (root / "routines" / "hold.up").exists():
-            time.sleep(0.02)
-        assert (root / "routines" / "hold.up").exists()
+        assert wait_until(lambda: (root / "routines" / "hold.up").exists(), timeout=5.0)
         with pytest.raises(models.BusyError, match="already running"):
             loops.run_loops(store, ("hold",))
         due_busy = loops.run_loops(store, due_only=True)
@@ -346,7 +353,7 @@ def test_concurrency_per_loop_locks_dead_letter_and_where_predicates(tmp_path: P
         r = loops.run_loops(store, due_only=True, now=tick_t)
         assert r["ran"] == 1
         assert not r["ok"]
-        st_p = loops.load_unit_state(store, "poison")
+        st_p = state.load_unit_state(store, "poison")
         if attempt < 3:
             assert st_p["event_seq"] < ev_bad["seq"]
             assert st_p["event_failures"] == attempt
@@ -367,23 +374,24 @@ def test_concurrency_per_loop_locks_dead_letter_and_where_predicates(tmp_path: P
             "f": config.LoopSpec(name="f", run=("echo",), schedules=(config.ScheduleSpec("every:300", every=300),)),
         },
     )
-    loops.save_unit_state(
-        store, {**loops.load_unit_state(store, "c"), "schedule_last": {"cron:0 8 * * *": "2026-11-15T08:00:00Z"}}
+    state.save_unit_state(
+        store, {**state.load_unit_state(store, "c"), "schedule_last": {"cron:0 8 * * *": "2026-11-15T08:00:00Z"}}
     )
-    loops.save_unit_state(
-        store, {**loops.load_unit_state(store, "e"), "schedule_last": {"every:30": "2026-11-16T07:59:25Z"}}
+    state.save_unit_state(
+        store, {**state.load_unit_state(store, "e"), "schedule_last": {"every:30": "2026-11-16T07:59:25Z"}}
     )
-    loops.save_unit_state(
+    state.save_unit_state(
         store,
         {
-            **loops.load_unit_state(store, "f"),
+            **state.load_unit_state(store, "f"),
             "status": "failed",
             "consecutive_failures": 1,
+            "schedule_failures": 1,
             "last_end": "2026-11-16T07:59:30Z",
         },
     )
-    assert 10.0 <= watch.next_due_delay(store, cron_cfg, now_d) <= 20.0
-    assert watch.next_due_delay(store, cron_cfg, datetime(2026, 11, 16, 8, 0, 5, tzinfo=UTC)) == 0.5
+    assert 10.0 <= loops.next_due_delay(store, cron_cfg, now_d) <= 20.0
+    assert loops.next_due_delay(store, cron_cfg, datetime(2026, 11, 16, 8, 0, 5, tzinfo=UTC)) == 0.5
 
 
 def test_env_from_least_privilege_secret_redaction_and_backoff(
@@ -436,7 +444,7 @@ def test_env_from_least_privilege_secret_redaction_and_backoff(
     # Precedence: .env > host > bf.yaml env; unlisted keys stay blocked, "" unsets, XDG_RUNTIME_DIR inherits from host.
     ok_res = loops.run_loops(store, ("warn-ok",))
     assert ok_res["ok"]
-    warn_saved = _load_jsonl(store, records.memory_file("warn-ok"))[0]
+    warn_saved = _load_jsonl(store, memory_file("warn-ok"))[0]
     assert (
         warn_saved["title"]
         == f"/base/gws|/base/only|gh_from_dotenv|dotenv_secret_val||||{tmp_path / 'run-dir'}|{root.resolve()}"
@@ -444,7 +452,7 @@ def test_env_from_least_privilege_secret_redaction_and_backoff(
 
     lo_res = loops.run_loops(store, ("loop-override",), extra_args=("--lit",))
     assert lo_res["ok"]
-    lo_saved = _load_jsonl(store, records.memory_file("loop-override"))[0]
+    lo_saved = _load_jsonl(store, memory_file("loop-override"))[0]
     assert lo_saved["title"] == "/loop/gws||--lit"
 
     proxy_tok = "proxy_pass_123456"
@@ -468,7 +476,7 @@ def test_env_from_least_privilege_secret_redaction_and_backoff(
     t0 = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
     assert not loops.run_loops(store, ("flaky",), now=t0)["ok"]
     cfg = config.load(store)
-    flaky_state = loops.load_unit_state(store, "flaky")
+    flaky_state = state.load_unit_state(store, "flaky")
     assert flaky_state["consecutive_failures"] == 1
     assert cron.due_schedules(cfg.loops["flaky"], flaky_state, t0 + timedelta(seconds=10)) == ()
     assert cron.due_schedules(cfg.loops["flaky"], flaky_state, t0 + timedelta(seconds=65)) != ()
@@ -542,7 +550,7 @@ def test_convention_explicit_run_decoupling_and_bf_pe_isolation(tmp_path: Path) 
         "  fast:\n    timeout: 2m\n    enabled: false\n"
         "  sym-loop:\n    enabled: false\n"
         "  explicit-sensor:\n    run: [python3, sensors/exec-py.py]\n    enabled: false\n"
-        "  explicit-ingest:\n    run: [python3, sensors/exec-py.py]\n    ingest:\n      source: gh-2026\n      mode: snapshot\n      schema: gh\n".encode(),
+        "  explicit-ingest:\n    run: [python3, sensors/exec-py.py]\n    ingest:\n      mode: snapshot\n      schema: gh\n".encode(),
     )
     cfg = config.load(store)
     assert config.resolve_loop(store, cfg.loops["prio"]) == (("sensors/prio",), "prio", "upsert", "prio", 300)
@@ -586,7 +594,7 @@ def test_convention_explicit_run_decoupling_and_bf_pe_isolation(tmp_path: Path) 
     )
     assert config.resolve_loop(store, cfg.loops["explicit-ingest"]) == (
         ("python3", "sensors/exec-py.py"),
-        "gh-2026",
+        "explicit-ingest",
         "snapshot",
         "gh",
         300,
@@ -600,35 +608,36 @@ def test_convention_explicit_run_decoupling_and_bf_pe_isolation(tmp_path: Path) 
         config.resolve_loop(store, cfg.loops["noexec"])
 
     assert loops.run_loops(store, ("prio", "custom"))["ok"]
-    assert _load_jsonl(store, records.memory_file("prio"))[0]["title"] == "From sensor"
+    assert _load_jsonl(store, memory_file("prio"))[0]["title"] == "From sensor"
     assert not store.exists("memories/custom.jsonl")
 
     bf_argv, _, stdin_b, _ = proc.prepare_unit(store, "b", ("bf", "build"), "r1", "2026-11-20T00:00:00Z")
     assert bf_argv == [sys.executable, "-P", "-E", "-m", "bf", "build"]
     assert stdin_b is None
 
+    ph_code = (
+        'import json, os, sys; print(json.dumps({"args": sys.argv[1:], '
+        '"trigger": os.environ.get("BF_TRIGGER", ""), "run": os.environ.get("BF_RUN", "")}))'
+    )
+    ph_run = json.dumps([sys.executable, "-c", ph_code, "{{brain}}", "{{loop}}", "{{state}}", "{{start}}", "{{end}}"])
     store.write(
         "bf.yaml",
-        (
-            f"version: {FORMAT}\nname: conv-brain\nloops:\n"
-            "  ph:\n"
-            f"    run: [{sys.executable!r}, -c, 'import json, sys; print(json.dumps({{\"args\": sys.argv[1:]}}))', "
-            "'{{brain}}', '{{loop}}', '{{state}}', '{{start}}', '{{end}}', '{{trigger}}', '{{run}}']\n"
-        ).encode(),
+        f"version: {FORMAT}\nname: conv-brain\nloops:\n  ph:\n    run: {ph_run}\n".encode(),
     )
     now = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
     dry = loops.run_loops(store, ["ph"], dry_run=True, now=now)
-    assert dry["results"][0]["argv"][3:9] == [
+    assert dry["results"][0]["argv"][3:8] == [
         str(store.root),
         "ph",
         str(store.root / ".bf" / "state" / "ph"),
         "2026-11-21T12:00:00Z",
         "2026-11-22T12:00:00Z",
-        "manual",
     ]
     exec_res = loops.run_loops(store, ["ph"], now=now)
     assert exec_res["ok"] is True
-    assert exec_res["results"][0]["summary"]["args"][:6] == dry["results"][0]["argv"][3:9]
+    assert exec_res["results"][0]["summary"]["args"] == dry["results"][0]["argv"][3:8]
+    assert exec_res["results"][0]["summary"]["trigger"] == "manual"
+    assert exec_res["results"][0]["summary"]["run"] != ""
 
     outside = tmp_path / "outside.py"
     outside.write_text("print('evil')\n")
@@ -830,7 +839,6 @@ def test_dry_run_diagnostics_last_change_and_incomplete_missed(tmp_path: Path, m
             "      PUBLIC_OPT: 'yes'\n"
             "    env_from: [PRESENT_TOKEN, MISSING_TOKEN]\n"
             "    ingest:\n"
-            "      source: feed\n"
             "      mode: upsert\n"
         ).encode(),
     )
@@ -883,3 +891,155 @@ def test_dry_run_diagnostics_last_change_and_incomplete_missed(tmp_path: Path, m
     t3 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
     assert loops.run_loops(store, ("feed",), now=t3)["ok"] is True
     assert state.load_unit_state(store, "feed")["last_change"] == first_change_ts
+
+
+def test_loop_succeeded_subscription_gating_and_amortized_cursor_flushes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    st = make_brain(
+        tmp_path,
+        "bus",
+        yaml_extra=(
+            f"loops:\n"
+            f"  producer:\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  failing:\n    run: [{sys.executable!r}, -c, 'import sys; sys.exit(1)']\n"
+            f"  disabled-sub:\n    enabled: false\n    when:\n      event:\n        kind: loop.succeeded\n        source: producer\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  listener:\n    when:\n      event:\n        kind: custom.match\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+        ),
+    )
+    assert loops.run_loops(st, ["producer"])["ok"] is True
+    assert loops.run_loops(st, ["failing"])["ok"] is False
+
+    evs, _ = events.read_events(st)
+    assert not any(e["kind"] == "loop.succeeded" for e in evs)
+    assert any(e["kind"] == "loop.failed" and e["source"] == "failing" for e in evs)
+    assert "loop.succeeded" in st.read("logs/producer.jsonl").decode()
+
+    st.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\nname: bus\nloops:\n"
+            f"  producer:\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  self-only:\n    when:\n      event:\n        kind: loop.succeeded\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  listener:\n    when:\n      event:\n        kind: custom.match\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+        ).encode(),
+    )
+    assert loops.run_loops(st, ["self-only"])["ok"] is True
+    assert not any(e["kind"] == "loop.succeeded" and e["source"] == "self-only" for e in events.read_events(st)[0])
+    assert loops.run_loops(st, ["producer"])["ok"] is True
+    assert any(e["kind"] == "loop.succeeded" and e["source"] == "producer" for e in events.read_events(st)[0])
+
+    now = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    cfg = config.load(st)
+    loops.select_due_loops(st, cfg, sched_now=now)
+    init_seq = state.load_unit_state(st, "listener")["event_seq"]
+    state_file = st.root / ".bf" / "state" / "listener.json"
+    mtime_before = state_file.stat().st_mtime_ns
+
+    for i in range(3):
+        events.append_event(st, "unrelated.ev", "ext", {"n": i}, now=now)
+    due, _ = loops.select_due_loops(st, cfg, sched_now=now)
+    assert "listener" not in [it[0].name for it in due]
+    assert state.load_unit_state(st, "listener")["event_seq"] == init_seq
+    assert state_file.stat().st_mtime_ns == mtime_before
+
+    monkeypatch.setattr(loops, "_CURSOR_FLUSH_STRIDE", 3)
+    due2, _ = loops.select_due_loops(st, cfg, sched_now=now)
+    assert "listener" not in [it[0].name for it in due2]
+    assert state.load_unit_state(st, "listener")["event_seq"] == init_seq + 3
+
+    # _commit_cursor_updates reads locked event_bounds to compute actual_missed accurately after compaction.
+    private_dir(st, ".bf", "state").write(
+        events.EVENTS_FILE,
+        (
+            json.dumps(
+                {"seq": 50, "id": "e50", "time": "2026-12-01T00:00:00Z", "kind": "other.ev", "source": "s", "data": {}}
+            )
+            + "\n"
+        ).encode(),
+        mode=0o600,
+    )
+    state.save_unit_state(st, state.default_unit_state("listener", event_seq=10))
+    loops._commit_cursor_updates(st, [], [("listener", 50)], {})  # noqa: SLF001
+    upd = state.load_unit_state(st, "listener")
+    assert (upd["event_seq"], upd["pending_events_missed"]) == (50, 39)
+
+
+def test_single_event_dedupe_hybrid_init_schedule_prune_last_run_cap_and_wake_manual(tmp_path: Path) -> None:
+    st = make_brain(
+        tmp_path,
+        "loop-edges",
+        yaml_extra=(
+            f"loops:\n"
+            f"  hybrid:\n    when: [1h, {{event: hybrid.go}}]\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  manual-only:\n    run: [{sys.executable!r}, -c, 'import sys; sys.exit(1)']\n"
+            f'  big-out:\n    when: 1h\n    run: [{sys.executable!r}, -c, \'import json; print(json.dumps({{"records": 2, "blob": "x" * 6000}}))\']\n'
+        ),
+    )
+    assert events.emit_output_events(st, "src", "ping.ev", b'{"id":"dup-1","n":1}\n') == 1
+    assert events.emit_output_events(st, "src", "ping.ev", b'{"id":"dup-1","n":1}\n') == 0
+
+    cfg = config.load(st)
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    due, _ = loops.select_due_loops(st, cfg, sched_now=now)
+    assert any(it[0].name == "hybrid" and it[1] == "schedule" for it in due)
+    assert state.has_unit_state(st, "hybrid") is True
+    pre_seq = state.load_unit_state(st, "hybrid")["event_seq"]
+    ev_mid, _ = events.append_event(st, "hybrid.go", "ext", {"id": "m1"}, now=now)
+    assert ev_mid["seq"] > pre_seq
+
+    assert loops.run_loops(st, ["big-out"], now=now)["ok"] is True
+    assert state.load_unit_state(st, "big-out")["last_run"] == {"records": 2, "truncated": True}
+
+    state.mark_unit_state(
+        st,
+        "big-out",
+        schedule_last={"every:3600": "2026-12-05T10:00:00Z", "cron:0 0 * * *": "2026-12-01T00:00:00Z"},
+        pending_events_missed=7,
+    )
+    assert loops.run_loops(st, ["big-out"], now=now)["ok"] is True
+    pruned = state.load_unit_state(st, "big-out")
+    assert "cron:0 0 * * *" not in pruned["schedule_last"]
+    assert pruned["pending_events_missed"] == 0
+
+    assert loops.run_loops(st, ["manual-only"], now=now)["ok"] is False
+    assert [it[0].name for it in loops.select_failed_loops(st, cfg, sched_now=now, dry_run=False, now=now)[0]] == [
+        "manual-only"
+    ]
+    assert loops.select_failed_loops(st, cfg, sched_now=now, dry_run=False, now=now, scheduled_only=True)[0] == []
+
+
+def test_commit_cursor_updates_bounds_missed_when_compaction_races_ahead(tmp_path: Path) -> None:
+    """Advancing cursor to `nxt < first_seq - 1` records only `[stored+1..nxt]` so live lag never double-counts."""
+    st = make_brain(
+        tmp_path,
+        "lag-bound",
+        yaml_extra=f"loops:\n  ev-l:\n    when:\n      event: custom.ping\n    run: [{sys.executable!r}, -c, 'pass']\n",
+    )
+    state.save_unit_state(st, {**state.default_unit_state("ev-l", event_seq=100), "pending_events_missed": 0})
+    ev_lines = (
+        json.dumps(
+            {"seq": 5000, "id": "e5000", "time": "2026-12-05T10:00:00Z", "kind": "other.ev", "source": "s", "data": {}}
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "seq": 15000,
+                "id": "e15000",
+                "time": "2026-12-05T10:01:00Z",
+                "kind": "other.ev",
+                "source": "s",
+                "data": {},
+            }
+        )
+        + "\n"
+    ).encode()
+    private_dir(st, ".bf", "state").write("events.jsonl", ev_lines, mode=0o600)
+    loaded: dict[str, dict[str, object]] = {}
+    loops._commit_cursor_updates(st, [], [("ev-l", 2200)], loaded)  # noqa: SLF001
+    doc = state.load_unit_state(st, "ev-l")
+    assert doc["event_seq"] == 2200
+    assert doc["pending_events_missed"] == 2100
+    summ = status.status_summary(st, include_loops=True, now=datetime(2026, 12, 5, 12, 0, tzinfo=UTC))
+    # Total missed equals (5000 - 1) - 100 = 4899 (2100 persisted + 2799 live), never 7698.
+    assert summ["loops"]["ev-l"]["events_missed"] == 4899

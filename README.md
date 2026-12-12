@@ -102,15 +102,15 @@ Output:
 Query (fts5): 2 result(s) for 'product page'
 
   projects/launch.md#decision  Launch site  [active, 2026-11-15]
-    Launch site Decision Ship one product page first (brief).
-  workspace:brief  Website brief  [2026-11-10]
+    Decision Ship one product page first (brief).
+  workspace:brief  Website brief  [2026-11-10, ~48 B]
     Start with one clear product page before signup.
 
 Review: brain  [STALE (1)]
   stale=1  open_tasks=0
 
-  REF                 REASONS                 DETAIL
-  projects/launch.md  newer_evidence          newer: workspace:brief
+  REF                 REASONS         DETAIL
+  projects/launch.md  newer_evidence  newer: workspace:brief
 ```
 
 Next, follow [Getting started](https://fmind.github.io/brain-framework/getting-started/), wire continuous loops in [Loops](https://fmind.github.io/brain-framework/loops/), or explore the [offline example brain](https://github.com/fmind/brain-framework/blob/main/examples/brain/README.md).
@@ -138,7 +138,7 @@ Memory and continuous loops sit on the same level inside one `bf.yaml` and 3x3 l
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config for notes, search, and loops
+├── bf.yaml         # Declarative config for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
@@ -169,10 +169,10 @@ bf review --format text                             # Spot stale decisions and o
 
 ## Run continuous loops and always-on agents
 
-Declare plain shell or Python scripts in `bf.yaml` to keep your brain updated and run always-on agents without an external orchestrator. `bf watch` supervises scheduled sensors, passive channel daemons, delayed timers, and event-driven agents together, forwarding only the secrets each loop allowlists:
+Declare plain shell or Python scripts in `bf.yaml` to keep your brain updated and run always-on agents without an external orchestrator. `bf watch` supervises scheduled sensors, passive channel daemons, and event-driven agents together, forwarding only the secrets each loop allowlists:
 
 ```yaml
-version: 20
+version: 21
 name: my-brain
 concurrency:
   default: 4

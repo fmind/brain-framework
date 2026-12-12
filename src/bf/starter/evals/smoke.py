@@ -11,7 +11,14 @@ BRAIN = Path(__file__).resolve().parents[1]
 
 
 def _bf(*args: str) -> dict[str, object]:
-    proc = subprocess.run(["bf", *args, "--brain", str(BRAIN)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(
+        ["bf", *args, "--brain", str(BRAIN)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
     return json.loads(proc.stdout)
 
 

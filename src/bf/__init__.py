@@ -1,8 +1,12 @@
 """Brain Framework: YAML-frontmatter Markdown notes, JSONL memories, JSON Schema contracts, and offline retrieval."""
 
 import os
+from importlib.metadata import PackageNotFoundError, version
 
-__version__ = "36.1.0"
+try:
+    __version__ = version("brain-framework")
+except PackageNotFoundError:  # pragma: no cover - uninstalled source checkout
+    __version__ = "0.0.0+unknown"
 
 
 def main() -> None:

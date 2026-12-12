@@ -1,67 +1,537 @@
-"""bf.yaml v20 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
+"""bf.yaml v21 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
 
 from __future__ import annotations
 
 import fnmatch
 import os
+import posixpath
+import re
+import shutil
 import stat
-import threading
-from collections.abc import Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal
+from zoneinfo import ZoneInfoNotFoundError
 
-from bf import models
-from bf.config_env import (
-    LOOP_DIRS,
-    is_blocked_env_key,
-    load_dotenv,
-    normalize_brain_script,
-    parse_env_map,
-    validate_loop_scripts,
-)
-from bf.config_loops import (
-    EventMatch,
-    LoopSpec,
-    check_ident,
-    parse_concurrency,
-    parse_loop,
-    resolve_loop,
-)
-from bf.config_loops import (
-    check_tz as _check_tz,
-)
-from bf.cron import ScheduleSpec as ScheduleSpec
-from bf.models import DEFAULT_NOTES, RESERVED_SOURCES, Error, InputError
+from bf import cron, models, refs
+from bf.cron import ScheduleSpec
+from bf.models import NOTE_DIRS, RESERVED_MEMORY_SOURCES, Error, InputError
 from bf.schemas import BF_SCHEMA, compile_schema, validate_instance
-from bf.storage import Store, expand
+from bf.storage import Store, expand, relative
 from bf.yaml_io import yaml_object
 
 if TYPE_CHECKING:
     from bf.schemas import Validator
 
-__all__ = [
-    "LOOP_DIRS",
-    "Config",
-    "EventMatch",
-    "LoopSpec",
-    "SourceSpec",
-    "expand_loop_selectors",
-    "inside_brain",
-    "is_blocked_env_key",
-    "load",
-    "load_dotenv",
-    "normalize_brain_script",
-    "resolve_brain",
-    "resolve_loop",
-    "select",
-    "validate_loop_scripts",
-]
+LOOP_DIRS = ("sensors", "routines", "agents")
+_BRAIN_SCRIPT_DIRS = (*LOOP_DIRS, "evals", "clients", "prompts")
+_NON_PATH_PREFIXES = ("http://", "https://", "bf://", "~")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_ALLOWED_ENV_EXCEPTIONS = frozenset({"PYTHONDONTWRITEBYTECODE"})
+_BLOCKED_ENV_EXACT = frozenset(
+    {
+        "LC_ALL",
+        "LANG",
+        "LOCPATH",
+        "BASH_ENV",
+        "BASHOPTS",
+        "CDPATH",
+        "ENV",
+        "EXECIGNORE",
+        "FPATH",
+        "GLOBIGNORE",
+        "IFS",
+        "SHELL",
+        "SHELLOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "ZDOTDIR",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "VIRTUAL_ENV",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SSLKEYLOGFILE",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "CURL_HOME",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "FTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "HOSTALIASES",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERLLIB",
+        "RUBYOPT",
+        "RUBYLIB",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "CLASSPATH",
+        "SSH_ASKPASS",
+        "SUDO_ASKPASS",
+        "GCONV_PATH",
+        "GLIBC_TUNABLES",
+        "AWS_CA_BUNDLE",
+        "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+    }
+)
+_BLOCKED_ENV_PREFIXES = ("BF_", "LD_", "DYLD_", "PYTHON", "GIT_", "XDG_", "NPM_CONFIG_", "OPENSSL_", "UV_", "PIP_")
+_EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})
+_GLOB_CHARS = frozenset("*?[")
 
 
-@dataclass(frozen=True)
+def is_blocked_env_key(key: str) -> bool:
+    """Return True if `key` is reserved or can hijack dynamic linkers, TLS/proxies, interpreters, or shells."""
+    if key in _ALLOWED_ENV_EXCEPTIONS:
+        return False
+    up = key.upper()
+    return up in _BLOCKED_ENV_EXACT or up.startswith(_BLOCKED_ENV_PREFIXES)
+
+
+def _check_env_key(key: str, label: str, key_err: str, *, allowlist: bool = False) -> str:
+    if not _ENV_KEY_RE.fullmatch(key):
+        raise Error(key_err)
+    if is_blocked_env_key(key):
+        verb = "allowlist" if allowlist else "override"
+        raise Error(
+            f"{label}: cannot {verb} reserved or protected {'variable' if allowlist else 'environment variable'} {key!r}"
+        )
+    return key
+
+
+def _parse_env_map(raw: object, label: str) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        _check_env_key(str(k), f"{label}.{k}", f"{label}: invalid environment variable name {k!r}"): models.clean_env(
+            str(v), f"{label}.{k}"
+        )
+        for k, v in raw.items()
+    }
+
+
+def _parse_env_from(raw: object, label: str) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        dict.fromkeys(
+            _check_env_key(str(item), label, f"{label}: invalid environment variable name {item!r}", allowlist=True)
+            for item in raw
+        )
+    )
+
+
+def load_dotenv(store: Store) -> dict[str, str]:
+    """Load optional gitignored `0600` `.env` from brain root without shell or variable interpolation."""
+    try:
+        raw = store.read(".env", 65536, private=True).decode("utf-8")
+    except FileNotFoundError:
+        return {}
+    except UnicodeDecodeError:
+        raise Error(".env: file is not valid UTF-8") from None
+    out: dict[str, str] = {}
+    for idx, raw_line in enumerate(raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+        if not (line := re.sub(r"^export[ \t]+", "", raw_line.strip())) or line.startswith("#"):
+            continue
+        key, sep, rhs = (part.strip() for part in line.partition("="))
+        if not sep:
+            raise Error(f".env:{idx}: invalid environment assignment")
+        _check_env_key(key, f".env:{idx} ({key})", f".env:{idx}: invalid environment assignment")
+        if rhs.startswith(("'", '"')):
+            pat = r"'([^']*)'(?:[ \t]+#.*)?" if rhs[0] == "'" else r'"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?'
+            if not (match := re.fullmatch(pat, rhs)):
+                raise Error(f".env:{idx}: unclosed quote in {key}")
+            val = match[1] if rhs[0] == "'" else re.sub(r'\\(["\\])', r"\1", match[1])
+        else:
+            val = re.split(r"[ \t]+#", rhs, maxsplit=1)[0].strip()
+        out[key] = models.clean_env(val, f".env:{idx} ({key})")
+    return out
+
+
+def _match_absolute_brain_target(cur: str, root_str: str) -> str | None:
+    if not root_str:
+        return None
+    if cur.startswith(f"{root_str}/"):
+        return cur[len(root_str) + 1 :]
+    collapsed = "/" + cur.lstrip("/")
+    return (
+        cur
+        if (collapsed.startswith(f"{root_str}/") or posixpath.normpath(collapsed).startswith(f"{root_str}/"))
+        else None
+    )
+
+
+def _match_relative_brain_target(cur: str, root_str: str) -> str | None:
+    if cur.split("/", 1)[0] in _BRAIN_SCRIPT_DIRS or posixpath.normpath(cur).split("/", 1)[0] in _BRAIN_SCRIPT_DIRS:
+        return cur
+    segs = cur.split("/")
+    if root_str and ("." in segs or ".." in segs):
+        joined = posixpath.normpath(posixpath.join(root_str, cur))
+        if joined == root_str or joined.startswith(f"{root_str}/"):
+            return cur
+    return None
+
+
+def _expand_preview(tok: str, brain_root: Path | None, *, loop_name: str = "") -> tuple[str, str, str]:
+    root_str = brain_root.as_posix().rstrip("/") if brain_root is not None else ""
+    state_dir = f"{root_str}/.bf/state/{loop_name}" if (root_str and loop_name) else ""
+    cur = tok
+    if root_str and "{{" in cur and "}}" in cur:
+        preview = {"brain": root_str, "loop": loop_name, "state": state_dir or f"{root_str}/.bf/state/loop"}
+        cur = models.PLACEHOLDER_RE.sub(lambda m: preview.get(m[1], m[0]), cur)
+    elif loop_name and "{{loop}}" in cur:
+        cur = cur.replace("{{loop}}", loop_name)
+    return cur, root_str, state_dir
+
+
+def _classify_state_target(cur: str, prefix: str, loop_name: str) -> tuple[Literal["none", "state"], str] | None:
+    if not prefix or (cur != prefix and not cur.startswith(f"{prefix}/")):
+        return None
+    if not loop_name:
+        return "none", ""
+    if cur == prefix:
+        return "state", f".bf/state/{loop_name}"
+    return "state", f".bf/state/{loop_name}/{'/'.join(relative(cur[len(prefix) + 1 :]))}"
+
+
+def _classify_brain_target(
+    tok: str, brain_root: Path | None, *, loop_name: str = ""
+) -> tuple[Literal["none", "state", "brain"], str]:
+    """Classify `tok` in one pass as `'state'` (`.bf/state/<loop>[/...]`), `'brain'` (raw relative path), or `'none'`."""
+    if tok == "{{brain}}":
+        return "none", ""
+    if tok.startswith("{{brain}}/"):
+        raw = tok.removeprefix("{{brain}}/")
+        return "brain", raw.replace("{{loop}}", loop_name) if loop_name else raw
+    if (st_hit := _classify_state_target(tok, "{{state}}", loop_name)) is not None:
+        return st_hit
+    cur, root_str, state_dir = _expand_preview(tok, brain_root, loop_name=loop_name)
+    if (st_hit := _classify_state_target(cur, state_dir, loop_name)) is not None:
+        return st_hit
+    if root_str and cur in {root_str, f"{root_str}/.bf/state/loop"}:
+        return "none", ""
+    if cur.startswith("./"):
+        return "brain", cur[2:]
+    matched = (
+        _match_absolute_brain_target(cur, root_str)
+        if cur.startswith("/")
+        else (_match_relative_brain_target(cur, root_str) if "/" in cur else None)
+    )
+    return ("brain", matched) if matched is not None else ("none", "")
+
+
+def normalize_brain_script(tok: str, brain_root: Path | None = None, *, loop_name: str = "") -> str:
+    """Return confined brain-relative script path without `.`/`..` segments when `tok` targets a brain file, else `''`."""
+    if not tok or tok.startswith(("-", *_NON_PATH_PREFIXES, "{{state}}")):
+        return ""
+    kind, raw = _classify_brain_target(tok, brain_root, loop_name=loop_name)
+    if kind == "state":
+        return ""
+    if kind == "none" and "/" in tok and not tok.startswith("/"):
+        raw = tok.replace("{{loop}}", loop_name) if loop_name else tok
+    if not raw:
+        return ""
+    try:
+        return "/".join(relative(raw))
+    except Error:
+        return ""
+
+
+def _check_brain_relative_arg(store: Store, raw: str, name: str) -> None:
+    """Reject any brain-relative path argument containing symlinks inside `store.root` without false-positiving non-paths."""
+    if raw in {"", ".", ".."} or raw.startswith(("/", "-", *_NON_PATH_PREFIXES)) or "\x00" in raw or "\\" in raw:
+        return
+    cur = store.root
+    for part in (p for p in raw.split("/") if p and p != "."):
+        if part == "..":
+            return
+        cur = cur / part
+        try:
+            info = cur.lstat()
+        except OSError:
+            return
+        if stat.S_ISLNK(info.st_mode):
+            raise Error(f"loops.{name}: symlink {raw} is not allowed inside brain")
+
+
+def _check_script_token(store: Store, tok: str, name: str, *, is_cmd: bool = False, flag_rhs: bool = False) -> None:
+    if not is_cmd and tok.startswith(_NON_PATH_PREFIXES):
+        return
+    kind, target = _classify_brain_target(tok, store.root, loop_name=name)
+    if kind == "state":
+        _check_brain_relative_arg(store, target, name)
+        if is_cmd and not store.exists(target):
+            raise Error(f"loops.{name}: script {target} must be a regular file inside brain")
+    elif kind == "brain":
+        relative(target)
+        ok = store.exists(target) if is_cmd else (store.exists(target) or store.is_dir(target))
+        if not ok:
+            what = f"path {target} must exist" if flag_rhs else f"script {target} must be a regular file"
+            raise Error(f"loops.{name}: {what} inside brain")
+    elif is_cmd:
+        if not Path(tok).is_absolute():
+            relative(tok)
+            if not store.exists(tok):
+                raise Error(f"loops.{name}: command {tok} must be a regular file inside brain")
+    else:
+        expanded = tok.replace("{{loop}}", name) if (name and "{{loop}}" in tok) else tok
+        _check_brain_relative_arg(store, expanded, name)
+
+
+def validate_loop_scripts(store: Store, argv: Sequence[str], name: str) -> None:
+    """Verify every brain-relative or `{{brain}}/...` script path in `argv` has no `.`/`..` segments and exists via `O_NOFOLLOW`."""
+    if not argv:
+        return
+    if argv[0] != "bf" and "/" in argv[0]:
+        _check_script_token(store, argv[0], name, is_cmd=True)
+    for tok in argv[1:]:
+        if tok.startswith("-"):
+            if "=" in tok:
+                _check_script_token(store, tok.split("=", 1)[1], name, flag_rhs=True)
+            continue
+        _check_script_token(store, tok, name)
+
+
+def _resolve_convention_argv(store: Store, loop_name: str) -> tuple[str, ...]:
+    found: list[tuple[str, os.stat_result]] = []
+    for fld in LOOP_DIRS:
+        for ext in ("", ".sh", ".py"):
+            cand = f"{fld}/{loop_name}{ext}"
+            try:
+                info = store.stat(cand)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise Error(f"loops.{loop_name}: {cand}: expected a regular file")
+            found.append((cand, info))
+    if not found:
+        raise Error(f"loops.{loop_name}: no run command and no script found in sensors/, routines/, or agents/")
+    if len(found) > 1:
+        names = ", ".join(c for c, _ in found)
+        raise Error(f"loops.{loop_name}: ambiguous convention scripts ({names}); keep one or set run:")
+    cand, info = found[0]
+    if info.st_mode & stat.S_IXUSR:
+        return (cand,)
+    if cand.endswith(".sh"):
+        return ("bash", cand)
+    if cand.endswith(".py"):
+        py = shutil.which("python3")
+        return (py if py and Path(py).is_absolute() else sys.executable, cand)
+    raise Error(f"loops.{loop_name}: {cand} is not executable; run chmod +x {cand}")
+
+
+@dataclass(frozen=True, slots=True)
+class EventMatch:
+    kind: str = ""
+    source: str = ""
+    where: Mapping[str, Any] = field(default_factory=lambda: _EMPTY_MAP)
+    debounce: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class LoopSpec:
+    name: str
+    run: tuple[str, ...] = ()
+    description: str = ""
+    mode: Literal["cycle", "daemon"] = "cycle"
+    ingest: str = ""
+    ingest_mode: Literal["upsert", "snapshot"] = "upsert"
+    schema_name: str = ""
+    search_exclude: bool = False
+    emit: str = ""
+    schedules: tuple[ScheduleSpec, ...] = ()
+    events: tuple[EventMatch, ...] = ()
+    backfill: int = 86400
+    overlap: int = 0
+    timeout: int = 300
+    enabled: bool = True
+    env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
+    env_from: tuple[str, ...] = ()
+    pool: str = "default"
+
+
+def _check_tz(tz: str, label: str) -> str:
+    try:
+        cron.resolve_tz(tz)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise Error(f"{label}: unknown IANA timezone {tz!r}") from error
+    return tz
+
+
+def _validate_cron(raw_expr: str, label: str) -> str:
+    expr = " ".join(models.clean(raw_expr.strip(), label).split())
+    if cron.is_valid_cron(expr):
+        return expr
+    raise Error(f"{label}: must be an explicit duration (e.g. 1h, 1d), @macro, or 5-field cron expression")
+
+
+def _check_where(raw: Mapping[str, Any], label: str) -> dict[str, Any]:
+    for path_key, pred in raw.items():
+        if isinstance(pred, str):
+            models.clean_text(pred, f"{label}.{path_key}")
+        elif isinstance(pred, dict):
+            if isinstance(pfx := pred.get("prefix"), str):
+                models.clean_text(pfx, f"{label}.{path_key}.prefix")
+            elif isinstance(vals := pred.get("in"), list):
+                for item in vals:
+                    if isinstance(item, str):
+                        models.clean_text(item, f"{label}.{path_key}.in")
+    return dict(raw)
+
+
+def _parse_event_trigger(item: dict[str, Any], label: str) -> EventMatch:
+    ev = item["event"]
+    deb_s = models.parse_duration(item["debounce"], f"{label}.debounce", maximum=3600) if "debounce" in item else 0
+    if isinstance(ev, str):
+        return EventMatch(kind=ev, debounce=deb_s)
+    where = MappingProxyType(_check_where(ev["where"], f"{label}.event.where")) if "where" in ev else _EMPTY_MAP
+    return EventMatch(str(ev.get("kind", "")), str(ev.get("source", "")), where, deb_s)
+
+
+def _parse_schedule_trigger(item: object, label: str) -> ScheduleSpec:
+    bf_s: int | None = None
+    ov_s: int | None = None
+    if isinstance(item, dict):
+        bf_s = models.parse_duration(item["backfill"], f"{label}.backfill") if "backfill" in item else None
+        ov_s = (
+            models.parse_duration(item["overlap"], f"{label}.overlap", allow_zero=True) if "overlap" in item else None
+        )
+        if "every" in item:
+            secs = models.parse_duration(item["every"], f"{label}.every")
+            return ScheduleSpec(f"every:{secs}", every=secs, backfill=bf_s, overlap=ov_s)
+        raw_expr, expr_lbl = str(item["cron"]), f"{label}.cron"
+    elif isinstance(item, str) and "\n" not in item and models.DURATION_RE.fullmatch(item.strip()):
+        secs = models.parse_duration(item, label)
+        return ScheduleSpec(f"every:{secs}", every=secs)
+    else:
+        raw_expr, expr_lbl = str(item), label
+    expr = _validate_cron(raw_expr, expr_lbl)
+    return ScheduleSpec(f"cron:{expr}", cron=expr, backfill=bf_s, overlap=ov_s)
+
+
+def _parse_when(raw_when: object, label: str) -> tuple[tuple[ScheduleSpec, ...], tuple[EventMatch, ...]]:
+    if raw_when is None:
+        return (), ()
+    items = raw_when if isinstance(raw_when, list) else [raw_when]
+    schedules: list[ScheduleSpec] = []
+    seen_sched: set[str] = set()
+    events_list: list[EventMatch] = []
+    for item in items:
+        if isinstance(item, dict) and "event" in item:
+            events_list.append(_parse_event_trigger(item, label))
+            continue
+        spec = _parse_schedule_trigger(item, label)
+        if spec.raw in seen_sched:
+            raise Error(f"{label}: duplicate schedule trigger {spec.raw!r}")
+        seen_sched.add(spec.raw)
+        schedules.append(spec)
+    return tuple(schedules), tuple(events_list)
+
+
+def _parse_ingest(raw_ingest: object, name: str, label: str) -> tuple[str, Literal["upsert", "snapshot"], str, bool]:
+    if not raw_ingest:
+        return "", "upsert", "", False
+    if name in RESERVED_MEMORY_SOURCES:
+        raise Error(f"{label}.ingest: source {name!r} is reserved")
+    if isinstance(raw_ingest, dict):
+        mode: Literal["upsert", "snapshot"] = "snapshot" if raw_ingest.get("mode") == "snapshot" else "upsert"
+        return name, mode, str(raw_ingest.get("schema") or ""), raw_ingest.get("search") == "exclude"
+    return name, ("snapshot" if raw_ingest == "snapshot" else "upsert"), "", False
+
+
+def _parse_run(raw_run: object, label: str) -> tuple[str, ...]:
+    run = tuple(models.clean_env(str(item), f"{label}.run") for item in raw_run) if isinstance(raw_run, list) else ()
+    for idx, arg in enumerate(run):
+        for match in models.ANY_PLACEHOLDER_RE.finditer(arg):
+            if idx == 0:
+                raise Error(f"{label}.run[0]: placeholders are not allowed in executable name; use a relative path")
+            inner = match[0][2:-2].strip()
+            if match[0] != f"{{{{{inner}}}}}" or inner not in models.PLACEHOLDERS:
+                allowed = ", ".join(f"{{{{{k}}}}}" for k in sorted(models.PLACEHOLDERS))
+                raise Error(f"{label}.run: unknown placeholder {match[0]}; allowed: {allowed}")
+    return run
+
+
+def _parse_loop(name: str, raw: Mapping[str, object], *, pool_timeouts: Mapping[str, int] = _EMPTY_MAP) -> LoopSpec:
+    label = f"bf.yaml loops.{name}"
+    loop_mode: Literal["cycle", "daemon"] = "daemon" if raw.get("mode") == "daemon" else "cycle"
+    schedules, events_list = _parse_when(raw.get("when"), f"{label}.when")
+    ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
+    own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
+    pool_name = str(raw.get("pool") or "default")
+    default_timeout = pool_timeouts.get(pool_name, pool_timeouts.get("default", 300))
+    timeout_s = (
+        models.parse_duration(raw["timeout"], f"{label}.timeout", maximum=86_400)
+        if "timeout" in raw and raw["timeout"] is not None
+        else default_timeout
+    )
+    return LoopSpec(
+        name=name,
+        run=_parse_run(raw.get("run"), label),
+        description=models.clean_text(str(raw.get("description") or ""), f"{label}.description"),
+        mode=loop_mode,
+        ingest=ingest,
+        ingest_mode=ingest_mode,
+        schema_name=schema_name,
+        search_exclude=search_exclude,
+        emit=str(raw.get("emit") or ""),
+        schedules=schedules,
+        events=events_list,
+        backfill=models.parse_duration(own_win.get("backfill", "1d"), f"{label}.window.backfill"),
+        overlap=models.parse_duration(own_win.get("overlap", "0s"), f"{label}.window.overlap", allow_zero=True),
+        timeout=timeout_s,
+        enabled=bool(raw.get("enabled", True)),
+        env=MappingProxyType(_parse_env_map(raw.get("env"), f"{label}.env")),
+        env_from=_parse_env_from(raw.get("env_from"), f"{label}.env_from"),
+        pool=pool_name,
+    )
+
+
+def resolve_loop(store: Store, loop: LoopSpec) -> tuple[tuple[str, ...], str, Literal["upsert", "snapshot"], str, int]:
+    """Resolve `(argv, ingest_source, ingest_mode, schema_name, timeout)` with zero hidden ingest/timeout magic.
+
+    Folder conventions (`sensors/`, `routines/`, `agents/`) locate the script ONLY when `run:` is omitted;
+    `ingest:` and `timeout:` always come explicitly from `bf.yaml`.
+    """
+    if loop.ingest and loop.ingest in RESERVED_MEMORY_SOURCES:
+        raise Error(f"loops.{loop.name}: ingest source {loop.ingest!r} is reserved")
+    argv = loop.run or _resolve_convention_argv(store, loop.name)
+    return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout
+
+
+def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int]]:
+    if isinstance(raw, dict):
+        pools: dict[str, int] = {}
+        timeouts: dict[str, int] = {}
+        for raw_k, raw_v in raw.items():
+            key = str(raw_k)
+            if isinstance(raw_v, dict):
+                pools[key] = int(raw_v["workers"]) if "workers" in raw_v else 4
+                if "timeout" in raw_v:
+                    timeouts[key] = models.parse_duration(
+                        raw_v["timeout"], f"bf.yaml concurrency.{key}.timeout", maximum=86_400
+                    )
+            else:
+                pools[key] = int(raw_v)
+        default_cap = pools.get("default", 4)
+        return default_cap, {"default": default_cap, **pools}, timeouts
+    return (raw if type(raw) is int else 4), {}, {}
+
+
+@dataclass(frozen=True, slots=True)
 class SourceSpec:
     name: str
     description: str = ""
@@ -69,24 +539,71 @@ class SourceSpec:
     search_exclude: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class ViewSpec:
+    name: str
+    description: str = ""
+    notes: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()
+
+    def allows_note(self, ref: str) -> bool:
+        """Return True if brain-relative note/asset `ref` is permitted by this view's `notes:` allowlist."""
+        if not self.notes or not refs.is_cross_brain_note_path(ref):
+            return False
+        for pat in self.notes:
+            if ref == pat:
+                return True
+            if not pat.endswith(".md") and (ref == f"{pat}.md" or ref.startswith(f"{pat}/")):
+                return True
+        return False
+
+    def allows_source(self, source: str) -> bool:
+        """Return True if memory `source` is listed in this view's `sources:` allowlist."""
+        return bool(source) and source in self.sources
+
+    def note_folders(self) -> tuple[str, ...]:
+        """Return distinct top-level note folders referenced by this view's `notes:` allowlist."""
+        return tuple(dict.fromkeys(p.split("/", 1)[0] for p in self.notes))
+
+    def allows_problem(self, msg: str) -> bool:
+        """Return True if a diagnostic message prefixed with `<path>: ...` refers to a path inside this view."""
+        path = msg.split(":", 1)[0].strip()
+        if path.startswith("memories/"):
+            if path == models.NOTES_FILE:
+                return bool(self.notes)
+            return self.allows_source(path.removeprefix("memories/").removesuffix(".jsonl"))
+        return self.allows_note(path)
+
+    def allows_record(self, rec: Mapping[str, Any]) -> bool:
+        """Return True if compiled note or memory record `rec` is permitted by this view."""
+        if rec.get("kind") == "note":
+            return self.allows_note(str(rec.get("ref") or ""))
+        return self.allows_source(str(rec.get("source") or ""))
+
+
+@dataclass(frozen=True, slots=True)
+class CheckConfig:
+    citations_all: bool = False
+    citation_prefixes: tuple[str, ...] = ()
+    max_section_lines: int | None = None
+    max_section_bytes: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     name: str
     description: str = ""
-    notes: tuple[str, ...] = DEFAULT_NOTES
-    brains: dict[str, str] = field(default_factory=dict)
+    brains: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
     search_exclude: tuple[str, ...] = ()
     timezone: str = "UTC"
     concurrency: int = 4
-    env: dict[str, str] = field(default_factory=dict)
-    loops: dict[str, LoopSpec] = field(default_factory=dict)
-    pools: dict[str, int] = field(default_factory=dict)
-    top_search_exclude: tuple[str, ...] = ()
-    sources: dict[str, SourceSpec] = field(default_factory=dict)
-
-    @property
-    def reserved_sources(self) -> frozenset[str]:
-        return RESERVED_SOURCES | frozenset(self.notes)
+    env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
+    loops: Mapping[str, LoopSpec] = field(default_factory=lambda: _EMPTY_MAP)
+    pools: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
+    check: CheckConfig = field(default_factory=CheckConfig)
+    sources: Mapping[str, SourceSpec] = field(default_factory=lambda: _EMPTY_MAP)
+    views: Mapping[str, ViewSpec] = field(default_factory=lambda: _EMPTY_MAP)
+    pool_timeouts: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
 
     @property
     def source_schemas(self) -> dict[str, str]:
@@ -108,8 +625,6 @@ class Config:
 
     def effective_pools(self) -> dict[str, int]:
         """Return named concurrency pool limits (defaulting to `{'default': concurrency}`)."""
-        if not self.pools:
-            return {"default": self.concurrency}
         return {"default": self.concurrency, **self.pools}
 
     def total_concurrency(self) -> int:
@@ -117,56 +632,24 @@ class Config:
         return min(64, max(1, sum(self.effective_pools().values())))
 
 
-_LOADED: dict[str, Config] = {}
-_LOADED_LOCK = threading.Lock()
-
-
 @cache
 def _bf_validator() -> Validator:
-    return compile_schema(BF_SCHEMA, "bf.schema.json")
+    return compile_schema(BF_SCHEMA, "bf.schema.json", validate_meta=False)
 
 
-def _parse_notes_list(raw_notes: object) -> tuple[str, ...]:
-    if not isinstance(raw_notes, list):
-        return DEFAULT_NOTES
-    notes = tuple(
-        check_ident(str(folder), models.NAME_RE, "bf.yaml notes", "invalid note folder name") for folder in raw_notes
-    )
-    for folder in notes:
-        if folder in RESERVED_SOURCES:
-            raise Error(f"bf.yaml notes: folder {folder!r} is reserved")
-    return notes
-
-
-def _parse_search_exclude(raw_search: object, reserved: frozenset[str]) -> tuple[str, ...]:
-    if not isinstance(raw_search, dict) or not isinstance(raw_excl := raw_search.get("exclude"), list):
-        return ()
-    excl_list: list[str] = []
-    for item in raw_excl:
-        src = check_ident(str(item), models.NAME_RE, "bf.yaml search.exclude", "invalid source name")
-        if src in reserved:
-            raise Error(f"bf.yaml search.exclude: source {src!r} is reserved")
-        excl_list.append(src)
-    return tuple(dict.fromkeys(excl_list))
-
-
-def _parse_sources(raw_sources: object, reserved: frozenset[str]) -> dict[str, SourceSpec]:
+def _parse_sources(raw_sources: object) -> dict[str, SourceSpec]:
     if not isinstance(raw_sources, dict):
         return {}
     out: dict[str, SourceSpec] = {}
     for raw_name, raw_val in raw_sources.items():
-        name = check_ident(str(raw_name), models.NAME_RE, "bf.yaml sources", "invalid source name")
-        if name in reserved:
+        name = str(raw_name)
+        if name in RESERVED_MEMORY_SOURCES:
             raise Error(f"bf.yaml sources: source {name!r} is reserved")
         spec = raw_val if isinstance(raw_val, dict) else {}
         desc = models.clean_text(str(spec.get("description") or ""), f"bf.yaml sources.{name}.description")
-        schema_name = ""
-        if raw_schema := spec.get("schema"):
-            schema_name = check_ident(
-                str(raw_schema), models.NAME_RE, f"bf.yaml sources.{name}.schema", "invalid schema name"
-            )
-            if schema_name in reserved:
-                raise Error(f"bf.yaml sources.{name}.schema: schema {schema_name!r} is reserved")
+        schema_name = str(spec.get("schema") or "")
+        if schema_name in RESERVED_MEMORY_SOURCES:
+            raise Error(f"bf.yaml sources.{name}.schema: schema {schema_name!r} is reserved")
         out[name] = SourceSpec(
             name=name,
             description=desc,
@@ -176,10 +659,79 @@ def _parse_sources(raw_sources: object, reserved: frozenset[str]) -> dict[str, S
     return out
 
 
+def _validate_view_note(raw_path: str, label: str) -> str:
+    cleaned = models.clean(raw_path.strip().rstrip("/"), label)
+    parts = relative(cleaned)
+    if parts[0] not in NOTE_DIRS or any(p.startswith(".") for p in parts) or refs.is_action_io_path(cleaned):
+        raise Error(
+            f"{label}: {raw_path!r} must target concepts/, projects/, or actions/ without dotfiles or action I/O"
+        )
+    if ":" in cleaned or "?" in cleaned:
+        raise Error(f"{label}: invalid note path {raw_path!r}")
+    return cleaned
+
+
+def _parse_views(raw_views: object) -> dict[str, ViewSpec]:
+    if not isinstance(raw_views, dict):
+        return {}
+    out: dict[str, ViewSpec] = {}
+    for raw_name, raw_val in raw_views.items():
+        name = str(raw_name)
+        spec = raw_val if isinstance(raw_val, dict) else {}
+        desc = models.clean_text(str(spec.get("description") or ""), f"bf.yaml views.{name}.description")
+        raw_notes = rn if isinstance(rn := spec.get("notes"), list) else ()
+        notes = tuple(
+            dict.fromkeys(_validate_view_note(str(item), f"bf.yaml views.{name}.notes") for item in raw_notes)
+        )
+        raw_srcs = rs if isinstance(rs := spec.get("sources"), list) else ()
+        sources_list: list[str] = []
+        for item in raw_srcs:
+            src = str(item)
+            if src in RESERVED_MEMORY_SOURCES:
+                raise Error(f"bf.yaml views.{name}.sources: source {src!r} is reserved")
+            sources_list.append(src)
+        out[name] = ViewSpec(name=name, description=desc, notes=notes, sources=tuple(dict.fromkeys(sources_list)))
+    return out
+
+
+def active_view_name(raw_view: str = "") -> str:
+    """Resolve explicit `--view` vs `BF_VIEW`, failing closed if `--view` tries to override a different `BF_VIEW`."""
+    env_raw = os.environ.get("BF_VIEW")
+    env_name = ""
+    if env_raw and not (env_name := env_raw.strip()):
+        raise InputError("BF_VIEW must be nonempty")
+    cli_name = ""
+    if raw_view and not (cli_name := raw_view.strip()):
+        raise InputError("--view must be nonempty")
+    if env_name and cli_name and cli_name != env_name:
+        raise InputError("cannot override BF_VIEW with a different --view")
+    return env_name or cli_name
+
+
+def resolve_view(cfg: Config, raw_view: str = "") -> ViewSpec | None:
+    """Resolve active read-only `ViewSpec` from `--view` / `BF_VIEW`, failing closed on unknown view names."""
+    name = active_view_name(raw_view)
+    if not name:
+        return None
+    if (view := cfg.views.get(name)) is None:
+        raise InputError(f"unknown view {name!r} in bf.yaml")
+    return view
+
+
+def _parse_check(raw_check: object) -> CheckConfig:
+    if not isinstance(raw_check, dict):
+        return CheckConfig()
+    raw_cites = raw_check.get("citations")
+    return CheckConfig(
+        citations_all=raw_cites is True,
+        citation_prefixes=tuple(str(it) for it in raw_cites) if isinstance(raw_cites, list) else (),
+        max_section_lines=ml if type(ml := raw_check.get("max_section_lines")) is int else None,
+        max_section_bytes=mb if type(mb := raw_check.get("max_section_bytes")) is int else None,
+    )
+
+
 def _check_loop_cross_refs(
-    loops: dict[str, LoopSpec],
-    sources: dict[str, SourceSpec],
-    valid_pools: dict[str, int],
+    loops: Mapping[str, LoopSpec], sources: Mapping[str, SourceSpec], valid_pools: Mapping[str, int]
 ) -> None:
     by_source: dict[str, tuple[str, str]] = {
         name: (f"sources.{name}", spec.schema_name or name) for name, spec in sources.items()
@@ -201,34 +753,34 @@ def _check_loop_cross_refs(
 def _parse_config(raw: dict[str, object]) -> Config:
     if problems := validate_instance(_bf_validator(), raw, "bf.yaml"):
         raise Error("; ".join(problems))
-    brain_name = check_ident(str(raw["name"]), models.NAME_RE, "bf.yaml name", "invalid brain name")
+    brain_name = str(raw["name"])
     description = models.clean_text(str(raw.get("description") or ""), "bf.yaml description")
-    notes = _parse_notes_list(raw.get("notes"))
     raw_brains = rb if isinstance(rb := raw.get("brains"), dict) else {}
-    brains = {
-        check_ident(str(alias), models.NAME_RE, "bf.yaml brains", "invalid brain alias"): models.clean(
-            str(target), f"bf.yaml brains.{alias}"
-        )
-        for alias, target in raw_brains.items()
-    }
-    reserved = RESERVED_SOURCES | frozenset(notes)
-    top_search_exclude = _parse_search_exclude(raw.get("search"), reserved)
-    sources = _parse_sources(raw.get("sources"), reserved)
+    brains = MappingProxyType(
+        {str(alias): models.clean(str(target), f"bf.yaml brains.{alias}") for alias, target in raw_brains.items()}
+    )
+    sources = MappingProxyType(_parse_sources(raw.get("sources")))
+    views = MappingProxyType(_parse_views(raw.get("views")))
+    check_cfg = _parse_check(raw.get("check"))
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
-    concurrency, pools = parse_concurrency(raw.get("concurrency"))
-    base_env = parse_env_map(raw.get("env"), "bf.yaml env")
+    concurrency, raw_pools, raw_pool_timeouts = _parse_concurrency(raw.get("concurrency"))
+    pools = MappingProxyType(raw_pools)
+    pool_timeouts = MappingProxyType(raw_pool_timeouts)
+    base_env = MappingProxyType(_parse_env_map(raw.get("env"), "bf.yaml env"))
     raw_loops = rl if isinstance(rl := raw.get("loops"), dict) else {}
-    loops = {
-        str(k): parse_loop(str(k), v if isinstance(v, dict) else {}, reserved=reserved) for k, v in raw_loops.items()
-    }
-    _check_loop_cross_refs(loops, sources, pools or {"default": concurrency})
+    loops = MappingProxyType(
+        {
+            str(k): _parse_loop(str(k), v if isinstance(v, dict) else {}, pool_timeouts=pool_timeouts)
+            for k, v in raw_loops.items()
+        }
+    )
+    _check_loop_cross_refs(loops, sources, raw_pools or {"default": concurrency})
     source_excludes = [src.name for src in sources.values() if src.search_exclude]
     loop_excludes = [lp.ingest for lp in loops.values() if lp.ingest and lp.search_exclude]
-    search_exclude = tuple(dict.fromkeys((*top_search_exclude, *source_excludes, *loop_excludes)))
+    search_exclude = tuple(dict.fromkeys((*source_excludes, *loop_excludes)))
     return Config(
         brain_name,
         description,
-        notes,
         brains,
         search_exclude,
         tz,
@@ -236,9 +788,20 @@ def _parse_config(raw: dict[str, object]) -> Config:
         base_env,
         loops,
         pools,
-        top_search_exclude,
+        check_cfg,
         sources,
+        views,
+        pool_timeouts,
     )
+
+
+def _parse_raw_config(data: bytes) -> Config:
+    raw = yaml_object(data, "bf.yaml")
+    models.check_version(raw, "bf.yaml")
+    return _parse_config(raw)
+
+
+_parse_raw_config_cached = lru_cache(maxsize=64)(_parse_raw_config)
 
 
 def load(store: Store) -> Config:
@@ -247,32 +810,16 @@ def load(store: Store) -> Config:
         data = store.read("bf.yaml", 1 << 20)
     except FileNotFoundError:
         raise Error("bf.yaml is missing; pass --brain PATH, set BF_BRAIN, or run bf init") from None
-    key = models.digest(data)
-    with _LOADED_LOCK:
-        cached = _LOADED.get(key)
-    if cached is not None:
-        return cached
-    raw = yaml_object(data, "bf.yaml")
-    models.check_version(raw, "bf.yaml")
-    cfg = _parse_config(raw)
-    with _LOADED_LOCK:
-        if len(_LOADED) >= 64:
-            _LOADED.pop(next(iter(_LOADED)))
-        _LOADED[key] = cfg
-    return cfg
+    return _parse_raw_config_cached(data) if len(data) <= 65536 else _parse_raw_config(data)
 
 
 def inside_brain() -> Store | None:
     """Return the nearest enclosing user-owned brain directory, skipping foreign/non-regular `bf.yaml` files."""
     here, owner = Path.cwd(), os.geteuid()
     for candidate in (here, *here.parents):
-        try:
-            info = (candidate / "bf.yaml").lstat()
-            dir_info = candidate.stat()
-        except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
-            continue
-        if stat.S_ISREG(info.st_mode) and info.st_uid == owner and dir_info.st_uid == owner:
-            return Store(candidate)
+        with suppress(OSError):
+            if _owned_brain(candidate, owner):
+                return Store(candidate)
     return None
 
 
@@ -294,9 +841,16 @@ def _owned_brain(path: Path, owner: int) -> bool:
 
 def select(value: str = "") -> Store:
     """Resolve `--brain PATH` > `BF_BRAIN` > enclosing `bf.yaml` > `~/brain`."""
-    if chosen := value.strip():
-        return _open_brain(chosen)
-    if chosen := os.environ.get("BF_BRAIN", "").strip():
+    cli_val = value.strip()
+    env_brain = os.environ.get("BF_BRAIN", "").strip()
+    if (
+        os.environ.get("BF_VIEW", "").strip()
+        and env_brain
+        and cli_val
+        and expand(Path(cli_val)).resolve() != expand(Path(env_brain)).resolve()
+    ):
+        raise InputError("cannot override BF_BRAIN with a different --brain when BF_VIEW is active")
+    if chosen := cli_val or env_brain:
         return _open_brain(chosen)
     if nearest := inside_brain():
         return nearest
@@ -322,9 +876,6 @@ def resolve_brain(current: Store, cfg: Config, host: str) -> Store:
             load(target)
             return target
     raise Error(f"unknown or inaccessible brain {host!r}; check brains.{host} in bf.yaml")
-
-
-_GLOB_CHARS = frozenset("*?[")
 
 
 def expand_loop_selectors(

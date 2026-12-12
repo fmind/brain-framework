@@ -31,4 +31,9 @@ pre-push:
     - name: check
       run: mise run check
     - name: test
-      run: mise run test
+      group:
+        jobs:
+          - name: unit
+            run: mise run test
+          - name: acceptance
+            run: mise run test:acceptance

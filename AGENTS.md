@@ -13,14 +13,14 @@ Brain Framework (`bf`) lets humans and AI coding agents build a personal or team
 ## Commands
 
 - **Focused test**: `uv run --locked pytest -q tests/<file>.py`
+- **Acceptance specs**: `mise run test:acceptance` (or `mise run report:acceptance` to export `.cache/acceptance-spec.md`)
 - **Format**: `mise run format`
-- **Full gate**: `mise run all` (checks, specs, docs, tests, package; list all via `mise tasks`).
+- **Full gate**: `mise run all` (checks, unit + acceptance tests, docs, package; list all via `mise tasks`).
 - **Regenerate**: `mise run generate:schema` (after schema changes).
 
 ## Layout
 
-- **`src/bf/` & `tests/`**: Core package (`bf.*` modules are internal; starter template in `src/bf/starter/`) and isolated tests using synthetic fixtures only (`tests/contract/` pins published JSON Schemas for the current major; breaking CLI, config, or schema changes ship only in majors).
-- **`openspec/`**: Behavioral `SHALL`/`MUST` contracts (`specs/`) and non-trivial changes (`changes/`).
+- **`src/bf/` & `tests/`**: Core package (`bf.*` modules are internal; starter template in `src/bf/starter/`), plain `pytest` unit/contract tests (`tests/contract/` pins published JSON Schemas for the current major; breaking CLI, config, or schema changes ship only in majors), and black-box `allure-pytest` acceptance specs in `tests/acceptance/` using synthetic fixtures only.
 - **`docs/` & `skills/`**: User guides, published JSON Schemas, and the user-facing `/bf` skill (`skills/bf/SKILL.md`).
 - **`examples/brain/`**: Single runnable offline brain showcasing notes, loops, optional schemas, and evals.
 - **`.agents/skills/`**: Repo-local maintainer workflows (`release`); contribution, conduct, and security defaults inherit from `fmind/.github`.

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.conftest import ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
 RELEASE_NOTES = ROOT / "scripts" / "release-notes.sh"
 VERIFY_RELEASE_TAG = ROOT / "scripts" / "verify-release-tag.sh"
 

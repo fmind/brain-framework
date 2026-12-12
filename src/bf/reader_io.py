@@ -1,35 +1,39 @@
-"""Read-only record/alias lookup context and UTF-8/ANSI-safe byte capping for `bf read`."""
+"""Read-only record and alias lookup context (SQLite cache with per-source JSONL fallback)."""
 
 from __future__ import annotations
 
-import re
 import sqlite3
-import sys
 from collections.abc import Sequence
-from contextlib import closing, suppress
-from dataclasses import dataclass, field
-from typing import Any
+from contextlib import closing, nullcontext, suppress
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Self
 
-from bf import config, index, models, records, refs
-from bf.models import NOTES_FILE, Error, InputError, decode, terminal
-from bf.storage import Store
+from bf import index, models, refs
+from bf.models import NOTES_FILE, Error, ScanLimitError
+from bf.storage import Store, memory_file, valid_memory_sources
 
-_DROP_RECORD_KEYS = ("text", "links", "headings", "tasks", "attributes", "description", "aliases", "tags", "sha256")
-_ANSI_SGR = re.compile(r"\033\[[0-9;]*m")
+if TYPE_CHECKING:
+    from bf.config import ViewSpec
+
+type _FreshTuple = tuple[dict[str, tuple[int, int]], set[str], bool]
 
 
 @dataclass
 class ReadCtx:
-    """Per-command read-only lookup context sharing config, memory sources, and SQLite connection."""
+    """Per-command read-only lookup context sharing memory sources and one SQLite connection."""
 
-    cfg: config.Config
+    brain_name: str = ""
+    view: ViewSpec | None = None
     con: sqlite3.Connection | None = None
     con_loaded: bool = False
     mem_sources: list[str] | None = None
-    fresh_loaded: bool = False
-    fresh_meta: dict[str, Any] = field(default_factory=dict)
-    stale_buckets: set[str] = field(default_factory=set)
-    any_stale: bool = False
+    _fresh: _FreshTuple | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def get_con(self, store: Store) -> sqlite3.Connection | None:
         if not self.con_loaded:
@@ -39,19 +43,39 @@ class ReadCtx:
 
     def get_alias_state(
         self, store: Store
-    ) -> tuple[list[str], sqlite3.Connection | None, dict[str, Any], set[str], bool]:
+    ) -> tuple[list[str], sqlite3.Connection | None, dict[str, tuple[int, int]], set[str], bool]:
         if self.mem_sources is None:
-            self.mem_sources = records.valid_memory_sources(store, reserved=self.cfg.reserved_sources)
-        if not self.fresh_loaded:
-            if self.con is not None:
-                self.con.close()
-                self.con = None
-            self.con, self.fresh_meta, self.stale_buckets, self.any_stale = index.open_with_freshness(
-                store, self.mem_sources
+            self.mem_sources = (
+                valid_memory_sources(store, allow_sources=self.view.sources)
+                if self.view is not None
+                else valid_memory_sources(store)
             )
-            self.con_loaded = True
-            self.fresh_loaded = True
-        return self.mem_sources, self.con, self.fresh_meta, self.stale_buckets, self.any_stale
+        if self._fresh is None:
+            con = self.get_con(store)
+            inc_notes = self.view is None or bool(self.view.notes)
+            exact_srcs = self.view is None
+            fresh_sources = list(self.view.sources) if self.view is not None else self.mem_sources
+            try:
+                self._fresh = index.partition_freshness(
+                    con,
+                    store,
+                    fresh_sources,
+                    include_notes=inc_notes,
+                    exact_sources=exact_srcs,
+                    brain_name=self.brain_name,
+                )
+            except sqlite3.Error:
+                self.close()
+                _, stale_b, _ = index.partition_freshness(
+                    None,
+                    store,
+                    fresh_sources,
+                    include_notes=inc_notes,
+                    exact_sources=exact_srcs,
+                    brain_name=self.brain_name,
+                )
+                self._fresh = ({}, stale_b, True)
+        return self.mem_sources, self.con, *self._fresh
 
     def close(self) -> None:
         if self.con is not None:
@@ -62,7 +86,7 @@ class ReadCtx:
 
 def find_record_scan(store: Store, source: str, ref: str) -> tuple[str, dict[str, Any]] | None:
     """Stream `memories/<source>.jsonl` read-only looking for exact `ref`."""
-    rec_path = records.memory_file(source)
+    rec_path = memory_file(source)
     if not store.exists(rec_path):
         return None
     needle = models.encode(ref).rstrip(b"\n")
@@ -72,78 +96,95 @@ def find_record_scan(store: Store, source: str, ref: str) -> tuple[str, dict[str
                 continue
             if not (stripped := raw_ln.strip()):
                 continue
-            parsed = decode(stripped, f"{rec_path}:{idx_ln}", check_duplicates=False)
+            parsed = models.decode(stripped, f"{rec_path}:{idx_ln}", check_duplicates=False)
             if isinstance(parsed, dict) and parsed.get("ref") == ref:
                 return rec_path, parsed
     return None
 
 
+def _matches_alias(raw: str, candidates: set[str], brain_name: str) -> bool:
+    return raw in candidates or refs.strip_local_uri(raw, brain_name, strip_anchor=False) in candidates
+
+
 def _scan_alias_files(
     store: Store,
     paths: Sequence[str],
-    candidates: set[str],
-    needles: Sequence[bytes],
+    identity: str,
     *,
+    brain_name: str = "",
+    view: ViewSpec | None = None,
     scanned: int = 0,
 ) -> tuple[tuple[str, dict[str, Any]] | None, int]:
+    candidates = set(refs.alias_variants(identity))
+    # Drop leading quote so needles also match local `bf:///<id>` / `bf://<brain>/<id>` URI values.
+    needles = [models.encode(c).rstrip(b"\n")[1:] for c in candidates]
     matched: list[tuple[str, dict[str, Any]]] = []
     for path in paths:
         try:
             with closing(store.iter_lines(path, models.MAX_FILE)) as lines:
                 for raw_ln in lines:
-                    if not raw_ln.strip():
+                    if not (stripped := raw_ln.strip()):
                         continue
-                    scanned += 1
-                    if scanned > models.MAX_TOTAL_FILES:
-                        raise Error(f"memories exceeds the {models.MAX_TOTAL_FILES:,}-record total scan limit")
+                    models.check_scan_limit(scanned := scanned + 1)
                     if not any(n in raw_ln for n in needles) and b"\\u" not in raw_ln and b"\\/" not in raw_ln:
                         continue
                     with suppress(Error):
-                        rec = decode(raw_ln.strip(), path, check_duplicates=False)
-                        if isinstance(rec, dict):
-                            ent, al = rec.get("entity"), rec.get("aliases")
-                            if (isinstance(ent, str) and ent in candidates) or (
-                                isinstance(al, list) and any(isinstance(a, str) and a in candidates for a in al)
-                            ):
-                                is_note_bucket = path == NOTES_FILE and rec.get("kind") == "note"
-                                safe_rec = rec if is_note_bucket else {**rec, "kind": "memory"}
-                                hp = str(safe_rec.get("ref") or path) if is_note_bucket else path
-                                matched.append((hp, safe_rec))
-        except (Error, OSError) as err:
-            if isinstance(err, Error) and "total scan limit" in str(err):
-                raise
+                        rec = models.decode(stripped, path, check_duplicates=False)
+                        if isinstance(rec, dict) and any(
+                            _matches_alias(al, candidates, brain_name) for al in refs.record_aliases(rec)
+                        ):
+                            is_note_bucket = path == NOTES_FILE and rec.get("kind") == "note"
+                            safe_rec = rec if is_note_bucket else {**rec, "kind": "memory"}
+                            if view is not None and not view.allows_record(safe_rec):
+                                continue
+                            hp = str(safe_rec.get("ref") or path) if is_note_bucket else path
+                            matched.append((hp, safe_rec))
+        except ScanLimitError:
+            raise
+        except (Error, OSError):
+            pass
     if matched:
         matched.sort(key=lambda pair: str(pair[1].get("ref") or ""))
         return matched[0], scanned
     return None, scanned
 
 
-def _lookup_alias_partial(
-    con: sqlite3.Connection,
+def _lookup_alias_tiered(
     store: Store,
+    con: sqlite3.Connection | None,
     identity: str,
     mem_sources: list[str],
-    fresh_meta: dict[str, Any],
+    fresh_meta: dict[str, tuple[int, int]],
     stale_buckets: set[str],
-    candidates: set[str],
-    needles: Sequence[bytes],
+    *,
+    brain_name: str = "",
+    view: ViewSpec | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     scanned = 0
-    if "_notes" in fresh_meta:
-        if note_hit := index.lookup_alias(con, store, identity, kind="note"):
-            return str(note_hit["ref"]), note_hit
-    elif "_notes" in stale_buckets:
-        note_scan, scanned = _scan_alias_files(store, [NOTES_FILE], candidates, needles, scanned=scanned)
-        if note_scan is not None:
-            return note_scan
+    allow_note = (lambda ref, _src, _kind: view.allows_note(ref)) if view is not None else None
+    if view is None or view.notes:
+        if con is not None and "_notes" in fresh_meta:
+            if note_hit := index.lookup_alias(con, store, identity, kind="note", allow_row=allow_note):
+                return str(note_hit["ref"]), note_hit
+        elif "_notes" in stale_buckets:
+            note_scan, scanned = _scan_alias_files(
+                store, (NOTES_FILE,), identity, brain_name=brain_name, view=view, scanned=scanned
+            )
+            if note_scan is not None:
+                return note_scan
+
     mem_hits: list[tuple[str, dict[str, Any]]] = []
-    fresh_mem = [s for s in mem_sources if s in fresh_meta]
+    fresh_mem = [s for s in mem_sources if con is not None and s in fresh_meta]
     stale_mem = [s for s in mem_sources if s in stale_buckets]
-    if fresh_mem and (mem_idx := index.lookup_alias(con, store, identity, kind="memory", sources=fresh_mem)):
-        mem_hits.append((records.memory_file(str(mem_idx.get("source", ""))), mem_idx))
+    if (
+        con is not None
+        and fresh_mem
+        and (mem_idx := index.lookup_alias(con, store, identity, kind="memory", sources=fresh_mem))
+    ):
+        mem_hits.append((memory_file(str(mem_idx.get("source", ""))), mem_idx))
     if stale_mem:
         mem_scan, scanned = _scan_alias_files(
-            store, [records.memory_file(s) for s in stale_mem], candidates, needles, scanned=scanned
+            store, [memory_file(s) for s in stale_mem], identity, brain_name=brain_name, view=view, scanned=scanned
         )
         if mem_scan is not None:
             mem_hits.append(mem_scan)
@@ -153,173 +194,66 @@ def _lookup_alias_partial(
     return None
 
 
-def find_by_alias(store: Store, identity: str, *, _ctx: ReadCtx | None = None) -> tuple[str, dict[str, Any]] | None:
+def find_by_alias(
+    store: Store, identity: str, *, _ctx: ReadCtx | None = None, brain_name: str = "", view: ViewSpec | None = None
+) -> tuple[str, dict[str, Any]] | None:
     """Resolve `identity` via `aliases` or `entity` (per-source SQLite index when fresh, else JSONL scan)."""
-    candidates = set(refs.alias_variants(identity))
-    needles = [models.encode(c).rstrip(b"\n") for c in candidates]
-    own_con = _ctx is None
-    if _ctx is not None:
-        mem_sources, con, fresh_meta, stale_buckets, any_stale = _ctx.get_alias_state(store)
-    else:
-        reserved = models.RESERVED_SOURCES | frozenset(models.DEFAULT_NOTES)
-        with suppress(Error):
-            reserved = config.load(store).reserved_sources
-        mem_sources = records.valid_memory_sources(store, reserved=reserved)
-        con, fresh_meta, stale_buckets, any_stale = index.open_with_freshness(store, mem_sources)
-    if con is not None:
-        try:
-            if not any_stale:
-                if hit := index.lookup_alias(con, store, identity):
-                    hp = (
-                        str(hit["ref"])
-                        if hit.get("kind") == "note"
-                        else records.memory_file(str(hit.get("source", "")))
+    with ReadCtx(brain_name=brain_name, view=view) if _ctx is None else nullcontext(_ctx) as ctx:
+        eff_brain = ctx.brain_name or brain_name
+        eff_view = ctx.view if ctx.view is not None else view
+        mem_sources, con, fresh_meta, stale_buckets, any_stale = ctx.get_alias_state(store)
+        if con is not None:
+            try:
+                if not any_stale:
+                    allow_row = (
+                        (
+                            lambda ref, src, kind: (
+                                eff_view.allows_note(ref) if kind == "note" else eff_view.allows_source(src)
+                            )
+                        )
+                        if eff_view is not None
+                        else None
                     )
-                    return hp, hit
-                return None
-            return _lookup_alias_partial(
-                con, store, identity, mem_sources, fresh_meta, stale_buckets, candidates, needles
-            )
-        except (sqlite3.Error, index.IndexStaleError, Error) as err:
-            if isinstance(err, Error) and "total scan limit" in str(err):
+                    if hit := index.lookup_alias(con, store, identity, allow_row=allow_row):
+                        hp = str(hit["ref"]) if hit.get("kind") == "note" else memory_file(str(hit.get("source", "")))
+                        return hp, hit
+                    return None
+                return _lookup_alias_tiered(
+                    store,
+                    con,
+                    identity,
+                    mem_sources,
+                    fresh_meta,
+                    stale_buckets,
+                    brain_name=eff_brain,
+                    view=eff_view,
+                )
+            except ScanLimitError:
                 raise
-        finally:
-            if own_con:
-                con.close()
-
-    scanned = 0
-    groups = ([NOTES_FILE],) if store.exists(NOTES_FILE) else ()
-    for group in (*groups, [records.memory_file(s) for s in mem_sources]):
-        hit_pair, scanned = _scan_alias_files(store, group, candidates, needles, scanned=scanned)
-        if hit_pair is not None:
-            return hit_pair
-    return None
+            except (sqlite3.Error, index.IndexStaleError, Error):
+                pass
+        all_stale = ({"_notes"} if (eff_view is None or eff_view.notes) and store.exists(NOTES_FILE) else set()) | set(
+            mem_sources
+        )
+        return _lookup_alias_tiered(
+            store, None, identity, mem_sources, {}, all_stale, brain_name=eff_brain, view=eff_view
+        )
 
 
 def lookup_direct_record(
-    store: Store, cfg: config.Config, to: str, *, _ctx: ReadCtx | None = None
+    store: Store, to: str, *, _ctx: ReadCtx | None = None, brain_name: str = ""
 ) -> tuple[str, dict[str, Any]] | None:
     """Resolve a direct `source:id` memory record via fresh SQLite index or streaming JSONL scan."""
-    parsed_r = refs.parse_record_ref(to, cfg.reserved_sources)
-    if parsed_r is None:
+    if (parsed_r := refs.parse_record_ref(to)) is None:
         return None
-    rec_path = records.memory_file(parsed_r[0])
-    found: tuple[str, dict[str, Any]] | None = None
-    own_con = _ctx is None
-    con = _ctx.get_con(store) if _ctx is not None else index.open_readonly(store)
-    if con is not None:
-        try:
-            if index.is_source_fresh(con, store, parsed_r[0], rec_path):
-                found = (rec_path, hit_r) if (hit_r := index.lookup_ref(con, store, to)) else ("", {})
-        except (sqlite3.Error, index.IndexStaleError, Error):
-            found = None
-        finally:
-            if own_con:
-                con.close()
-    if found is None:
-        return find_record_scan(store, parsed_r[0], to)
-    return found if found[0] else None
-
-
-def _binary_search_slice(cand: dict[str, Any], holder: dict[str, Any], key: str, max_bytes: int) -> bool:
-    val = holder[key]
-    lo, hi, best = 0, len(val), val[:0]
-    while lo <= hi:
-        holder[key] = val[: (mid := (lo + hi) // 2)]
-        if len(terminal(cand)) <= max_bytes:
-            best, lo = val[:mid], mid + 1
-        else:
-            hi = mid - 1
-    holder[key] = best
-    return len(terminal(cand)) <= max_bytes
-
-
-def cap_json_bytes(out: dict[str, Any], max_bytes: int | None) -> dict[str, Any]:
-    """Shrink heavy fields of a `bf read` JSON envelope to fit within `max_bytes` while preserving valid JSON."""
-    if max_bytes is None or len(terminal(out)) <= max_bytes:
-        return out
-    cand = {**out, "truncated": True}
-    holder: dict[str, Any] | None = None
-    if isinstance(cand.get("text"), str) and cand["text"]:
-        holder = cand
-    elif isinstance(rec := cand.get("record"), dict):
-        holder = cand["record"] = dict(rec)
-    if (
-        holder is not None
-        and isinstance(holder.get("text"), str)
-        and holder["text"]
-        and _binary_search_slice(cand, holder, "text", max_bytes)
-    ):
-        return cand
-    if (
-        cand.get("kind") == "outline"
-        and isinstance(cand.get("headings"), list)
-        and cand["headings"]
-        and _binary_search_slice(cand, cand, "headings", max_bytes)
-    ):
-        return cand
-    # Drop heavy optional fields inside record, never record itself.
-    rec_d = cand.get("record")
-    target_map: dict[str, Any] = rec_d if isinstance(rec_d, dict) else cand
-    if isinstance(rec_d, dict):
-        drop_keys: tuple[str, ...] = _DROP_RECORD_KEYS
-    elif cand.get("kind") == "outline":
-        drop_keys = ("aliases", "tags", "description", "headings")
-    else:
-        drop_keys = ("text", "heading", "anchor")
-    for drop_k in drop_keys:
-        if len(terminal(cand)) <= max_bytes:
-            return cand
-        target_map.pop(drop_k, None)
-    if len(terminal(cand)) > max_bytes:
-        raise InputError(f"--max-bytes {max_bytes} is too small for JSON envelope")
-    return cand
-
-
-def cap_raw_bytes(text: str, max_bytes: int | None, *, warn: bool = False) -> str:
-    """Truncate plain UTF-8 text to at most `max_bytes` bytes on a valid codepoint boundary."""
-    if max_bytes is None:
-        return text
-    raw_b = text.encode("utf-8")
-    if len(raw_b) <= max_bytes:
-        return text
-    if warn:
-        sys.stderr.write(f"bf: warning: truncated output to {max_bytes} bytes\n")
-    return raw_b[:max_bytes].decode("utf-8", errors="ignore")
-
-
-def cap_text_bytes(text: str, max_bytes: int | None, *, color: bool, warn: bool = False) -> str:
-    """Cap rendered `--format text` output to `max_bytes` UTF-8 bytes without splitting ANSI SGR escape sequences."""
-    if max_bytes is None or len(text.encode("utf-8")) <= max_bytes:
-        return text
-    if not color or "\033[" not in text:
-        return cap_raw_bytes(text, max_bytes, warn=warn)
-    if warn:
-        sys.stderr.write(f"bf: warning: truncated output to {max_bytes} bytes\n")
-    if max_bytes < 5:
-        return cap_raw_bytes(_ANSI_SGR.sub("", text), max_bytes, warn=False)
-    out: list[str] = []
-    used = pos = 0
-    had_ansi = False
-    limit = max_bytes - 4
-    for m in _ANSI_SGR.finditer(text):
-        seg_b = text[pos : m.start()].encode("utf-8")
-        if used + len(seg_b) > limit:
-            out.append(seg_b[: max(0, limit - used)].decode("utf-8", errors="ignore"))
-            break
-        out.append(text[pos : m.start()])
-        used += len(seg_b)
-        seq = m.group(0)
-        seq_b = seq.encode("utf-8")
-        if used + len(seq_b) > limit:
-            break
-        out.append(seq)
-        used += len(seq_b)
-        had_ansi = True
-        pos = m.end()
-    else:
-        tail_b = text[pos:].encode("utf-8")
-        out.append(tail_b[: max(0, limit - used)].decode("utf-8", errors="ignore"))
-    if had_ansi:
-        out.append("\033[0m")
-    return "".join(out)
+    if _ctx is not None and _ctx.view is not None and not _ctx.view.allows_source(parsed_r[0]):
+        return None
+    rec_path = memory_file(parsed_r[0])
+    with ReadCtx(brain_name=brain_name) if _ctx is None else nullcontext(_ctx) as ctx:
+        eff_brain = ctx.brain_name or brain_name
+        if (con := ctx.get_con(store)) is not None:
+            with suppress(sqlite3.Error, index.IndexStaleError, Error):
+                if index.is_source_fresh(con, store, parsed_r[0], rec_path, brain_name=eff_brain):
+                    hit = index.lookup_ref(con, store, to)
+                    return (rec_path, hit) if hit is not None else None
+    return find_record_scan(store, parsed_r[0], to)

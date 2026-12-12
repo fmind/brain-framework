@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
+from tests.conftest import OBJ_SCHEMA, CliRunner, make_brain
 
 from bf import (
-    config,
     engine,
     index,
     markdown,
+    markdown_syntax,
     models,
     query,
     reader,
+    reader_io,
     records,
     refs,
     render,
@@ -23,11 +28,10 @@ from bf import (
     review,
     status,
     verify,
+    verify_fs,
 )
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, encode
-from bf.storage import Store
-
-OBJ_SCHEMA = b'{"type":"object"}\n'
+from bf.storage import Store, iter_jsonl, memory_file
 
 
 def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> None:
@@ -74,8 +78,8 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     assert reuse_build["output"] == NOTES_FILE
     assert reuse_build["dry_run"] is False
 
-    (root / "actions" / "ship-jsonl" / "inputs").mkdir(parents=True)
-    (root / "actions" / "ship-jsonl" / "inputs" / "ext-link").symlink_to(tmp_path)
+    (root / "actions" / "ship-jsonl" / "attachments").mkdir(parents=True)
+    (root / "actions" / "ship-jsonl" / "attachments" / "ext-link").symlink_to(tmp_path)
     store.write(
         "actions/ship-jsonl/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-11-15\n---\n\n# Ship JSONL\n"
     )
@@ -91,7 +95,7 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     built_action = engine.build(store)
     assert built_action["ok"]
     assert (built_action["notes"], built_action["written"], built_action["reused"]) == (2, 1, 1)
-    assert len(list(records.iter_jsonl(store, NOTES_FILE))) == 2
+    assert len(list(iter_jsonl(store, NOTES_FILE))) == 2
     assert verify.validate(store)["ok"]
 
     store.write(
@@ -156,9 +160,9 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     assert empty_st.exists(NOTES_FILE)
     empty_st.delete("concepts/welcome.md")
     assert engine.unbuilt_note_dirs(empty_st, ("concepts", "projects", "actions")) == [
+        "actions",
         "concepts",
         "projects",
-        "actions",
     ]
     built_after = engine.build(empty_st)
     assert built_after["removed"] == 1
@@ -207,33 +211,29 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
     comp_up = markdown.compile_note("concepts/up-uri.md", store.read("concepts/up-uri.md"), brain_name="renamed")
     assert comp_up["links"][0]["kind"] == "brain"
 
-    store.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: brain-123-my-brain\nnotes: [concepts, projects, actions, wiki]\n".encode(),
-    )
-    store.write("wiki/bundle-topic/index.md", b"---\ntype: wiki\nstatus: stable\n---\n# Bundle Topic\n")
-    store.write("wiki/bundle-topic/outputs/draft.md", b"# Ignored Output\n")
+    store.write("concepts/bundle-topic/index.md", b"---\ntype: concept\nstatus: stable\n---\n# Bundle Topic\n")
+    store.write("concepts/bundle-topic/outputs/draft.md", b"# Ignored Output\n")
     assert engine.build(store)["ok"]
     assert verify.validate(store)["ok"]
-    store.write("schemas/wiki.json", json.dumps({"type": "object", "required": ["owner"]}).encode())
+    store.write("schemas/concepts.json", json.dumps({"type": "object", "required": ["owner"]}).encode())
     assert any("missing required 'owner'" in p for p in engine.build(store)["problems"])
     assert any("missing required 'owner'" in p for p in verify.validate(store)["problems"])
-    store.write("schemas/wiki.json", OBJ_SCHEMA)
+    store.write("schemas/concepts.json", OBJ_SCHEMA)
     assert engine.build(store)["ok"]
     assert verify.validate(store)["ok"]
-    store.write("wiki/bundle-topic.md", b"---\ntype: wiki\nstatus: stable\n---\n# Colliding Flat\n")
+    store.write("concepts/bundle-topic.md", b"---\ntype: concept\nstatus: stable\n---\n# Colliding Flat\n")
     assert any("collides with" in p for p in engine.build(store)["problems"])
     assert any("collides with" in p for p in verify.validate(store)["problems"])
-    store.delete("wiki/bundle-topic.md")
+    store.delete("concepts/bundle-topic.md")
     assert engine.build(store)["ok"]
     assert verify.validate(store)["ok"]
-    assert reader.read_target(store, "wiki/bundle-topic")["ref"] == "wiki/bundle-topic/index.md"
-    assert reader.read_target(store, "wiki/bundle-topic/outputs/draft.md")["kind"] == "file"
-    assert query.query(store, "Bundle Topic", kind="note", scope="wiki")["count"] == 1
+    assert reader.read_target(store, "concepts/bundle-topic")["ref"] == "concepts/bundle-topic/index.md"
+    assert reader.read_target(store, "concepts/bundle-topic/outputs/draft.md")["kind"] == "file"
+    assert query.query(store, "Bundle Topic", kind="note", scope="concepts")["count"] == 1
     with pytest.raises(InputError, match="conflicts with --kind memory"):
-        query.query(store, "Bundle Topic", kind="memory", scope="wiki")
+        query.query(store, "Bundle Topic", kind="memory", scope="concepts")
     with pytest.raises(InputError, match="reserved"):
-        records.ingest(store, "wiki", b"[]")
+        records.ingest(store, "concepts", b"[]")
     assert status.status_summary(store)["counts"]["notes"] >= 3
 
 
@@ -352,11 +352,8 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         b"- [Missing anchor](../concepts/welcome.md#no-such-heading)\n"
         b"- [Unknown brain](bf://undeclared/concepts/x.md)\n"
         b"- [Good sib note](bf://sib/concepts/shared.md#known)\n"
-        b"- [Good sib rec](bf://sib/events:ev-1)\n"
         b"- [Bad sib anchor](bf://sib/concepts/shared.md#missing)\n"
         b"- [Bad sib note](bf://sib/concepts/missing.md)\n"
-        b"- [Bad sib mem](bf://sib/events:missing)\n"
-        b"- [Bad sib rec frag](bf://sib/events:ev-1#.title)\n"
         b"- [Corrupt sib heading](bf://sib/concepts/badutf.md#sec)\n",
     )
 
@@ -383,10 +380,10 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         "memories/dupes.jsonl:1: source must equal 'dupes'",
         "memories/dupes.jsonl:1: ref must equal 'dupes:d1'",
         "memories/relbad.jsonl:1: record link 'concepts:welcome' must use <source>:<id>",
-        "memories/relbad.jsonl:1: note link 'projects:bad' must target a configured note directory",
-        "memories/relbad.jsonl:1: note link 'projects/../../etc/passwd' must target a configured note directory",
+        "memories/relbad.jsonl:1: note link 'projects:bad' must target a note directory",
+        "memories/relbad.jsonl:1: note link 'projects/../../etc/passwd' must target a note directory",
         "memories/relbad.jsonl:1: url link must use https://",
-        "memories/relbad.jsonl:1: cross-brain link 'bf://sib/notes:bad' must use bf://<brain>/<ref>",
+        "memories/relbad.jsonl:1: cross-brain link 'bf://sib/notes:bad' must target a sibling note under concepts/, projects/, or actions/",
         "memories/wrongkind.jsonl:1: kind must equal 'memory'",
         "bf.yaml brains.missing-sib:",
         "record links do not support #anchor fragments",
@@ -398,7 +395,6 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         "not declared in bf.yaml brains:",
         "missing cross-brain anchor bf://sib/concepts/shared.md#missing",
         "broken cross-brain link bf://sib/concepts/missing.md",
-        "broken cross-brain link bf://sib/events:missing",
     ):
         assert expected in joined, f"missing expected problem {expected!r} in:\n{joined}"
 
@@ -480,6 +476,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     brain.write(
         "projects/aliased.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-09\n"
+        b"review_aliases: true\n"
         b"aliases: [repo:acme/web, https://example.com/acme/web]\n---\n\n# Aliased\n\n"
         b"Self reference to <https://example.com/acme/web>.\n",
     )
@@ -763,10 +760,7 @@ def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
 
     store.write(
         "bf.yaml",
-        (
-            f"version: {FORMAT}\nname: v20\nloops:\n"
-            "  snap:\n    run: [echo, ok]\n    ingest:\n      source: snapsrc\n      mode: snapshot\n"
-        ).encode(),
+        (f"version: {FORMAT}\nname: v20\nloops:\n  snapsrc:\n    run: [echo, ok]\n    ingest: snapshot\n").encode(),
     )
     records.ingest(store, "snapsrc", b'[{"id":"kept","title":"Kept"}]\n', now=now)
     records.ingest(store, "fgsrc", b'[{"id":"gone","title":"Gone"}]\n', now=now)
@@ -853,7 +847,7 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     store.write(
         "concepts/edges.md",
         b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-10\n---\n# Edges\n\n"
-        b"[Ok](bf://sib/ev:e1) [BadSibRec](bf://sib/ev:e1#a) [BadRec](ev:r1#a)\n",
+        b"[Ok](bf://sib/concepts/welcome.md) [BadRec](ev:r1#a)\n",
     )
     engine.build(store)
     store.write("memories/bad.txt", b"bad\n")
@@ -934,10 +928,10 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     finally:
         (inv_root / ".bf").chmod(0o700)
 
-    src1_path = records.memory_file("src1")
-    assert reader.find_by_alias(inv_store, "urn:demo:r1") is not None
+    src1_path = memory_file("src1")
+    assert reader_io.find_by_alias(inv_store, "urn:demo:r1") is not None
     inv_store.delete(src1_path)
-    assert reader.find_by_alias(inv_store, "urn:demo:r1") is None
+    assert reader_io.find_by_alias(inv_store, "urn:demo:r1") is None
 
     records.ingest(inv_store, "cap2", b'[{"id":"c1","title":"Cap1"},{"id":"c2","title":"Cap2"}]')
     inv_store.delete(f".bf/cache/{index.INDEX_NAME}")
@@ -988,7 +982,7 @@ def test_validate_checks_loops_explicit_run_scripts_and_explicit_schema(tmp_path
             "loops:\n"
             "  no-script:\n    when: 1h\n"
             "  bad-explicit-run:\n    run: [python3, routines/missing.py]\n"
-            "  missing-schema:\n    run: [echo, '[]']\n    ingest:\n      source: gmail-2026\n      schema: gmail\n"
+            "  missing-schema:\n    run: [echo, '[]']\n    ingest:\n      schema: gmail\n"
             "  optional-schema:\n    run: [echo, '[]']\n    ingest: upsert\n"
         ).encode(),
     )
@@ -1013,7 +1007,7 @@ def test_validate_scoped_only_and_text_formatters(tmp_path: Path) -> None:
         (
             f"version: {FORMAT}\nname: fastcheck\nbrains:\n  missing-sib: ../no-such-brain\nloops:\n"
             "  missing-script:\n    run: [routines/nope.py]\n"
-            "  missing-schema:\n    run: [echo, ok]\n    ingest:\n      source: items\n      schema: missing-s\n"
+            "  missing-schema:\n    run: [echo, ok]\n    ingest:\n      schema: missing-s\n"
         ).encode(),
     )
     store.write("memories/feed.jsonl", b"{corrupt\n")
@@ -1270,10 +1264,7 @@ def test_validation_scale_warning_bool_drift_review_tz_and_anchor_oserror(
 
 def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_confined(tmp_path: Path) -> None:
     """Notes may link to non-private repo files (README.md, bf.yaml) while bf read and ingest stay note-dir confined."""
-    from bf.models import InputError
-
-    engine.init_brain(tmp_path / "repo-brain", name="repo-brain")
-    store = Store(tmp_path / "repo-brain")
+    store = make_brain(tmp_path, "repo-brain")
     store.write("README.md", b"# Repo\n\n## Operations {#operations}\n\nDocs.\n")
     store.write("skills/demo/SKILL.md", b"---\nname: demo\n---\n# Demo\n")
     store.write(
@@ -1290,7 +1281,7 @@ def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_
 
     store.write("concepts.md", b"# Root Decoy\n")
     for denied in ("README.md", "bf:///bf.yaml", "skills/demo/SKILL.md", "bf:///concepts", "concepts?rel=x"):
-        with pytest.raises(InputError, match="only configured note directories are readable"):
+        with pytest.raises(InputError, match="only note directories"):
             reader.read_target(store, denied)
 
     (store.root / "LINK.md").symlink_to(store.root / "README.md")
@@ -1426,10 +1417,10 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert render._clip_ansi("abcdefghij", 6) == "abcde…"  # noqa: SLF001
     clipped_mid = render._clip_ansi("  \033[31;1mfailed\033[0m  detail", 7)  # noqa: SLF001
     assert clipped_mid.endswith("…\033[0m")
-    assert len(render._ANSI_SGR.sub("", clipped_mid)) == 7  # noqa: SLF001
+    assert len(render_text.ANSI_SGR_RE.sub("", clipped_mid)) == 7
     clipped_post = render._clip_ansi("  \033[31;1mfailed\033[0m  long detail here", 15)  # noqa: SLF001
     assert clipped_post.endswith("…\033[0m")
-    assert len(render._ANSI_SGR.sub("", clipped_post)) == 15  # noqa: SLF001
+    assert len(render_text.ANSI_SGR_RE.sub("", clipped_post)) == 15
 
     recent_6 = [f"12:00:0{i}  ok  loop-{i}" for i in range(6)]
     full_screen = render.format_live_screen(
@@ -1478,7 +1469,7 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert len(tight_lines) == 10
     assert "RECENT" not in tight_screen
     assert "more; run bf status" in tight_screen
-    assert all(len(render._ANSI_SGR.sub("", ln)) <= 36 for ln in tight_lines)  # noqa: SLF001
+    assert all(len(render_text.ANSI_SGR_RE.sub("", ln)) <= 36 for ln in tight_lines)
 
     # 24-row terminal with overflowing loops reserves up to 3 RECENT lines.
     many_summary = {
@@ -1509,7 +1500,7 @@ def test_live_screen_sorting_clipping_and_painting() -> None:
     assert "loop-3" in std_screen
     assert "loop-2" not in std_screen.split("RECENT", 1)[1]
     assert "more; run bf status" in std_screen
-    assert all(len(render._ANSI_SGR.sub("", ln)) <= 60 for ln in std_lines)  # noqa: SLF001
+    assert all(len(render_text.ANSI_SGR_RE.sub("", ln)) <= 60 for ln in std_lines)
 
     plain_b = render.paint_frame("line1\nline2\n", tty=False)
     assert plain_b == b"line1\nline2\n"
@@ -1540,13 +1531,13 @@ def test_forgotten_files_default_to_0600_and_loose_mode_warns_strict(tmp_path: P
 
 
 def test_review_skips_identity_aliases_opt_out_and_search_excluded_incoming(tmp_path: Path) -> None:
-    """`bf review` skips `person:`/`actor:` aliases, `review_aliases: false`, and `search.exclude` incoming memories."""
+    """`bf review` skips incoming alias matching unless `review_aliases: true`, and skips excluded sources."""
     root = tmp_path / "rev-noise"
     engine.init_brain(root, name="rev-noise")
     store = Store(root)
     store.write(
         "bf.yaml",
-        (f"version: {FORMAT}\nname: rev-noise\nsearch:\n  exclude: [telemetry]\nloops: {{}}\n").encode(),
+        (f"version: {FORMAT}\nname: rev-noise\nsources:\n  telemetry:\n    search: exclude\nloops: {{}}\n").encode(),
     )
     (root / "concepts" / "person-hub.md").write_text(
         "---\n"
@@ -1564,16 +1555,15 @@ def test_review_skips_identity_aliases_opt_out_and_search_excluded_incoming(tmp_
         "status: stable\n"
         "updated: 2026-11-01\n"
         "aliases: [repo:acme/app]\n"
-        "review_aliases: false\n"
-        "---\n# Opt-out Hub\n",
+        "---\n# Default No-Alias Hub\n",
         encoding="utf-8",
     )
     (root / "projects" / "tracked-repo.md").write_text(
-        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\naliases: [repo:acme/app]\n---\n# Tracked Repo\n",
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\nreview_aliases: true\naliases: [repo:acme/app]\n---\n# Tracked Repo\n",
         encoding="utf-8",
     )
     (root / "projects" / "only-excluded.md").write_text(
-        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\naliases: [repo:acme/noisy]\n---\n# Only Excluded\n",
+        "---\ntype: project\nstatus: active\nupdated: 2026-11-01\nreview_aliases: true\naliases: [repo:acme/noisy]\n---\n# Only Excluded\n",
         encoding="utf-8",
     )
     (root / "projects" / "direct-cite.md").write_text(
@@ -1644,7 +1634,6 @@ def test_check_warns_on_unused_schema_and_retired_summary_frontmatter(tmp_path: 
             "  feed-2026:\n"
             "    run: [echo, '[]']\n"
             "    ingest:\n"
-            "      source: feed-2026\n"
             "      schema: mapped\n"
         ).encode(),
     )
@@ -1676,136 +1665,6 @@ def test_check_warns_on_unused_schema_and_retired_summary_frontmatter(tmp_path: 
     assert verify.validate(store, strict=True)["ok"] is True
 
 
-def test_declared_external_sources_bind_schemas_exclude_search_and_pass_strict_ci(tmp_path: Path) -> None:
-    """`bf.yaml` `sources:` binds shared schemas and search exclusions for `bf ingest`-only sources (even when memories/ is empty)."""
-    root = tmp_path / "ext-sources"
-    engine.init_brain(root, name="ext-sources")
-    store = Store(root)
-    usage_schema = (
-        b'{"type":"object","required":["harness"],"properties":{"harness":{"type":"string","minLength":1}}}\n'
-    )
-    store.write("schemas/usages.json", usage_schema)
-    store.write("schemas/orphan.json", OBJ_SCHEMA)
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: ext-sources\n"
-            "search:\n"
-            "  exclude: [claude-usage, ghost-source]\n"
-            "sources:\n"
-            "  claude-usage:\n"
-            "    description: External Claude Code telemetry.\n"
-            "    schema: usages\n"
-            "    search: exclude\n"
-            "  gemini-usage:\n"
-            "    schema: usages\n"
-            "    search: exclude\n"
-        ).encode(),
-    )
-    assert engine.build(store)["ok"]
-
-    # Even with zero files in memories/ (CI checkout), declared sources & bound schemas do not trigger warnings,
-    # while genuinely orphaned schemas and unknown search.exclude entries still warn.
-    res = verify.validate(store)
-    assert res["ok"] is True
-    assert not any("schemas/usages.json" in p for p in res["problems"])
-    assert not any("claude-usage" in p for p in res["problems"])
-    assert any("schemas/orphan.json" in p and "unused schema" in p for p in res["problems"])
-    assert any("ghost-source" in p and "unused source" in p for p in res["problems"])
-
-    # Removing the genuine orphan/typo makes `bf check --strict` clean with empty memories/.
-    (root / "schemas" / "orphan.json").unlink()
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: ext-sources\n"
-            "sources:\n"
-            "  claude-usage:\n"
-            "    schema: usages\n"
-            "    search: exclude\n"
-            "  gemini-usage:\n"
-            "    schema: usages\n"
-            "    search: exclude\n"
-        ).encode(),
-    )
-    assert verify.validate(store, strict=True)["ok"] is True
-
-    # `bf ingest claude-usage` automatically validates against `schemas/usages.json` without `--schema`.
-    with pytest.raises(Error, match="harness"):
-        records.ingest(store, "claude-usage", b'[{"id":"bad","title":"Missing harness"}]')
-    ok_ing = records.ingest(store, "claude-usage", b'[{"id":"ok1","title":"Session 1","harness":"claude"}]')
-    assert ok_ing["ok"] is True
-    assert verify.validate(store, strict=True)["ok"] is True
-    assert verify.validate(store, only="memories", strict=True)["ok"] is True
-
-    # `sources.claude-usage.search: exclude` hides it from unscoped queries while `--scope claude-usage` finds it.
-    unscoped = query.query(store, "Session")
-    assert unscoped["count"] == 0
-    assert unscoped.get("excluded_count") == 2
-    scoped = query.query(store, "Session", scope="claude-usage")
-    assert scoped["count"] == 1
-    # Declared unpopulated sources are valid `--scope` targets and return 0 hits rather than InputError.
-    assert query.query(store, "Session", scope="gemini-usage")["count"] == 0
-    assert query.query(store, "Session", scope="memories/gemini-usage.jsonl")["count"] == 0
-
-    # Corrupting a record fails `bf check --only memories` against the declared `usages` schema.
-    raw_line = json.loads((root / "memories" / "claude-usage.jsonl").read_text(encoding="utf-8").strip())
-    raw_line.pop("harness")
-    (root / "memories" / "claude-usage.jsonl").write_text(json.dumps(raw_line) + "\n", encoding="utf-8")
-    bad_mem = verify.validate(store, only="memories")
-    assert bad_mem["ok"] is False
-    assert any("harness" in p for p in bad_mem["problems"])
-
-    # Missing explicit schema file fails both `bf check --only config` and `bf ingest` (even when schema == source).
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: ext-sources\n"
-            "sources:\n"
-            "  claude-usage:\n"
-            "    schema: missing-schema\n"
-            "  missing-same:\n"
-            "    schema: missing-same\n"
-        ).encode(),
-    )
-    miss_cfg = verify.validate(store, only="config")
-    assert miss_cfg["ok"] is False
-    assert any("schemas/missing-schema.json not found" in p for p in miss_cfg["problems"])
-    assert any("schemas/missing-same.json not found" in p for p in miss_cfg["problems"])
-    with pytest.raises(Error, match=r"schemas/missing-same\.json: explicitly requested schema not found"):
-        records.ingest(store, "missing-same", b'[{"id":"s1","title":"Same-name missing schema"}]')
-
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: ext-sources\n"
-            "sources:\n"
-            "  feed:\n"
-            "    schema: usages\n"
-            "loops:\n"
-            "  feed:\n"
-            "    run: [echo, '[]']\n"
-            "    ingest:\n"
-            "      source: feed\n"
-            "      schema: other\n"
-        ).encode(),
-    )
-    with pytest.raises(Error, match=r"conflicts with sources\.feed"):
-        config.load(store)
-
-    # Reserved source names (e.g., declared note folders) and reserved schema names are rejected.
-    store.write("bf.yaml", f"version: {FORMAT}\nname: ext-sources\nsources:\n  concepts: {{}}\n".encode())
-    with pytest.raises(Error, match="reserved"):
-        config.load(store)
-    store.write("bf.yaml", f"version: {FORMAT}\nname: ext-sources\nsources:\n  feed:\n    schema: concepts\n".encode())
-    with pytest.raises(Error, match="reserved"):
-        config.load(store)
-
-
 def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1815,7 +1674,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
     store = Store(root)
     store.write(
         "bf.yaml",
-        f"version: {FORMAT}\nname: rev-ref\nsearch:\n  exclude: [noisy]\n".encode(),
+        f"version: {FORMAT}\nname: rev-ref\nsources:\n  noisy:\n    search: exclude\n".encode(),
     )
     now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
@@ -1823,6 +1682,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
         "projects/target-a.md",
         (
             b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+            b"review_aliases: true\n"
             b"aliases: [repo:acme/a]\n---\n\n# Target A\n\n"
             b"See [ticket](jira:T-1) and [newer](../concepts/newer.md).\n\n"
             b"- [ ] Open task 1\n- [ ] Open task 2\n"
@@ -1885,9 +1745,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
     real_eval_note = review._evaluate_note  # noqa: SLF001
     real_scan_mem = review._scan_one_memory_source  # noqa: SLF001
 
-    def _spy_load_notes(
-        *a: object, **kw: object
-    ) -> tuple[list[dict[str, object]], dict[str, str], dict[str, set[str]]]:
+    def _spy_load_notes(*a: object, **kw: object) -> list[dict[str, Any]]:
         note_scans[0] += 1
         return real_load_notes(*a, **kw)  # ty: ignore[invalid-argument-type]
 
@@ -1980,37 +1838,517 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
 
 
 def test_check_warns_when_hub_note_with_entity_and_non_identity_aliases_omits_review_aliases(tmp_path: Path) -> None:
+    """With `review_aliases` opt-in by default, hub notes with `entity:` + `aliases:` pass `bf check --strict` cleanly."""
     root = tmp_path / "hub-warn"
     engine.init_brain(root, name="hub-warn")
     store = Store(root)
 
-    # 1. Person hub with contact aliases (email:/tel:) and no review_aliases -> advisory warning.
     (root / "concepts" / "family.md").write_text(
         "---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
         "entity: person:alice\naliases:\n  - email:alice@example.test\n---\n# Alice\n",
         encoding="utf-8",
     )
-    # 2. Identity-only aliases -> zero warning.
-    (root / "concepts" / "identity-only.md").write_text(
-        "---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
-        "entity: person:bob\naliases:\n  - actor:bob\n  - urn:person:bob\n---\n# Bob\n",
-        encoding="utf-8",
-    )
     engine.build(store)
     rep = verify.validate(store, only="notes", strict=True)
-    assert not rep["ok"]
-    assert rep["summary"]["errors"] == 0
-    assert rep["summary"]["warnings"] == 1
-    assert "concepts/family.md: warning: hub note declares 'entity' and non-identity 'aliases'" in rep["problems"][0]
+    assert rep["ok"] is True
+    assert rep["summary"]["warnings"] == 0
 
-    # 3. Setting review_aliases: false OR true clears the warning cleanly.
-    for flag in ("false", "true"):
-        (root / "concepts" / "family.md").write_text(
-            f"---\ntype: concept\nstatus: stable\nupdated: 2026-12-05\n"
-            f"entity: person:alice\nreview_aliases: {flag}\naliases:\n  - email:alice@example.test\n---\n# Alice\n",
-            encoding="utf-8",
+
+def test_check_audits_action_inputs_outputs_0700_and_symlinks(tmp_path: Path) -> None:
+    """`bf check` audits existing `actions/*/{inputs,outputs}` for non-symlink regular dirs and `0700` perms."""
+    root = tmp_path / "action-perms"
+    engine.init_brain(root, name="action-perms")
+    store = Store(root)
+
+    # 1. Missing `actions/` directory and action bundle without inputs/outputs stay clean under `--strict`.
+    (root / "actions").rmdir()
+    assert verify.validate(store, only="config", strict=True)["ok"] is True
+    (root / "actions").mkdir()
+    store.write(
+        "actions/audit/index.md",
+        b"---\ntype: action\nstatus: open\ncreated: 2026-12-05\n---\n# Audit\n",
+    )
+    engine.build(store)
+    assert verify.validate(store, strict=True)["ok"] is True
+
+    # 2. Valid owner-only 0700 inputs/ and outputs/ directories stay clean under `--strict`.
+    in_dir = root / "actions" / "audit" / "inputs"
+    out_dir = root / "actions" / "audit" / "outputs"
+    in_dir.mkdir(mode=0o700)
+    out_dir.mkdir(mode=0o700)
+    in_dir.chmod(0o700)
+    out_dir.chmod(0o700)
+    assert verify.validate(store, strict=True)["ok"] is True
+    assert verify.validate(store, only="config", strict=True)["ok"] is True
+
+    # 3. Loose mode warns (keeps non-strict `ok=True`, fails `--strict`).
+    in_dir.chmod(0o755)
+    out_dir.chmod(0o750)
+    rep_loose = verify.validate(store, only="config")
+    assert rep_loose["ok"] is True
+    probs_loose = "\n".join(rep_loose["problems"])
+    assert (
+        "actions/audit/inputs: warning: permissions should be 0700 (run chmod 700 actions/audit/inputs)" in probs_loose
+    )
+    assert (
+        "actions/audit/outputs: warning: permissions should be 0700 (run chmod 700 actions/audit/outputs)"
+        in probs_loose
+    )
+    assert verify.validate(store, only="config", strict=True)["ok"] is False
+    assert verify.validate(store, strict=True)["ok"] is False
+    in_dir.chmod(0o700)
+    out_dir.chmod(0o700)
+    assert verify.validate(store, strict=True)["ok"] is True
+
+    # 4. Symlinked inputs/ or regular-file outputs/ fails closed with errors even without `--strict`.
+    ext_dir = tmp_path / "outside-io"
+    ext_dir.mkdir(mode=0o700)
+    in_dir.rmdir()
+    in_dir.symlink_to(ext_dir)
+    out_dir.rmdir()
+    out_dir.write_text("not a directory\n")
+    rep_bad = verify.validate(store, only="config")
+    assert rep_bad["ok"] is False
+    probs_bad = "\n".join(rep_bad["problems"])
+    assert "actions/audit/inputs: symlinks are not allowed" in probs_bad
+    assert "actions/audit/outputs: state directory must be a real directory without symlinks" in probs_bad
+    in_dir.unlink()
+    out_dir.unlink()
+
+    # 5. Symlinked `actions/<slug>` dir fails closed under `--only config` without following into external directories.
+    ext_slug = tmp_path / "ext-slug"
+    (ext_slug / "inputs").mkdir(parents=True)
+    (ext_slug / "inputs").chmod(0o755)
+    (root / "actions" / "linked-act").symlink_to(ext_slug)
+    rep_cfg = verify.validate(store, only="config", strict=True)
+    assert rep_cfg["ok"] is False
+    assert any("actions/linked-act: symlinks are not followed" in p for p in rep_cfg["problems"])
+    assert not any("inputs" in p for p in rep_cfg["problems"])
+
+
+def test_review_skips_local_uri_identity_alias_and_unreferenced_excluded_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    st = make_brain(tmp_path, "rev-opt", yaml_extra="sources:\n  noisy:\n    search: exclude\n")
+    st.write(
+        "concepts/alice.md",
+        b"---\ntype: concept\nstatus: stable\ncreated: 2026-11-01\nupdated: 2026-11-01\nentity: bf:///person:alice\ndescription: Alice profile.\n---\n# Alice\n",
+    )
+    engine.build(st)
+    records.ingest(
+        st, "mail", b'[{"id":"m1","title":"Mail","updated":"2026-11-10T00:00:00Z","links":["person:alice"]}]'
+    )
+    records.ingest(
+        st, "noisy", b'[{"id":"n1","title":"Noisy","updated":"2026-11-10T00:00:00Z","links":["concepts/alice.md"]}]'
+    )
+    st.write("memories/noisy.jsonl", b'{"id":"n2","source":"noisy","ref":"noisy:n2","kind":"memory","title":"X"}\n')
+
+    scanned: list[str] = []
+    real_scan = review._scan_one_memory_source  # noqa: SLF001
+
+    def _spy_scan(*args: Any, **kwargs: Any) -> int:
+        scanned.append(str(args[1]))
+        return real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(review, "_scan_one_memory_source", _spy_scan)
+    rep = review.review(st, now=datetime(2026, 11, 15, tzinfo=UTC))
+    assert rep["stale"] == []
+    assert "index_stale" not in rep
+    assert "noisy" not in scanned
+
+
+def test_check_optional_inline_citations_via_config_and_cli(tmp_path: Path, run_cli: CliRunner) -> None:
+    """Optional `check.citations` / `--citations` flags unresolved inline refs (including deleted & cross-brain) without false positives."""
+    store = make_brain(tmp_path, "cite-check")
+    sib_store = make_brain(tmp_path, "other")
+    for src, payload in (
+        (
+            "google-drive",
+            [
+                {"id": "1abc_", "title": "Invoice PDF", "aliases": ["drive:1abc_"]},
+                {"id": "2def", "title": "Urn PDF", "aliases": ["urn:drive:2def"]},
+            ],
+        ),
+        ("google-mail", [{"id": "m1", "title": "Receipt", "aliases": ["mail:m1"]}]),
+        ("google-tasks", [{"id": "t1~sub", "title": "Task", "aliases": ["task:t1~sub"]}]),
+        ("jira", [{"id": "WEB-1", "title": "Ticket"}]),
+        ("wiki", [{"id": "Python_(language)", "title": "Python"}]),
+        ("web", [{"id": "https://example.com/a?x=1", "title": "Bookmark"}]),
+    ):
+        records.ingest(store, src, json.dumps(payload).encode())
+    store.write(
+        "concepts/hub.md",
+        b"---\ntype: concept\nstatus: stable\nentity: proj:alpha\nreview_aliases: false\naliases:\n  - person:alice\n---\n# Hub\n",
+    )
+    store.write(
+        "concepts/notes.md",
+        (
+            "---\ntype: concept\nstatus: stable\n---\n\n# Notes\n\n## Valid {#valid}\n\n"
+            "Resolved inline: `drive:1abc_`, «drive:1abc_», drive:2def…, `urn:drive:2def`, "
+            "(mail:m1, task:t1~sub), `jira:WEB-1`, `urn:jira:WEB-1`, `proj:alpha`, "
+            "`wiki:Python_(language)`, (wiki:Python_(language)), `web:https://example.com/a?x=1`.\n"
+            'Canonical link: [mail:m1](google-mail:m1){rel="drive:attr-ignored"}.\n'
+            "Ignored: `drive:<id>`, `mise run drive:index`, `bf read mail:example`, `other:nope`, `person:ghost`, "
+            "https://example.com/mail:999, https://example.com/?q=drive:999, https://example.com/a,drive:999, "
+            "https://example.com/a(drive:777), HTTPS://example.com/a+drive:888, "
+            'bf://other/drive:999, mailto:drive:999@example.com. {: tag="mail:tail-ignored"}\n\n'
+            "```text\ndrive:in-fence-ignored\nmail:in-fence-ignored\n```\n\n    drive:indented-code-ignored\n\n"
+            "## Broken {#broken}\n\n"
+            "Missing refs: «drive:ghost», `urn:drive:ghost`, `mail:missing`, `task:gone`, [mail:wrong](google-mail:m1)[^fn1].\n\n"
+            "[^fn1]: Footnote cites `jira:WEB-999`.\n"
+        ).encode(),
+    )
+    assert engine.build(store)["ok"] is True
+    base = verify.validate(store, strict=True)
+    assert base["ok"] is True
+    assert "citation" not in base["summary"]["by_kind"]
+
+    store.write("bf.yaml", f"version: {FORMAT}\nname: cite-check\ncheck:\n  citations: [drive, mail, task]\n".encode())
+    for only_scope in ("", "notes"):
+        rep = verify.validate(store, only=only_scope)
+        assert rep["ok"] is True
+        assert rep["summary"]["by_kind"].get("citation") == 5
+        joined = "\n".join(rep["problems"])
+        for exp in ("drive:ghost", "urn:drive:ghost", "mail:missing", "task:gone", "mail:wrong"):
+            assert f"concepts/notes.md (#broken): warning: unresolved citation {exp}" in joined
+        for ign in (
+            "jira:WEB-999",
+            "in-fence-ignored",
+            "indented-code-ignored",
+            "drive:1abc_",
+            "drive:2def",
+            "drive:index",
+            "mail:example",
+            "attr-ignored",
+            "tail-ignored",
+            "drive:999",
+            "drive:777",
+            "drive:888",
+        ):
+            assert ign not in joined
+        assert verify.validate(store, only=only_scope, strict=True)["ok"] is False
+
+    # Missing/stale SQLite, symlink in memories/, and deleted memory source.
+    store.delete(f".bf/cache/{index.INDEX_NAME}")
+    assert verify.validate(store, only="notes", strict=True)["summary"]["by_kind"].get("citation") == 5
+    ext_mem = tmp_path / "ext.jsonl"
+    ext_mem.write_text("{}\n")
+    (store.root / "memories" / "bad-link.jsonl").symlink_to(ext_mem)
+    try:
+        sym_rep = verify.validate(store, only="notes")
+        assert sym_rep["ok"] is True
+        assert sym_rep["summary"]["by_kind"].get("citation") == 5
+    finally:
+        (store.root / "memories" / "bad-link.jsonl").unlink()
+    assert engine.build(store)["ok"] is True
+    orig_tasks = store.read("memories/google-tasks.jsonl")
+    (store.root / "memories" / "google-tasks.jsonl").unlink()
+    del_rep = verify.validate(store, only="notes")
+    assert del_rep["ok"] is True
+    assert any("unresolved citation task:t1~sub" in p for p in del_rep["problems"])
+    assert verify.validate(store, only="notes", strict=True)["ok"] is False
+    store.write("memories/google-tasks.jsonl", orig_tasks, mode=0o600)
+    assert engine.build(store)["ok"] is True
+
+    # `citations: true` / CLI `--citations` parity across SQLite and JSONL.
+    records.ingest(
+        store,
+        "noise",
+        json.dumps(
+            [{"id": "n1", "title": "Noise", "aliases": ["ftp://example.com/a", "foo:bar baz", "bar:"]}]
+        ).encode(),
+    )
+    store.write("bf.yaml", f"version: {FORMAT}\nname: cite-check\n".encode())
+    assert engine.build(store)["ok"] is True
+    cli_out = run_cli.json(["check", "--citations", "--strict", "--brain", str(store.root)], code=1)
+    assert cli_out["summary"]["by_kind"].get("citation") == 6
+    assert any(
+        "concepts/notes.md (#broken): warning: unresolved citation jira:WEB-999" in p for p in cli_out["problems"]
+    )
+    assert not any("person:ghost" in p or "other:nope" in p for p in cli_out["problems"])
+    notes_sqlite = verify.validate(store, only="notes", check_citations=True)
+    store.delete(f".bf/cache/{index.INDEX_NAME}")
+    assert verify.validate(store, only="notes", check_citations=True)["problems"] == notes_sqlite["problems"]
+    assert engine.build(store)["ok"] is True
+
+    # Removed note entity is not falsely resolved from stale SQLite note aliases.
+    store.write("concepts/hub.md", b"---\ntype: concept\nstatus: stable\n---\n# Hub\n")
+    assert not any("proj:alpha" in p for p in verify.validate(store, only="notes", check_citations=True)["problems"])
+    store.write("bf.yaml", f"version: {FORMAT}\nname: cite-check\ncheck:\n  citations: [proj]\n".encode())
+    assert any(
+        "unresolved citation proj:alpha" in p for p in verify.validate(store, only="notes", strict=True)["problems"]
+    )
+
+    # Broken record links are not double-reported; cross-brain links target sibling notes only.
+    store.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: cite-check\nbrains:\n  other: {sib_store.root}\ncheck:\n  citations: [jira]\n".encode(),
+    )
+    store.write(
+        "concepts/notes.md",
+        b"---\ntype: concept\nstatus: stable\n---\n# Notes\n\n## L {#l}\n\nSee [jira:WEB-404](jira:WEB-404), [urn:jira:WEB-404](jira:WEB-404), and [Other](bf://other/concepts/welcome.md).\n",
+    )
+    assert engine.build(store)["ok"] is True
+    dedup_rep = verify.validate(store)
+    assert dedup_rep["summary"]["by_kind"].get("link") == 1
+    assert "citation" not in dedup_rep["summary"]["by_kind"]
+    store.write(
+        "concepts/notes.md",
+        b"---\ntype: concept\nstatus: stable\n---\n# Notes\n\nSee [jira:WRONG](jira:WEB-1).\n",
+    )
+    assert engine.build(store)["ok"] is True
+    bad_lbl = verify.validate(store, strict=True)
+    assert bad_lbl["ok"] is False
+    assert any("unresolved citation jira:WRONG" in p for p in bad_lbl["problems"])
+
+    # Linear-time adversarial citation scan & invalid `check.citations` config.
+    t_cite = time.monotonic()
+    markdown_syntax.parse_body(
+        "concepts/redos.md",
+        "drive:" + "a" * 30_000 + "(" + "b" * 5000 + " drive:" + "(a" * 5000,
+        collect_citations=True,
+    )
+    assert time.monotonic() - t_cite < 0.5
+    for bad_cfg in (
+        "check: {}\n",
+        "check:\n  citations: []\n",
+        "check:\n  citations: [http]\n",
+        "check:\n  citations: [BAD]\n",
+    ):
+        store.write("bf.yaml", f"version: {FORMAT}\nname: cite-check\n{bad_cfg}".encode())
+        assert verify.validate(store, only="config")["ok"] is False
+
+
+def test_check_optional_leaf_section_size_warnings(
+    tmp_path: Path, run_cli: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Optional `check.max_section_{lines,bytes}` / CLI flags warn on oversized leaf sections and exit 2 outside brain."""
+    store = make_brain(tmp_path, "sec-size")
+    store.delete("concepts/welcome.md")
+    small_lines = "\n".join(f"- item {i}" for i in range(4))
+    big_lines = "\n".join(f"- line {i} payload" for i in range(14))
+    store.write(
+        "concepts/sized.md",
+        (
+            f"---\ntype: concept\nstatus: stable\n---\n\n# Sized\n\n## Parent {{#parent}}\n\n"
+            f"### Small A {{#small-a}}\n\n{small_lines}\n\n### Small B {{#small-b}}\n\n{small_lines}\n\n"
+            f"### Tall Leaf {{#tall-leaf}}\n\n{big_lines}\n\n### Wide Leaf {{#wide-leaf}}\n\n{'x' * 600}\n"
+        ).encode(),
+    )
+    store.write(
+        "concepts/headingless.md", f"---\ntype: concept\nstatus: stable\ntitle: Flat\n---\n\n{big_lines}\n".encode()
+    )
+    store.write(
+        "concepts/unsplit-intro.md",
+        f"---\ntype: concept\nstatus: stable\ntitle: Unsplit\n---\n\n{big_lines}\n\n## Big Parent Intro {{#big-parent}}\n\n{big_lines}\n\n### Tiny Child {{#tiny-child}}\n\nOne line.\n".encode(),
+    )
+    assert engine.build(store)["ok"] is True
+
+    root = str(store.root)
+    assert verify.validate(store, strict=True)["ok"] is True
+    assert (
+        run_cli.json(["check", "--max-section-lines", "10", "--strict", "--brain", root], code=1)["summary"][
+            "by_kind"
+        ].get("section")
+        == 4
+    )
+
+    store.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: sec-size\ncheck:\n  max_section_lines: 10\n  max_section_bytes: 512\n".encode(),
+    )
+    for only_scope in ("", "notes"):
+        rep = verify.validate(store, only=only_scope)
+        assert rep["ok"] is True
+        assert rep["summary"]["by_kind"].get("section") == 5
+        probs = "\n".join(rep["problems"])
+        for exp in (
+            "concepts/sized.md (#tall-leaf)",
+            "concepts/sized.md (#wide-leaf)",
+            "concepts/headingless.md",
+            "concepts/unsplit-intro.md:",
+            "concepts/unsplit-intro.md (#big-parent)",
+        ):
+            assert exp in probs
+        assert all(ign not in probs for ign in ("#parent", "#small-a", "#small-b", "#tiny-child"))
+        assert verify.validate(store, only=only_scope, strict=True)["ok"] is False
+    for skip_scope in ("config", "loops", "memories"):
+        assert verify.validate(store, only=skip_scope, strict=True)["ok"] is True
+
+    assert (
+        run_cli.json(
+            ["check", "--max-section-lines", "50", "--max-section-bytes", "2000", "--strict", "--brain", root]
+        )["ok"]
+        is True
+    )
+    for bad_cli in (
+        ["check", "--max-section-lines", "0", "--brain", root],
+        ["check", "--max-section-bytes", "0", "--brain", root],
+        ["check", "--max-section-lines", "100001", "--brain", root],
+        ["check", "--max-section-bytes", str(models.MAX_NOTE + 1), "--brain", root],
+    ):
+        run_cli.fail(bad_cli, code=2)
+    with pytest.raises(InputError, match="--max-section-lines"):
+        verify.validate(store, max_section_lines=0)
+
+    non_brain = tmp_path / "empty-dir"
+    non_brain.mkdir()
+    monkeypatch.chdir(non_brain)
+    monkeypatch.delenv("BF_BRAIN", raising=False)
+    run_cli.fail(["check", "--max-section-lines", "0"], code=2)
+    run_cli.fail(["check", "--max-section-bytes", "0"], code=2)
+
+
+def test_verify_fs_special_files_wal_uid_unreadable_and_nested_action_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify audits FIFOs, SQLite WAL sidecars, foreign UIDs, unreadable dirs, top-level .bf/*.lock, and nested actions I/O."""
+    store = make_brain(tmp_path, "fs-audit")
+    root = store.root
+    fifo_p = root / "logs" / "pipe.jsonl"
+    os.mkfifo(fifo_p, 0o600)
+    wal_p = root / ".bf" / "cache" / "index.sqlite3-wal"
+    wal_p.write_bytes(b"")
+    wal_p.chmod(0o644)
+    top_lock = root / ".bf" / "write.lock"
+    top_lock.write_text("")
+    top_lock.chmod(0o644)
+    locks_d = root / ".bf" / "locks"
+    locks_d.mkdir(mode=0o700, exist_ok=True)
+    locks_d.chmod(0o000)
+    try:
+        rep = verify.validate(store, only="config")
+        probs = "\n".join(rep["problems"])
+        assert rep["ok"] is False
+        assert "logs/pipe.jsonl: special files are not allowed in private state" in probs
+        assert ".bf/cache/index.sqlite3-wal: warning: permissions should be 0600" in probs
+        assert ".bf/write.lock: warning: permissions should be 0600" in probs
+        if os.geteuid() != 0:
+            assert ".bf/locks: unreadable directory" in probs
+    finally:
+        locks_d.chmod(0o700)
+        top_lock.chmod(0o600)
+        fifo_p.unlink()
+        wal_p.unlink()
+
+    real_euid = os.geteuid
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "geteuid", lambda: real_euid() + 1)
+        rep_uid = verify.validate(store, only="config")
+    assert rep_uid["ok"] is False
+    assert any("must be owned by you" in p and "warning:" not in p for p in rep_uid["problems"])
+
+    # Nested actions/<group>/<slug>/inputs, symlinks inside inputs, .bf/state/<loop>/, non-jsonl logs, and unreadable actions.
+    nested_io = root / "actions" / "2026" / "audit" / "inputs"
+    nested_io.mkdir(parents=True)
+    nested_io.chmod(0o700)
+    (nested_io / "doc.pdf").write_bytes(b"ok")
+    (nested_io / "doc.pdf").chmod(0o644)
+    assert verify.validate(store, only="config", strict=True)["ok"] is True
+
+    ext_file = tmp_path / "escape.txt"
+    ext_file.write_text("x")
+    (nested_io / "bad-link").symlink_to(ext_file)
+    loop_sub = root / ".bf" / "state" / "quiet-d"
+    loop_sub.mkdir(mode=0o700)
+    (loop_sub / "cache.txt").write_text("loose")
+    (loop_sub / "cache.txt").chmod(0o644)
+    (root / "logs" / "debug.log").write_text("loose")
+    (root / "logs" / "debug.log").chmod(0o644)
+    try:
+        rep_bad = verify.validate(store, only="config", strict=True)
+        joined = "\n".join(rep_bad["problems"])
+        assert rep_bad["ok"] is False
+        assert "actions/2026/audit/inputs/bad-link: symlinks are not allowed in private state" in joined
+        assert ".bf/state/quiet-d/cache.txt: warning: permissions should be 0600" in joined
+        assert "logs/debug.log: warning: permissions should be 0600" in joined
+    finally:
+        (nested_io / "bad-link").unlink()
+        (loop_sub / "cache.txt").unlink()
+        (root / "logs" / "debug.log").unlink()
+
+    audit_dir = root / "actions" / "audit"
+    (audit_dir / "inputs").mkdir(parents=True)
+    audit_dir.chmod(0o000)
+    try:
+        assert any(
+            "actions/audit: unreadable directory" in p for p in verify.validate(store, only="config")["problems"]
         )
-        engine.build(store)
-        clean = verify.validate(store, only="notes", strict=True)
-        assert clean["ok"]
-        assert clean["summary"]["warnings"] == 0
+    finally:
+        audit_dir.chmod(0o700)
+    (root / "actions").chmod(0o000)
+    try:
+        assert any("actions: unreadable directory" in p for p in verify.validate(store, only="config")["problems"])
+    finally:
+        (root / "actions").chmod(0o700)
+
+    sym_st = make_brain(tmp_path, "sym-actions")
+    (sym_st.root / "actions").rmdir()
+    (ext_dir := tmp_path / "ext-actions").mkdir()
+    (sym_st.root / "actions").symlink_to(ext_dir)
+    rep_sym = verify.validate(sym_st, only="config")
+    assert rep_sym["ok"] is False
+    assert any("actions: symlinks are not allowed" in p for p in rep_sym["problems"])
+
+    # Nested actions/<bundle>/sub/{inputs,outputs} are audited even inside bundles with index.md,
+    # while non-I/O bundle sibling symlinks stay untouched.
+    bnd = root / "actions" / "bundled-act"
+    (bnd / "sub" / "inputs").mkdir(parents=True)
+    (bnd / "sub" / "inputs").chmod(0o755)
+    (bnd / "index.md").write_text("---\ntype: action\nstatus: open\ncreated: 2026-12-05\n---\n# Bundled\n")
+    (bnd / "sibling-link").symlink_to(ext_file)
+    (bnd / "sub" / "inputs" / "io-link").symlink_to(ext_file)
+    (bnd / "sub" / "outputs").symlink_to(ext_dir)
+    try:
+        rep_bnd = verify.validate(store, only="config", strict=True)
+        joined_bnd = "\n".join(rep_bnd["problems"])
+        assert "actions/bundled-act/sub/inputs: warning: permissions should be 0700" in joined_bnd
+        assert "actions/bundled-act/sub/inputs/io-link: symlinks are not allowed in private state" in joined_bnd
+        assert "actions/bundled-act/sub/outputs: symlinks are not allowed in private state" in joined_bnd
+        assert "actions/bundled-act/sibling-link" not in joined_bnd
+    finally:
+        (bnd / "sibling-link").unlink()
+        (bnd / "sub" / "inputs" / "io-link").unlink()
+        (bnd / "sub" / "outputs").unlink()
+        (bnd / "sub" / "inputs").chmod(0o700)
+
+    # Depth / entry caps fail closed and use independent counters per audited root (.bf, logs, actions).
+    (root / "logs" / "loose.log").write_text("x")
+    (root / "logs" / "loose.log").chmod(0o644)
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(models, "MAX_FILES", 1)
+            rep_cap = verify.validate(store, only="config", strict=True)
+        joined_cap = "\n".join(rep_cap["problems"])
+        assert rep_cap["ok"] is False
+        assert "exceeds the 1-entry scan limit" in joined_cap
+        assert "logs/loose.log: warning: permissions should be 0600" in joined_cap
+        with monkeypatch.context() as mp:
+            mp.setattr(verify_fs, "_MAX_AUDIT_DEPTH", 1)
+            rep_dep = verify.validate(store, only="config")
+        assert any("exceeds the 1-level depth limit" in p for p in rep_dep["problems"])
+    finally:
+        (root / "logs" / "loose.log").unlink()
+
+    # Transient DirEntry FileNotFoundError during concurrent renames does not crash bf check.
+    class _VanishedEntry:
+        name = "vanished"
+
+        def is_symlink(self) -> bool:
+            raise FileNotFoundError("gone")
+
+    issues_probe = verify.IssueCollector()
+    assert verify_fs._classify_entry(_VanishedEntry(), ".bf/state/vanished", issues_probe) is None  # ty: ignore[invalid-argument-type]  # noqa: SLF001
+    assert not issues_probe.errors
+
+    # `bf check --only loops` expands `{{loop}}` in non-standard script paths to catch symlinks.
+    lp_st = make_brain(
+        tmp_path,
+        "loop-sym-tpl",
+        yaml_extra="loops:\n  alpha:\n    run: [python3, 'scripts/{{loop}}.py']\n",
+    )
+    (lp_st.root / "scripts").mkdir()
+    (lp_st.root / "scripts" / "alpha.py").symlink_to(ext_file)
+    rep_lp = verify.validate(lp_st, only="loops")
+    assert rep_lp["ok"] is False
+    assert any("symlink" in p for p in rep_lp["problems"])

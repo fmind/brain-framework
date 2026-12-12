@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Argv": {
-      "description": "Literal argv without a shell (supports {{brain}}, {{loop}}, {{state}}, {{start}}, {{end}}, {{trigger}}, {{run}}).",
+      "description": "Literal argv without a shell (supports {{brain}}, {{loop}}, {{state}}, {{start}}, {{end}}).",
       "items": { "maxLength": 4096, "minLength": 1, "type": "string" },
       "maxItems": 64,
       "minItems": 1,
@@ -89,7 +89,7 @@
     },
     "Ingest": {
       "additionalProperties": false,
-      "description": "Explicit record ingestion target.",
+      "description": "Explicit record ingestion settings for memories/<loop>.jsonl.",
       "minProperties": 1,
       "properties": {
         "mode": {
@@ -102,9 +102,11 @@
           "description": "Optional schemas/<schema>.json name (for year-partitioned sources).",
           "not": {
             "enum": [
+              "actions",
               "agents",
               "bf",
               "clients",
+              "concepts",
               "evals",
               "http",
               "https",
@@ -112,6 +114,7 @@
               "mailto",
               "memories",
               "notes",
+              "projects",
               "prompts",
               "record",
               "routines",
@@ -127,31 +130,6 @@
           "default": "include",
           "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
           "enum": ["include", "exclude"],
-          "type": "string"
-        },
-        "source": {
-          "description": "Target memories/<source>.jsonl stem (defaults to loop name).",
-          "not": {
-            "enum": [
-              "agents",
-              "bf",
-              "clients",
-              "evals",
-              "http",
-              "https",
-              "logs",
-              "mailto",
-              "memories",
-              "notes",
-              "prompts",
-              "record",
-              "routines",
-              "schemas",
-              "sensors",
-              "urn"
-            ]
-          },
-          "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         }
       },
@@ -203,7 +181,7 @@
         },
         "ingest": {
           "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
-          "description": "Explicitly ingest stdout JSONL into memories/<source>.jsonl ('upsert'|'snapshot'|{source?, mode?, schema?, search?})."
+          "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?})."
         },
         "mode": {
           "default": "cycle",
@@ -265,6 +243,29 @@
       "title": "Loop",
       "type": "object"
     },
+    "Pool": {
+      "additionalProperties": false,
+      "description": "Named concurrency pool worker cap and/or default cycle timeout.",
+      "minProperties": 1,
+      "properties": {
+        "timeout": {
+          "default": "5m",
+          "description": "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "workers": {
+          "default": 4,
+          "description": "Max concurrent cycle loops in this pool (1..32).",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "title": "Pool",
+      "type": "object"
+    },
     "ScheduleTrigger": {
       "additionalProperties": false,
       "description": "Interval or cron trigger with optional per-trigger BF_START window override.",
@@ -300,6 +301,112 @@
       "title": "ScheduleTrigger",
       "type": "object"
     },
+    "Source": {
+      "additionalProperties": false,
+      "description": "Declarative metadata for a memory source populated outside loops (e.g. via bf ingest).",
+      "properties": {
+        "description": {
+          "description": "Short description of this externally ingested memory source.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "schema": {
+          "description": "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name).",
+          "not": {
+            "enum": [
+              "actions",
+              "agents",
+              "bf",
+              "clients",
+              "concepts",
+              "evals",
+              "http",
+              "https",
+              "logs",
+              "mailto",
+              "memories",
+              "notes",
+              "projects",
+              "prompts",
+              "record",
+              "routines",
+              "schemas",
+              "sensors",
+              "urn"
+            ]
+          },
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "search": {
+          "default": "include",
+          "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+          "enum": ["include", "exclude"],
+          "type": "string"
+        }
+      },
+      "title": "Source",
+      "type": "object"
+    },
+    "View": {
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["notes"] }, { "required": ["sources"] }],
+      "description": "Declarative read-only allowlist view enforced by --view NAME or BF_VIEW.",
+      "properties": {
+        "description": {
+          "description": "Short description of this read-only view.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "notes": {
+          "description": "Allowed note folders, path prefixes, or exact note paths under concepts/, projects/, or actions/.",
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^(?:concepts|projects|actions)(?:/[^\\s/\\\\]+)*$",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "sources": {
+          "description": "Allowed memory source names (always searchable inside this view even if marked search: exclude globally).",
+          "items": {
+            "not": {
+              "enum": [
+                "actions",
+                "agents",
+                "bf",
+                "clients",
+                "concepts",
+                "evals",
+                "http",
+                "https",
+                "logs",
+                "mailto",
+                "memories",
+                "notes",
+                "projects",
+                "prompts",
+                "record",
+                "routines",
+                "schemas",
+                "sensors",
+                "urn"
+              ]
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "title": "View",
+      "type": "object"
+    },
     "Window": {
       "additionalProperties": false,
       "description": "Time window for BF_START/BF_END.",
@@ -332,15 +439,76 @@
   "properties": {
     "brains": {
       "additionalProperties": { "maxLength": 4096, "minLength": 1, "type": "string" },
-      "description": "Sibling brain aliases for bf://.",
+      "description": "Sibling brain aliases for cross-brain note reads/links (bf://<brain>/<note>).",
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "type": ["object", "null"]
+    },
+    "check": {
+      "additionalProperties": false,
+      "description": "Optional note hygiene checks enforced by bf check (and failed by --strict).",
+      "minProperties": 1,
+      "properties": {
+        "citations": {
+          "anyOf": [
+            { "type": "boolean" },
+            {
+              "items": {
+                "not": {
+                  "enum": [
+                    "actions",
+                    "agents",
+                    "bf",
+                    "clients",
+                    "concepts",
+                    "evals",
+                    "http",
+                    "https",
+                    "logs",
+                    "mailto",
+                    "memories",
+                    "notes",
+                    "projects",
+                    "prompts",
+                    "record",
+                    "routines",
+                    "schemas",
+                    "sensors",
+                    "urn"
+                  ]
+                },
+                "pattern": "^[a-z][a-z0-9-]{0,63}$",
+                "type": "string"
+              },
+              "maxItems": 128,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "description": "Warn on unresolved inline <prefix>:<id> citations in Markdown notes (true for all memory sources and non-identity alias prefixes, or an explicit list such as [drive, mail, task])."
+        },
+        "max_section_bytes": {
+          "description": "Warn when any leaf Markdown section exceeds this UTF-8 byte size (e.g. 8192).",
+          "maximum": 4194304,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_section_lines": {
+          "description": "Warn when any leaf Markdown section exceeds this line count (e.g. 100).",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": ["object", "null"]
     },
     "concurrency": {
       "anyOf": [
         { "maximum": 32, "minimum": 1, "type": "integer" },
         {
-          "additionalProperties": { "maximum": 32, "minimum": 1, "type": "integer" },
+          "additionalProperties": {
+            "anyOf": [{ "maximum": 32, "minimum": 1, "type": "integer" }, { "$ref": "#/$defs/Pool" }]
+          },
           "maxProperties": 32,
           "minProperties": 1,
           "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
@@ -348,7 +516,7 @@
         }
       ],
       "default": 4,
-      "description": "Max concurrent cycle loops (1..32) or named concurrency pools ({default: 4, agents: 2}; omitted default pool defaults to 4)."
+      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m}}; omitted default pool defaults to 4 workers and 5m timeout)."
     },
     "description": {
       "description": "Short description of this brain's scope for humans and AI agents.",
@@ -372,15 +540,17 @@
       "pattern": "^[a-z][a-z0-9-]{0,63}$",
       "type": "string"
     },
-    "notes": {
-      "default": ["concepts", "projects", "actions"],
-      "description": "Top-level Markdown note folders compiled into memories/_notes.jsonl.",
-      "items": {
+    "sources": {
+      "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/Source" }, { "type": "null" }] },
+      "description": "Declarative external memory sources (populated via bf ingest) with optional schema binding and search visibility.",
+      "propertyNames": {
         "not": {
           "enum": [
+            "actions",
             "agents",
             "bf",
             "clients",
+            "concepts",
             "evals",
             "http",
             "https",
@@ -388,6 +558,7 @@
             "mailto",
             "memories",
             "notes",
+            "projects",
             "prompts",
             "record",
             "routines",
@@ -399,47 +570,6 @@
         "pattern": "^[a-z][a-z0-9-]{0,63}$",
         "type": "string"
       },
-      "maxItems": 32,
-      "minItems": 1,
-      "type": "array",
-      "uniqueItems": true
-    },
-    "search": {
-      "additionalProperties": false,
-      "description": "Default retrieval settings.",
-      "minProperties": 1,
-      "properties": {
-        "exclude": {
-          "description": "Memory sources excluded by default from unscoped bf query and incoming bf review checks (override via --scope or --all-sources; loops may also set ingest.search: exclude).",
-          "items": {
-            "not": {
-              "enum": [
-                "agents",
-                "bf",
-                "clients",
-                "evals",
-                "http",
-                "https",
-                "logs",
-                "mailto",
-                "memories",
-                "notes",
-                "prompts",
-                "record",
-                "routines",
-                "schemas",
-                "sensors",
-                "urn"
-              ]
-            },
-            "pattern": "^[a-z][a-z0-9-]{0,63}$",
-            "type": "string"
-          },
-          "maxItems": 128,
-          "type": "array",
-          "uniqueItems": true
-        }
-      },
       "type": ["object", "null"]
     },
     "timezone": {
@@ -449,7 +579,13 @@
       "minLength": 1,
       "type": "string"
     },
-    "version": { "const": 20, "description": "Brain configuration format version.", "type": "integer" }
+    "version": { "const": 21, "description": "Brain configuration format version.", "type": "integer" },
+    "views": {
+      "additionalProperties": { "$ref": "#/$defs/View" },
+      "description": "Declarative read-only allowlist views enforced by --view NAME or BF_VIEW.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "type": ["object", "null"]
+    }
   },
   "required": ["version", "name"],
   "title": "Config",

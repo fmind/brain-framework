@@ -16,7 +16,7 @@ from typing import Any
 
 from bf import config, events, loop_exec, models, proc, state
 from bf.config import LoopSpec
-from bf.models import Error, failure, now_utc, printable, redact_secrets
+from bf.models import BusyError, Error, now_utc, redact_secrets, safe_error
 from bf.storage import Store, loop_lock
 
 type _EventCallback = Callable[[str, dict[str, Any]], None]
@@ -43,7 +43,6 @@ class DaemonStream:
         self.stop_event, self.wake_event, self.on_event = stop_event, wake_event, on_event
         self.retry_wake = threading.Event()
         self._in_backoff = threading.Event()
-        self.emit = unit.emit
         self._lock, self.proc = threading.Lock(), None
         self.thread = threading.Thread(target=self._loop, name=f"bf-loop-{unit.name}", daemon=True)
 
@@ -59,21 +58,45 @@ class DaemonStream:
         """Interrupt retry backoff (e.g. after laptop suspend/wake) so the daemon restarts promptly."""
         self.retry_wake.set()
 
+    def _stop_child_locked(self, child: subprocess.Popen[bytes]) -> int:
+        rc = proc.stop_proc(child)
+        if self.proc is child:
+            self.proc = None
+        return rc
+
+    def _stop_child(self, child: subprocess.Popen[bytes]) -> int:
+        """Stop and reap `child` under `self._lock`, clearing `self.proc` once reaped."""
+        with self._lock:
+            return self._stop_child_locked(child)
+
+    def _wait_child(self, child: subprocess.Popen[bytes]) -> int:
+        """Wait for `child` to exit without holding `self._lock`, stopping it if `stop_event` fires."""
+        while True:
+            with self._lock:
+                if (rc := child.poll()) is not None:
+                    if self.proc is child:
+                        self.proc = None
+                    return rc
+                if self.stop_event.is_set():
+                    return self._stop_child_locked(child)
+            self.stop_event.wait(0.05)
+
     def signal_stop(self) -> None:
         """Send SIGTERM to the active daemon process group without blocking."""
+        self.stop_event.set()
         self.retry_wake.set()
         with self._lock:
             child = self.proc
-        if child is not None and child.poll() is None:
-            with suppress(OSError):
-                os.killpg(child.pid, signal.SIGTERM)
+            if child is not None and child.poll() is None:
+                with suppress(OSError):
+                    os.killpg(child.pid, signal.SIGTERM)
 
     def terminate(self) -> None:
+        self.stop_event.set()
         self.retry_wake.set()
         with self._lock:
-            child = self.proc
-        if child is not None and child.poll() is None:
-            proc.stop_proc(child)
+            if (child := self.proc) is not None and child.poll() is None:
+                self._stop_child_locked(child)
         if self.thread.is_alive() and threading.current_thread() is not self.thread:
             self.thread.join(timeout=6)
 
@@ -106,7 +129,9 @@ class DaemonStream:
 
     def _mark_healthy(self, child: subprocess.Popen[bytes], run_lock: threading.Lock, exited: threading.Event) -> None:
         with run_lock:
-            if exited.is_set() or self.stop_event.is_set() or child.poll() is not None:
+            with self._lock:
+                still_alive = child.poll() is None
+            if exited.is_set() or self.stop_event.is_set() or not still_alive:
                 return
             ts = now_utc()
             with suppress(Error, OSError):
@@ -124,23 +149,18 @@ class DaemonStream:
     def _handle_stdout_overflow(self, child: subprocess.Popen[bytes], run_id: str, secret_vals: tuple[str, ...]) -> str:
         overflow_err = f"output line exceeds {models.MAX_BATCH} bytes"
         state.append_loop_stderr(self.store, self.unit.name, run_id, overflow_err.encode(), secrets=secret_vals)
-        proc.stop_proc(child)
+        self._stop_child(child)
         return overflow_err
 
     def _emit_stdout_line(self, ln: bytes, run_id: str, label: str, secret_vals: tuple[str, ...]) -> None:
-        if not (stripped := ln.strip()) or not self.emit:
+        if not (stripped := ln.strip()) or not self.unit.emit:
             return
         try:
-            ev_k, payload = events.parse_emitted_event(stripped, self.emit, label)
+            ev_k, payload = events.parse_emitted_event(stripped, self.unit.emit, label)
             events.append_event(self.store, ev_k, self.unit.name, payload, dedupe=True, secrets=secret_vals)
             self.wake_event.set()
         except Error as err:
-            state.append_loop_stderr(
-                self.store,
-                self.unit.name,
-                run_id,
-                redact_secrets(printable(failure(err)), secrets=secret_vals).encode(),
-            )
+            state.append_loop_stderr(self.store, self.unit.name, run_id, safe_error(err, secrets=secret_vals).encode())
 
     def _stream_stdout(
         self, child: subprocess.Popen[bytes], run_id: str, label: str, secret_vals: tuple[str, ...]
@@ -154,7 +174,9 @@ class DaemonStream:
         buf = bytearray()
         while not self.stop_event.is_set():
             if not poller.poll(200):
-                if child.poll() is not None and not poller.poll(0):
+                with self._lock:
+                    exited_now = child.poll() is not None
+                if exited_now and not poller.poll(0):
                     break
                 continue
             try:
@@ -173,8 +195,6 @@ class DaemonStream:
             if len(buf) > models.MAX_BATCH:
                 return self._handle_stdout_overflow(child, run_id, secret_vals)
         if buf and not self.stop_event.is_set():
-            if len(buf) > models.MAX_BATCH:
-                return self._handle_stdout_overflow(child, run_id, secret_vals)
             self._emit_stdout_line(bytes(buf), run_id, label, secret_vals)
         return ""
 
@@ -214,17 +234,15 @@ class DaemonStream:
                 with self._lock:
                     self.proc, stopping = child, self.stop_event.is_set()
                 if stopping:
-                    proc.stop_proc(child)
+                    self._stop_child(child)
                     return 0, "", "", True
                 state.mark_unit_state(st, name, status="running", updated=now_iso, last_start=now_iso)
                 self._notify("started")
                 health_timer.start()
                 overflow_err = self._stream_stdout(child, run_id, label, secret_vals)
-                if self.stop_event.is_set() and child.poll() is None:
-                    proc.stop_proc(child)
-                rc = child.wait()
+                rc = self._wait_child(child)
             except BaseException:
-                proc.stop_proc(child)
+                self._stop_child(child)
                 raise
             finally:
                 health_timer.cancel()
@@ -262,15 +280,13 @@ class DaemonStream:
         finally:
             self._in_backoff.clear()
 
-    def _loop(self) -> None:
+    def _run_locked_cycle(self, run_id: str, now_iso: str, t0: float, label: str) -> bool:
+        """Resolve, prepare, and run one child lifecycle inside `loop_lock`, returning whether it stayed healthy."""
         st, u, name = self.store, self.unit, self.unit.name
-        backoff, label = 1.0, f"loops.{name}"
-        while not self.stop_event.is_set():
-            self.retry_wake.clear()
-            now_dt = datetime.now(UTC)
-            now_iso, t0, healthy = now_utc(now_dt), time.monotonic(), False
-            run_id = f"{name}-{int(now_dt.timestamp())}-{os.urandom(3).hex()}"
-            secret_vals: tuple[str, ...] = ()
+        secret_vals: tuple[str, ...] = ()
+        with loop_lock(st, name, wait=1.0):
+            recorded = False
+            started = False
             try:
                 cmd, _, _, _, _ = config.resolve_loop(st, u)
                 argv, env, _, secret_vals = proc.prepare_unit(
@@ -284,27 +300,55 @@ class DaemonStream:
                     unit_env=u.env,
                     unit_env_from=u.env_from,
                 )
-                with loop_lock(st, name, wait=1.0):
-                    rc, overflow_err, err_txt, stopped_early = self._run_child_once(
-                        argv, env, run_id, now_iso, label, secret_vals
-                    )
+                started = True
+                rc, overflow_err, err_txt, stopped_early = self._run_child_once(
+                    argv, env, run_id, now_iso, label, secret_vals
+                )
                 if stopped_early:
-                    continue
+                    recorded = True
+                    return False
                 if self.stop_event.is_set():
-                    self._record_stopped(run_id)
-                    break
+                    return False
                 rc = (rc or 1) if overflow_err else rc
                 tail_err = "" if rc == 0 else redact_secrets(err_txt or f"exit code {rc}", secrets=secret_vals)[-1024:]
                 dur_ms = self._record(run_id, now_iso, t0, rc, overflow_err or tail_err, err_txt, secrets=secret_vals)
+                recorded = True
                 self._notify("exited", overflow_err or tail_err)
-                healthy = not overflow_err and dur_ms >= int(_HEALTHY_SECS * 1000)
+                return not overflow_err and dur_ms >= int(_HEALTHY_SECS * 1000)
+            except models.FAILURES as err:
+                if self.stop_event.is_set():
+                    return False
+                msg = safe_error(err, secrets=secret_vals)
+                with suppress(Error, OSError):
+                    self._record(run_id, now_iso, t0, 1, msg[:1024], secrets=secret_vals)
+                recorded = True
+                self._notify("failed", msg[:256])
+                return False
+            finally:
+                if not recorded and started:
+                    if self.stop_event.is_set():
+                        self._record_stopped(run_id)
+                    else:
+                        with suppress(Error, OSError):
+                            t_end = now_utc()
+                            state.mark_unit_state(st, name, status="stopped", updated=t_end, last_end=t_end)
+
+    def _loop(self) -> None:
+        name = self.unit.name
+        backoff, label = 1.0, f"loops.{name}"
+        while not self.stop_event.is_set():
+            self.retry_wake.clear()
+            now_dt = datetime.now(UTC)
+            now_iso, t0, healthy = now_utc(now_dt), time.monotonic(), False
+            run_id = f"{name}-{int(now_dt.timestamp())}-{os.urandom(3).hex()}"
+            try:
+                healthy = self._run_locked_cycle(run_id, now_iso, t0, label)
+                if self.stop_event.is_set():
+                    break
             except models.FAILURES as err:
                 if self.stop_event.is_set():
                     break
-                msg = redact_secrets(printable(failure(err)), secrets=secret_vals)
-                with suppress(Error, OSError):
-                    self._record(run_id, now_iso, t0, 1, msg[:1024], secrets=secret_vals)
-                self._notify("failed", msg[:256])
+                self._notify("busy" if isinstance(err, BusyError) else "failed", safe_error(err)[:256])
             finally:
                 with self._lock:
                     self.proc = None

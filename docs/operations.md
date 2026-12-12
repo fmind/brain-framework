@@ -9,7 +9,7 @@ Once your [loops](loops.md) work with `bf run`, hand them to `bf watch` for cont
 
 ## 1. Supervise continuously (`bf watch`)
 
-`bf watch` supervises note rebuilds, schedules, events, delayed timers, and always-on daemons in one process:
+`bf watch` supervises note rebuilds, schedules, events, and always-on daemons in one process:
 
 ```bash
 # Live dashboard on a TTY (switches to structured JSONL under systemd or launchd)
@@ -19,17 +19,19 @@ bf watch
 bf status --watch
 ```
 
-For 24/7 always-on operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. Your OS restarts the supervisor on login or reboot while passive daemons and scheduled or event-driven agents keep running in the background. On laptops that suspend, sleep, or drop Wi-Fi overnight, `bf watch` recovers automatically in three ways: it detects wall-clock sleep jumps (`>= 30s`, settling `15s` before retrying), runs a rate-limited connectivity recovery sweep (`watch.recover`, `300s` cooldown) whenever a previously failing cycle loop succeeds, and accepts `SIGUSR1` on POSIX hosts to clear busy cooldowns, wake sleeping daemon backoffs, and retry failed scheduled loops immediately without restarting (you can also run `bf run --failed` on demand).
+For 24/7 operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` recovers via wake-jump detection (`>= 30s`), success-triggered recovery sweeps (`300s` cooldown), or `SIGUSR1` (POSIX); use `bf run --failed` to retry on demand.
 
 ## 2. Control live loops and forgotten records
 
 Operate live loops without editing `bf.yaml`:
 
 ```bash
-bf pause github-issues --for 2h     # Mute a flaky loop temporarily
-bf resume github-issues             # Resume early
-bf state show github-issues         # Inspect a loop's checkpoint safely mid-run
-bf events --timers --format text    # Inspect pending delayed wakeups
+bf pause github-issues --for 2h             # Mute a flaky loop temporarily
+bf resume github-issues                     # Resume early
+bf state show github-issues --format text   # Inspect a loop's checkpoint safely mid-run
+bf logs github-issues --errors --format text # Inspect recent redacted loop error logs
+bf state ack github-issues                  # Clear historical dead-letter count without resetting history
+bf state reset github-issues --errors       # Clear error/backoff/degraded state without wiping cursors
 ```
 
 If an ingested record should stay removed on future syncs, list its ID (one per line, bare `<id>` or `<source>:<id>`) in `memories/<source>.forgotten` instead of overriding snapshot safety checks.
@@ -42,11 +44,17 @@ Before crossing a major version, back up your brain and check `Breaking changes`
 
 ## 4. Maintenance runbook
 
-**Reset a stuck loop cursor**
+**Acknowledge historical dead letters**
 
-1. Check `bf status --format text` and back up `.bf/state/<loop>.json` if you want a rollback copy.
-2. Preview with `bf state reset <loop> --dry-run`, then run `bf state reset <loop>`.
-3. Blast radius: clears failure counters, schedule anchor (next run re-backfills `window.backfill`), and active `paused` state while anchoring `event_seq` at the latest event. Verify with `bf status --format text`.
+1. Inspect `.bf/state/<loop>.json` with `bf state show <loop>` and preview with `bf state ack <loop> --dry-run --format text`.
+2. Run `bf state ack <loop> --format text`.
+3. Blast radius: resets only `dead_lettered` and `last_dead_letter_seq` to `0` atomically (`0600`), preserving `event_seq`, watermarks, pause state, and run history. Verify `(N dead-lettered)` clears in `bf status --loops --format text`.
+
+**Reset loop errors or a stuck cursor**
+
+1. Check `bf status --format text` and `bf logs <loop> --errors --format text`, and back up `.bf/state/<loop>.json` if you want a rollback copy.
+2. To clear only `error`, `status`, backoff counters, `dead_lettered`, `pending_events_missed`, and degraded `incomplete` flags while preserving `event_seq`, `schedule_last`, `last_success`, `runs`/`failures`, and `paused`, run `bf state reset <loop> --errors --dry-run` then `bf state reset <loop> --errors`.
+3. For a full reset (clearing schedule anchors so the next run re-backfills `window.backfill`, wiping run history and watermarks, clearing `paused`, and anchoring `event_seq` at the latest event), preview with `bf state reset <loop> --dry-run` then run `bf state reset <loop>`. Verify with `bf status --format text`.
 
 **Prune removed loop artifacts**
 

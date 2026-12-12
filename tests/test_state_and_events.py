@@ -1,10 +1,14 @@
-"""Tests for loop state administration, pause/resume, watermarks, delayed timers, debounce, and event regressions."""
+"""Tests for loop state administration, pause/resume, watermarks, debounce, and event regressions."""
 
 from __future__ import annotations
 
+import fcntl
+import io
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -13,14 +17,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.conftest import CliRunner, make_brain, running_watch, wait_until
+from tests.conftest import load_jsonl as _load_jsonl
 
-from bf import config, cron, daemon, engine, events, index, loops, models, proc, records, render, state, status, watch
+from bf import (
+    config,
+    cron,
+    daemon,
+    engine,
+    events,
+    index,
+    logs,
+    loop_exec,
+    loops,
+    models,
+    proc,
+    records,
+    render,
+    render_text,
+    state,
+    status,
+    watch_poll,
+)
 from bf.models import FORMAT, Error, InputError
-from bf.storage import Store, loop_lock, private_dir
-
-
-def _load_jsonl(store: Store, path: str) -> list[dict[str, Any]]:
-    return [rec for _, rec in records.iter_jsonl(store, path)]
+from bf.storage import Store, is_loop_locked, loop_lock, memory_file, private_dir, try_unlink_loop_lock
 
 
 def test_incomplete_watermark_per_trigger_window_crashed_daemon_and_prune_lock(tmp_path: Path) -> None:
@@ -70,7 +90,7 @@ def test_incomplete_watermark_per_trigger_window_crashed_daemon_and_prune_lock(t
 
     due_win = loops.run_loops(store, due_only=True, now=t_mon)
     assert due_win["ok"] is True
-    win_rec = _load_jsonl(store, records.memory_file("win"))[0]
+    win_rec = _load_jsonl(store, memory_file("win"))[0]
     assert win_rec["title"] == "2026-11-09T09:00:00Z"  # 7d backfill wins over 1d.
 
     multi_res = loops.run_loops(store, ("broken-multi", "win"), now=t_mon)
@@ -90,8 +110,6 @@ def test_incomplete_watermark_per_trigger_window_crashed_daemon_and_prune_lock(t
         st_live = status.status_summary(store, include_loops=True, now=t_mon)
         assert not any(a["name"] == "crashed-d" for a in st_live["attention"])
         assert st_live["loops"]["crashed-d"]["status"] == "running"
-
-    from bf.storage import is_loop_locked, try_unlink_loop_lock
 
     assert is_loop_locked(store, "never-existed") is False
     assert try_unlink_loop_lock(store, "loop-never-existed.lock") is False
@@ -121,12 +139,11 @@ def test_incomplete_watermark_per_trigger_window_crashed_daemon_and_prune_lock(t
             on_event=lambda k, p: d_ev.append((k, p)),
         )
         ds.start()
-        dl_d = time.monotonic() + 3.0
-        while time.monotonic() < dl_d and not any("already running" in str(p.get("error", "")) for _, p in d_ev):
-            time.sleep(0.03)
+        assert wait_until(
+            lambda: any("already running" in str(p.get("error", "")) for _, p in d_ev), timeout=3.0, step=0.03
+        )
         d_stop.set()
         ds.terminate()
-        assert any("already running" in str(p.get("error", "")) for _, p in d_ev)
 
     store.write("bf.yaml", b"version: 999\nname: broken\n")
     st_bad = status.status_summary(store, now=t_mon)
@@ -138,17 +155,14 @@ def test_review_round1_regressions_incomplete_prune_pem_proxy_render(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Lock P0/P1/P2 fixes from fresh-session review: incomplete backoff, active-lock prune, oversized PEM, proxies, render."""
-    import io
-
-    root = tmp_path / "r1-reg"
-    engine.init_brain(root, name="r1-reg")
-    st = Store(root)
+    st = make_brain(tmp_path, "r1-reg")
+    root = st.root
     st.write(
         "bf.yaml",
         f"version: {FORMAT}\nname: r1-reg\nloops:\n  inc:\n    when: 1h\n    ingest: upsert\n    run: [{sys.executable!r}, -c, 'print(\"{{}}\")']\n".encode(),
     )
     t0 = datetime(2026, 11, 15, 10, 0, 0, tzinfo=UTC)
-    loops.record_run(
+    loop_exec.record_run(
         st,
         "inc",
         "r1",
@@ -160,13 +174,13 @@ def test_review_round1_regressions_incomplete_prune_pem_proxy_render(
         trigger="schedule",
         schedule_keys=("every:3600",),
     )
-    doc_inc = loops.load_unit_state(st, "inc")
+    doc_inc = state.load_unit_state(st, "inc")
     assert doc_inc["status"] == "ok"
     assert doc_inc["consecutive_failures"] == 0
     assert doc_inc["incomplete_runs"] == 1
     cfg = config.load(st)
     assert cron.due_schedules(cfg.loops["inc"], doc_inc, datetime(2026, 11, 15, 10, 0, 10, tzinfo=UTC)) == ()
-    loops.record_run(
+    loop_exec.record_run(
         st,
         "inc",
         "r2",
@@ -178,7 +192,7 @@ def test_review_round1_regressions_incomplete_prune_pem_proxy_render(
         trigger="schedule",
         schedule_keys=("every:3600",),
     )
-    assert loops.load_unit_state(st, "inc")["incomplete_runs"] == 0
+    assert state.load_unit_state(st, "inc")["incomplete_runs"] == 0
 
     (root / ".bf" / "state").mkdir(parents=True, mode=0o700, exist_ok=True)
     (root / ".bf" / "state" / "active-orph.json").write_text('{"name":"active-orph","status":"running"}\n')
@@ -365,7 +379,7 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     state.reset_loops(store, ("mixed",))
     fail_sched = loops.run_loops(store, due_only=True, now=t0)
     assert not fail_sched["ok"]
-    st_mix = loops.load_unit_state(store, "mixed")
+    st_mix = state.load_unit_state(store, "mixed")
     assert st_mix["schedule_failures"] == 1
     assert (
         cron.backoff_remaining(st_mix, cron.backoff_cap(config.load(store).loops["mixed"]), t0 + timedelta(seconds=10))
@@ -376,7 +390,7 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     dm_res = loops.run_loops(store, due_only=True, now=t0 + timedelta(seconds=10))
     assert dm_res["ok"]
     assert dm_res["results"][0]["summary"]["trig"] == "event"
-    st_after_dm = loops.load_unit_state(store, "mixed")
+    st_after_dm = state.load_unit_state(store, "mixed")
     assert st_after_dm["schedule_failures"] == 1
     assert st_after_dm["last_schedule_end"] == models.now_utc(t0)
     # Schedule backoff stays anchored to last_schedule_end, not the intervening event.
@@ -395,7 +409,7 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     assert loops.event_debounce_remaining(mixed_evs, (fast_rule, slow_rule), t0 + timedelta(seconds=6)) == 0.0
     assert "noisy: rate limit" in render.format_watch_line("watch.error", {"loop": "noisy", "error": "rate limit"})
     # Mark hourly schedule satisfied so debounce tests are not mixed with hourly retries.
-    loops.save_unit_state(
+    state.save_unit_state(
         store,
         {
             **st_after_dm,
@@ -410,7 +424,7 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     cfg_m = config.load(store)
     due_early, _ = loops.select_due_loops(store, cfg_m, sched_now=t_deb + timedelta(seconds=5))
     assert due_early == []
-    assert 10.0 <= watch.next_due_delay(store, cfg_m, t_deb + timedelta(seconds=5)) <= 16.0
+    assert 10.0 <= loops.next_due_delay(store, cfg_m, t_deb + timedelta(seconds=5)) <= 16.0
     events.append_event(store, "records.ingested", "src-b", {"added": 1}, now=t_deb + timedelta(seconds=15))
     due_ext, _ = loops.select_due_loops(store, cfg_m, sched_now=t_deb + timedelta(seconds=25))
     assert due_ext == []
@@ -438,14 +452,6 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     assert urg_run["results"][0]["summary"]["count"] == 2
 
     t_wk = t_cap + timedelta(minutes=5)
-    events.schedule_event(
-        store, "loop.message", "chat", {"id": "wake-1"}, deliver_at=t_wk + timedelta(seconds=30), now=t_wk
-    )
-    assert 25.0 <= watch.next_due_delay(store, cfg_m, t_wk) <= 31.0
-    wk_run = loops.run_loops(store, due_only=True, now=t_wk + timedelta(seconds=31))
-    assert wk_run["ok"]
-    assert wk_run["ran"] == 1
-
     st_dir = private_dir(store, ".bf", "state")
     st_dir.write(
         events.EVENTS_FILE,
@@ -464,7 +470,7 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
         ).encode(),
         mode=0o600,
     )
-    loops.save_unit_state(store, {**loops.load_unit_state(store, "mixed"), "event_seq": 100})
+    state.save_unit_state(store, {**state.load_unit_state(store, "mixed"), "event_seq": 100})
     st_lag = status.status_summary(store, include_loops=True, now=t_wk)
     assert st_lag["ok"] is False
     assert any(a["reason"] == "events_missed" and a["events_missed"] == 399 for a in st_lag["attention"])
@@ -489,20 +495,20 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
         ).encode(),
         mode=0o600,
     )
-    loops.save_unit_state(
-        store, {**loops.load_unit_state(store, "mixed"), "event_seq": 600, "pending_events_missed": 0}
+    state.save_unit_state(
+        store, {**state.load_unit_state(store, "mixed"), "event_seq": 600, "pending_events_missed": 0}
     )
     due_none, _ = loops.select_due_loops(store, cfg_m, sched_now=t_wk + timedelta(minutes=2))
     assert due_none == []
-    st_ff = loops.load_unit_state(store, "mixed")
+    st_ff = state.load_unit_state(store, "mixed")
     assert st_ff["event_seq"] == 900
     assert st_ff["pending_events_missed"] == 299
-    loops.save_unit_state(store, {**st_ff, "status": "failed", "consecutive_failures": 1, "error": "boom"})
+    state.save_unit_state(store, {**st_ff, "status": "failed", "consecutive_failures": 1, "error": "boom"})
     st_fl = status.status_summary(store, include_loops=True, now=t_wk + timedelta(minutes=2))
     assert st_fl["attention"][0]["events_missed"] == 299
     assert st_fl["loops"]["mixed"]["reasons"] == ["failed", "events_missed"]
     assert "missed 299 compacted" in render.format_status_text(st_fl, now=t_wk + timedelta(minutes=2))
-    loops.save_unit_state(store, {**st_ff, "status": "running", "consecutive_failures": 0})
+    state.save_unit_state(store, {**st_ff, "status": "running", "consecutive_failures": 0})
     st_cr = status.status_summary(store, include_loops=True, now=t_wk + timedelta(minutes=2))
     assert st_cr["attention"][0]["reason"] == "crashed"
     assert st_cr["attention"][0]["events_missed"] == 299
@@ -514,16 +520,16 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     assert "reasons" not in st_pm["loops"]["mixed"]
     assert not any(a["name"] == "mixed" for a in st_pm["attention"])
     state.resume_loops(store, ("mixed",), now=t_wk + timedelta(minutes=2))
-    loops.save_unit_state(store, {**st_ff, "status": "ok", "consecutive_failures": 0, "error": ""})
+    state.save_unit_state(store, {**st_ff, "status": "ok", "consecutive_failures": 0, "error": ""})
     man_fail = loops.run_loops(store, ["mixed"], extra_args=["--fail"], now=t_wk + timedelta(minutes=3))
     assert man_fail["ok"] is False
     assert man_fail["results"][0]["events_missed"] == 299
-    assert loops.load_unit_state(store, "mixed")["pending_events_missed"] == 299
+    assert state.load_unit_state(store, "mixed")["pending_events_missed"] == 299
     man_ok = loops.run_loops(store, ["mixed"], now=t_wk + timedelta(minutes=4))
     assert man_ok["ok"] is True
     assert man_ok["results"][0]["events_missed"] == 299
     assert man_ok["results"][0]["summary"]["missed"] == "299"
-    assert loops.load_unit_state(store, "mixed")["pending_events_missed"] == 0
+    assert state.load_unit_state(store, "mixed")["pending_events_missed"] == 0
     assert not any(
         a["name"] == "mixed" for a in status.status_summary(store, now=t_wk + timedelta(minutes=4))["attention"]
     )
@@ -550,42 +556,24 @@ def test_always_on_pools_debounce_backoff_split_timers_pause_and_lag(
     assert state.pause_loops(store, ("c-job",), duration_s=120, now=t_p)["paused"] == ["c-job"]
     assert loops.run_loops(store, due_only=True, now=t_p + timedelta(seconds=30))["ran"] == 0
     assert loops.run_loops(store, ("c-job",), now=t_p + timedelta(seconds=30))["ok"] is True
-    assert state.is_paused(loops.load_unit_state(store, "c-job"), t_p + timedelta(seconds=31)) is True
+    assert state.is_paused(state.load_unit_state(store, "c-job"), t_p + timedelta(seconds=31)) is True
     st_p = status.status_summary(store, include_loops=True, now=t_p + timedelta(seconds=31))
     assert st_p["ok"] is True
     assert st_p["paused"] == ["c-job"]
     assert st_p["loops"]["c-job"]["status"] == "paused"
     assert "paused (" in render.format_status_text(st_p, now=t_p + timedelta(seconds=31))
-    assert 85.0 <= watch.next_due_delay(store, config.load(store), t_p + timedelta(seconds=31), max_wait=120.0) <= 90.0
+    assert 85.0 <= loops.next_due_delay(store, config.load(store), t_p + timedelta(seconds=31), max_wait=120.0) <= 90.0
     assert loops.run_loops(store, due_only=True, now=t_p + timedelta(seconds=125))["ran"] == 1
     assert state.resume_loops(store, ("c-job",), now=t_p + timedelta(seconds=130))["resumed"] == ["c-job"]
 
-    from bf import watch_poll
-
     monkeypatch.setattr(watch_poll, "POLL_INTERVAL", 0.05)
-    stop_w = threading.Event()
     capsys.readouterr()
-    wt = threading.Thread(target=lambda: watch.serve(store, fmt="jsonl", stop_event=stop_w), daemon=True)
-    wt.start()
-    try:
-        dl = time.monotonic() + 6.0
-        while time.monotonic() < dl and not (root / "routines" / "d_alive").exists():
-            time.sleep(0.03)
-        assert (root / "routines" / "d_alive").exists()
+    with running_watch(store):
+        assert wait_until(lambda: (root / "routines" / "d_alive").exists(), timeout=6.0, step=0.03)
         state.pause_loops(store, ("d-bot",))
-        dl2 = time.monotonic() + 6.0
-        while time.monotonic() < dl2 and (root / "routines" / "d_alive").exists():
-            time.sleep(0.03)
-        assert not (root / "routines" / "d_alive").exists()
+        assert wait_until(lambda: not (root / "routines" / "d_alive").exists(), timeout=6.0, step=0.03)
         state.resume_loops(store, ("d-bot",))
-        dl3 = time.monotonic() + 6.0
-        while time.monotonic() < dl3 and not (root / "routines" / "d_alive").exists():
-            time.sleep(0.03)
-        assert (root / "routines" / "d_alive").exists()
-    finally:
-        stop_w.set()
-        wt.join(timeout=6.0)
-        assert not wt.is_alive()
+        assert wait_until(lambda: (root / "routines" / "d_alive").exists(), timeout=6.0, step=0.03)
     watch_evs = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     assert any(e.get("message") == "watch.started" and e.get("pools") == {"default": 2, "agents": 1} for e in watch_evs)
 
@@ -594,25 +582,26 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regressions for BF-001 (select_due_loops cursor race), BF-004/005 (status TOCTOU/problems), BF-008 (clock), SIGTERM 143."""
-    root = tmp_path / "reg-brain"
-    engine.init_brain(root, name="reg")
-    store = Store(root)
-    store.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: reg\nloops:\n"
-        f"  a-loop:\n    when:\n      - event: loop.ping\n    run: [{sys.executable!r}, -c, 'print(\"a\")']\n"
-        f"  b-loop:\n    when:\n      - event: loop.other\n    run: [{sys.executable!r}, -c, 'print(\"b\")']\n".encode(),
+    store = make_brain(
+        tmp_path,
+        "reg",
+        yaml_extra=(
+            "loops:\n"
+            f"  a-loop:\n    when:\n      - event: loop.ping\n    run: [{sys.executable!r}, -c, 'print(\"a\")']\n"
+            f"  b-loop:\n    when:\n      - event: loop.other\n    run: [{sys.executable!r}, -c, 'print(\"b\")']\n"
+        ),
     )
+    root = store.root
     cfg = config.load(store)
     for i in range(1, 10):
         events.append_event(store, f"loop.n{i}", "src", {"n": i})
     base_seq = events.latest_event_seq(store)
-    loops.save_unit_state(store, state.default_unit_state("a-loop", event_seq=base_seq))
+    state.save_unit_state(store, state.default_unit_state("a-loop", event_seq=base_seq))
     # Simulate events arriving concurrently after initial event_bounds().
     ev_ping = events.append_event(store, "loop.ping", "src", {"n": 11})[0]["seq"]
     ev_other1 = events.append_event(store, "loop.other", "src", {"n": 12})[0]["seq"]
     events.append_event(store, "loop.other", "src", {"n": 13})
-    loops.save_unit_state(store, state.default_unit_state("b-loop", event_seq=ev_other1))
+    state.save_unit_state(store, state.default_unit_state("b-loop", event_seq=ev_other1))
     bounds_calls = [0]
     real_bounds = events.event_bounds
 
@@ -628,7 +617,7 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     assert [ev["seq"] for ev in by_name["a-loop"][2]] == [ev_ping]
 
     # Re-read state after unlocked crash probe so a healthy finish never false-alerts.
-    loops.save_unit_state(
+    state.save_unit_state(
         store,
         {
             **state.default_unit_state("a-loop", event_seq=13),
@@ -638,7 +627,7 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     )
 
     def finish_during_check(st: Store, name: str) -> bool:
-        loops.save_unit_state(
+        state.save_unit_state(
             st,
             {
                 **state.default_unit_state(name, event_seq=13),
@@ -654,7 +643,7 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     assert st_ok["ok"] is True
     assert st_ok["loops"]["a-loop"]["status"] == "ok"
 
-    loops.save_unit_state(
+    state.save_unit_state(
         store,
         {
             **state.default_unit_state("a-loop", event_seq=13),
@@ -672,7 +661,7 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
         st_cor = status.status_summary(store, include_loops=True)
     assert st_cor["ok"] is False
     assert st_cor["loops"]["a-loop"]["status"] == "failed"
-    loops.save_unit_state(store, state.default_unit_state("a-loop", event_seq=13))
+    state.save_unit_state(store, state.default_unit_state("a-loop", event_seq=13))
 
     (root / "concepts" / "sym.md").symlink_to(root / "bf.yaml")
     store.write("concepts/dup.md", b"---\ntype: guide\nstatus: stable\n---\n# D\n")
@@ -705,7 +694,9 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     notes_p.chmod(0o000)
     try:
         st_unr = status.status_summary(Store(sym_mem_root), check_inside=False)
-        assert st_unr["ok"] is True or st_unr["inside_brain"] is False
+        assert st_unr["inside_brain"] is False
+        if os.geteuid() != 0:
+            assert st_unr["unbuilt_notes"] == ["actions", "concepts", "projects"]
     finally:
         notes_p.chmod(0o644)
     shutil.rmtree(sym_mem_root / "memories")
@@ -755,13 +746,11 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
 
     tt = threading.Thread(target=trigger_term, daemon=True)
     tt.start()
-    res_t = loops.execute_one_loop(store, slow_loop, trigger="manual", stop_event=stop_e, term_event=term_e)
+    res_t = loop_exec.execute_one_loop(store, loop_exec.DueItem(slow_loop), stop_event=stop_e, term_event=term_e)
     tt.join(timeout=2.0)
     assert res_t["exit_code"] == 143
 
     # Transient LOCK_SH probe must not cause spurious BusyError.
-    import fcntl
-
     quick_loop = config.LoopSpec("quick-ok", run=(sys.executable, "-c", "pass"))
     store.write(
         "bf.yaml",
@@ -772,14 +761,18 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     probe_fd = os.open(store.root / ".bf" / "locks" / "loop-quick-ok.lock", os.O_RDONLY)
     fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
+    probe_ready = threading.Event()
+
     def _drop_probe() -> None:
-        time.sleep(0.015)
+        probe_ready.set()
+        time.sleep(0.005)
         os.close(probe_fd)
 
     pt = threading.Thread(target=_drop_probe, daemon=True)
     pt.start()
+    probe_ready.wait(timeout=1.0)
     try:
-        ok_res = loops.execute_one_loop(store, quick_loop, trigger="manual")
+        ok_res = loop_exec.execute_one_loop(store, loop_exec.DueItem(quick_loop))
     finally:
         pt.join(timeout=1.0)
     assert ok_res["status"] == "ok"
@@ -793,11 +786,11 @@ def test_review_regressions_event_race_status_toctou_and_clock_step(
     cfg_snap = config.load(store)
     _, _, snap = loops.select_due_with_snapshot(store, cfg_snap, sched_now=t_snap)
     assert "quick-ok" in snap.states
-    expected_delay = watch.next_due_delay(store, cfg_snap, t_snap, max_wait=120.0)
+    expected_delay = loops.next_due_delay(store, cfg_snap, t_snap, max_wait=120.0)
     assert 44.0 <= expected_delay <= 46.0
     with monkeypatch.context() as mp_snap:
         mp_snap.setattr(state, "load_unit_state", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("disk read")))
-        assert watch.next_due_delay(store, cfg_snap, t_snap, max_wait=120.0, snapshot=snap) == expected_delay
+        assert loops.next_due_delay(store, cfg_snap, t_snap, max_wait=120.0, snapshot=snap) == expected_delay
 
 
 def test_show_loop_state_read_only_normalization_and_failures(tmp_path: Path) -> None:
@@ -935,3 +928,629 @@ def test_show_loop_state_read_only_normalization_and_failures(tmp_path: Path) ->
     st_file.symlink_to(real_target)
     with pytest.raises(Error):
         state.show_loop_state(store, "worker")
+
+
+def test_ack_loop_state_clears_dead_letters_preserves_history_and_fails_closed(tmp_path: Path) -> None:
+    """`ack_loop_state` clears dead-letter counters atomically without wiping cursor/watermark/history and fails closed."""
+    root = tmp_path / "state-ack-brain"
+    root.mkdir()
+    (root / "bf.yaml").write_text(
+        f"version: {FORMAT}\n"
+        "name: state-ack-brain\n"
+        "loops:\n"
+        "  worker:\n"
+        "    when:\n"
+        "      - 1h\n"
+        "      - event: bad.ev\n"
+        f'    run: [{sys.executable!r}, -c, \'import os, sys; sys.exit(1 if os.environ["BF_TRIGGER"] == "event" else 0)\']\n'
+        "  disabled-loop:\n"
+        "    enabled: false\n"
+        f"    run: [{sys.executable!r}, -c, 'pass']\n"
+        "  stream-daemon:\n"
+        "    mode: daemon\n"
+        f"    run: [{sys.executable!r}, -c, 'pass']\n"
+    )
+    store = Store(root)
+
+    # Absent state file: non-destructive no-op on both dry-run and real run, never creates `.bf/`.
+    for dry in (True, False):
+        for lp_name in ("worker", "disabled-loop", "stream-daemon"):
+            res = state.ack_loop_state(store, lp_name, dry_run=dry)
+            assert res == {
+                "ok": True,
+                "brain": "state-ack-brain",
+                "loop": lp_name,
+                "exists": False,
+                "cleared": 0,
+                "dead_lettered": 0,
+                "previous_last_dead_letter_seq": 0,
+                "dry_run": dry,
+            }
+    assert not (root / ".bf").exists()
+
+    for bad_name in ("", "../bf", "BAD_NAME", "foo*", "missing-loop"):
+        with pytest.raises(InputError):
+            state.ack_loop_state(store, bad_name)
+    assert not (root / ".bf").exists()
+
+    # Seed realistic run history, watermarks, cursor, pause state, and a real dead-lettered event.
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    assert loops.run_loops(store, due_only=True, now=t0)["ok"] is True
+    ev_bad, _ = events.append_event(store, "bad.ev", "test", {"id": "poison-1"}, now=t0 + timedelta(minutes=1))
+    for attempt in range(1, 4):
+        loops.run_loops(store, due_only=True, now=t0 + timedelta(minutes=attempt * 5))
+    state.pause_loops(store, ["worker"], duration_s=3600, now=t0 + timedelta(minutes=20))
+
+    before = state.read_unit_state(store, "worker")
+    assert before is not None
+    assert before["dead_lettered"] == 1
+    dl_seq = before["last_dead_letter_seq"]
+    assert dl_seq >= ev_bad["seq"]
+    assert before["event_seq"] >= dl_seq
+    assert before["runs"] == 4
+    assert before["failures"] == 3
+    assert before["last_success"] == "2026-12-01T08:00:00Z"
+    assert before["schedule_last"] == {"every:3600": "2026-12-01T08:00:00Z"}
+    assert before["paused"] is True
+
+    # Status reports dead_lettered before ack.
+    st_before = status.status_summary(store, include_loops=True, now=t0 + timedelta(minutes=25))
+    assert st_before["loops"]["worker"]["dead_lettered"] == 1
+
+    # Dry-run previews cleared count without mutating disk bytes.
+    st_file = root / ".bf" / "state" / "worker.json"
+    raw_before = st_file.read_bytes()
+    dry_res = state.ack_loop_state(store, "worker", dry_run=True, now=t0 + timedelta(minutes=25))
+    assert dry_res == {
+        "ok": True,
+        "brain": "state-ack-brain",
+        "loop": "worker",
+        "exists": True,
+        "cleared": 1,
+        "dead_lettered": 1,
+        "previous_last_dead_letter_seq": dl_seq,
+        "dry_run": True,
+    }
+    assert st_file.read_bytes() == raw_before
+
+    # Real ack clears dead_lettered & last_dead_letter_seq while preserving cursor, watermarks, pause, and run history.
+    t_ack = t0 + timedelta(minutes=30)
+    ack_res = state.ack_loop_state(store, "worker", dry_run=False, now=t_ack)
+    assert ack_res == {
+        "ok": True,
+        "brain": "state-ack-brain",
+        "loop": "worker",
+        "exists": True,
+        "cleared": 1,
+        "dead_lettered": 0,
+        "previous_last_dead_letter_seq": dl_seq,
+        "dry_run": False,
+    }
+    assert (st_file.stat().st_mode & 0o777) == 0o600
+    after = state.read_unit_state(store, "worker")
+    assert after is not None
+    assert after["dead_lettered"] == 0
+    assert after["last_dead_letter_seq"] == 0
+    assert after["updated"] == models.now_utc(t_ack)
+    for preserved_key in (
+        "name",
+        "status",
+        "event_seq",
+        "last_start",
+        "last_end",
+        "last_success",
+        "last_change",
+        "last_scheduled",
+        "schedule_last",
+        "runs",
+        "failures",
+        "consecutive_failures",
+        "schedule_failures",
+        "paused",
+        "paused_until",
+        "last_run",
+        "error",
+    ):
+        assert after[preserved_key] == before[preserved_key], preserved_key
+
+    st_after = status.status_summary(store, include_loops=True, now=t_ack)
+    assert "dead_lettered" not in st_after["loops"]["worker"]
+
+    # Second ack is an idempotent no-op leaving `updated` untouched.
+    noop_res = state.ack_loop_state(store, "worker", now=t_ack + timedelta(minutes=5))
+    assert noop_res["cleared"] == 0
+    assert noop_res["previous_last_dead_letter_seq"] == 0
+    assert state.read_unit_state(store, "worker") == after
+
+    # Negative/weird dead-letter values normalize cleanly back to 0 without losing cursor.
+    st_file.write_text(json.dumps({"name": "worker", "event_seq": 99, "dead_lettered": -2, "last_dead_letter_seq": 5}))
+    st_file.chmod(0o600)
+    neg_res = state.ack_loop_state(store, "worker", now=t_ack + timedelta(minutes=6))
+    assert neg_res["cleared"] == 0
+    assert neg_res["previous_last_dead_letter_seq"] == 5
+    fixed = state.read_unit_state(store, "worker")
+    assert fixed is not None
+    assert (fixed["event_seq"], fixed["dead_lettered"], fixed["last_dead_letter_seq"]) == (99, 0, 0)
+
+    # Corrupt JSON, non-object JSON, loose permissions, and symlinks fail closed without modifying disk.
+    for payload in ("{bad json", "[]\n", "null\n"):
+        st_file.write_text(payload)
+        st_file.chmod(0o600)
+        with pytest.raises(Error):
+            state.ack_loop_state(store, "worker")
+        assert st_file.read_text() == payload
+
+    st_file.write_text('{"name":"worker","dead_lettered":2}\n')
+    st_file.chmod(0o644)
+    try:
+        with pytest.raises(Error):
+            state.ack_loop_state(store, "worker")
+        assert '"dead_lettered":2' in st_file.read_text()
+    finally:
+        st_file.chmod(0o600)
+
+    real_target = tmp_path / "outside-ack.json"
+    real_target.write_text('{"name":"worker","dead_lettered":2}\n')
+    real_target.chmod(0o600)
+    st_file.unlink()
+    st_file.symlink_to(real_target)
+    with pytest.raises(Error):
+        state.ack_loop_state(store, "worker")
+    assert st_file.is_symlink()
+    assert '"dead_lettered":2' in real_target.read_text()
+
+
+def test_events_sanitize_unicode_c1_and_proc_escapes_legacy_stdin(tmp_path: Path) -> None:
+    """Event payloads strip Unicode Tags/bidi/C1 controls before persistence and reject tainted keys; `prepare_unit` escapes legacy stdin."""
+    root = tmp_path / "ev-san"
+    engine.init_brain(root, name="ev-san")
+    store = Store(root)
+
+    tag_payload = "\U000e0048\U000e0069"
+    ev, _ = events.append_event(
+        store,
+        "item.arrived",
+        "sensor-a",
+        {"msg": f"ok\x9b31m\u202e{tag_payload}\u200b!"},
+    )
+    assert ev["data"]["msg"] == "ok31m!"
+    raw_disk = (root / ".bf" / "state" / "events.jsonl").read_text(encoding="utf-8")
+    assert "\x9b" not in raw_disk
+    assert "\u202e" not in raw_disk
+    assert "\U000e0048" not in raw_disk
+    assert "\u200b" not in raw_disk
+
+    # Zero-width characters in secret-like keys are rejected instead of evading KV_KEY_RE.
+    with pytest.raises(Error, match="unsafe control or invisible"):
+        events.append_event(store, "item.arrived", "sensor-a", {"tok\u200ben": "secret-val-12345"})
+
+    # Defense-in-depth: pre-existing/untrusted event dicts passed to `proc.prepare_unit` are terminal-escaped on stdin.
+    _, _, stdin_bytes, _ = proc.prepare_unit(
+        store,
+        "w",
+        ("echo",),
+        "r1",
+        "2026-12-05T00:00:00Z",
+        events=[{"seq": 1, "data": {"x": f"\x9b\u202e{tag_payload}"}}],
+        create_state=False,
+    )
+    assert stdin_bytes is not None
+    decoded_txt = stdin_bytes.decode("utf-8")
+    assert "\x9b" not in decoded_txt
+    assert "\u202e" not in decoded_txt
+    assert "\U000e0048" not in decoded_txt
+    assert json.loads(decoded_txt)["data"]["x"] == f"\x9b\u202e{tag_payload}"
+
+
+def test_reset_errors_is_atomic_on_corrupt_state(tmp_path: Path) -> None:
+    """`bf state reset --errors --all` validates all loop state files before writing any of them."""
+    root = tmp_path / "reset-atomic"
+    engine.init_brain(root, name="reset-atomic")
+    store = Store(root)
+    store.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: reset-atomic\nloops:\n  a:\n    when: 1h\n    run: [echo, a]\n  b:\n    when: 1h\n    run: [echo, b]\n".encode(),
+    )
+    state.save_unit_state(
+        store,
+        {**state.default_unit_state("a"), "status": "failed", "consecutive_failures": 2, "error": "boom"},
+    )
+    bad_b = root / ".bf" / "state" / "b.json"
+    bad_b.write_text("{corrupt\n")
+    bad_b.chmod(0o600)
+
+    with pytest.raises(Error):
+        state.reset_loops(store, (), all_loops=True, errors_only=True)
+    # Earlier loop `a` must remain untouched when `b` fails validation.
+    after_a = state.load_unit_state(store, "a")
+    assert after_a["status"] == "failed"
+    assert after_a["consecutive_failures"] == 2
+    assert after_a["error"] == "boom"
+
+
+def test_bf_logs_cli_and_read_only_surface(tmp_path: Path, run_cli: CliRunner) -> None:
+    """`bf logs` is strictly read-only, filters by loop/errors/run/limit, and validates CLI flags cleanly."""
+    store = make_brain(
+        tmp_path,
+        "logs-brain",
+        yaml_extra=(
+            f"loops:\n"
+            f"  ok-l:\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  err-l:\n    run: [{sys.executable!r}, -c, 'import sys; sys.stderr.write(\"boom\\n\"); sys.exit(2)']\n"
+        ),
+    )
+    root = str(store.root)
+    (store.root / "logs").rmdir()
+    empty_out = run_cli.json(["logs", "--brain", root])
+    assert (empty_out["ok"], empty_out["total"], empty_out["items"], empty_out["truncated"]) == (True, 0, [], False)
+    assert not (store.root / "logs").exists()
+
+    assert loops.run_loops(store, ("ok-l",))["ok"] is True
+    assert loops.run_loops(store, ("err-l",))["ok"] is False
+
+    all_out = run_cli.json(["logs", "--brain", root])
+    assert all_out["ok"] is True
+    assert all_out["total"] >= 2
+    assert {it["loop"] for it in all_out["items"]} >= {"ok-l", "err-l"}
+
+    err_out = run_cli.json(["logs", "err-l", "--errors", "--brain", root])
+    assert err_out["loop"] == "err-l"
+    assert err_out["count"] >= 1
+    assert all(it["loop"] == "err-l" for it in err_out["items"])
+    run_id = str(err_out["items"][0].get("run") or "")
+    assert run_id
+
+    jsonl_rows = [
+        json.loads(ln)
+        for ln in run_cli.text(["logs", "--run", run_id, "--format", "jsonl", "--brain", root]).splitlines()
+        if ln.strip()
+    ]
+    assert jsonl_rows
+    assert all(r.get("run") == run_id for r in jsonl_rows)
+
+    txt_trunc = run_cli.text(["logs", "-n", "1", "--format", "text", "--no-color", "--brain", root])
+    assert "Logs: logs-brain" in txt_trunc
+    assert "truncated" in txt_trunc
+    txt_all = run_cli.text(["logs", "ok-l", "--all", "--format", "text", "--no-color", "--brain", root])
+    assert "Logs (ok-l):" in txt_all
+    assert "truncated" not in txt_all
+    assert "\033[" in render_text.format_logs_text(err_out, color=True)
+
+    for bad_args in (
+        ["logs", "no-such-loop", "--brain", root],
+        ["logs", "../bad", "--brain", root],
+        ["logs", "-n", "0", "--brain", root],
+        ["logs", "-n", "1", "--all", "--brain", root],
+        ["logs", "--run", "bad\x00id", "--brain", root],
+    ):
+        run_cli.fail(bad_args, code=2)
+
+
+def test_bf_state_show_text_and_reset_errors(tmp_path: Path, run_cli: CliRunner) -> None:
+    """`bf state show --format text` renders calm summaries; `bf state reset --errors` preserves cursors and stats."""
+    store = make_brain(
+        tmp_path,
+        "state-ux",
+        yaml_extra=(
+            f"loops:\n"
+            f"  sync:\n    when: 1h\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  worker:\n    when:\n      event: loop.ping\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+        ),
+    )
+    root = str(store.root)
+    assert "State: sync (state-ux)  [IDLE]  (no state file yet)" in run_cli.text(
+        ["state", "show", "sync", "--format", "text", "--no-color", "--brain", root]
+    )
+
+    future_pause = (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state.save_unit_state(
+        store,
+        {
+            **state.default_unit_state("sync"),
+            "status": "failed",
+            "runs": 12,
+            "failures": 3,
+            "consecutive_failures": 2,
+            "schedule_failures": 2,
+            "event_failures": 1,
+            "incomplete_runs": 1,
+            "event_seq": 42,
+            "pending_events_missed": 5,
+            "dead_lettered": 2,
+            "last_dead_letter_seq": 40,
+            "duration_ms": 1500,
+            "last_start": "2026-12-01T08:00:00Z",
+            "last_end": "2026-12-01T08:00:01Z",
+            "last_success": "2026-12-01T07:00:00Z",
+            "last_change": "2026-12-01T07:00:00Z",
+            "last_scheduled": "2026-12-01T08:00:00Z",
+            "schedule_last": {"every:3600": "2026-12-01T08:00:00Z"},
+            "paused": True,
+            "paused_until": future_pause,
+            "last_run": {"records": 10, "incomplete": True, "incomplete_missed": 3},
+            "error": "transient API timeout",
+        },
+    )
+    rich_txt = run_cli.text(["state", "show", "sync", "--format", "text", "--no-color", "--brain", root])
+    for expected in (
+        "[PAUSED]",
+        "runs=12",
+        "dead_lettered=2 (last_seq=40)",
+        "pending_events_missed=5",
+        "duration=1.5s",
+        f"paused_until={future_pause}",
+        "schedule_last: every:3600=2026-12-01T08:00:00Z",
+        "error: transient API timeout",
+    ):
+        assert expected in rich_txt
+
+    assert "OK" in render_text.format_state_show_text(
+        {"brain": "state-ux", "loop": "sync", "exists": True, "state": {"status": "ok"}}, color=True
+    )
+    assert "RUNNING" in render_text.format_state_show_text(
+        {"brain": "state-ux", "loop": "sync", "exists": True, "state": {"status": "running"}}, color=True
+    )
+
+    dry_r = run_cli.json(["state", "reset", "sync", "--errors", "--dry-run", "--brain", root])
+    assert (dry_r["ok"], dry_r["errors_only"], dry_r["dry_run"], dry_r["reset"]) == (True, True, True, ["sync"])
+    assert state.load_unit_state(store, "sync")["error"] == "transient API timeout"
+
+    real_r = run_cli.json(["state", "reset", "sync", "--errors", "--brain", root])
+    assert (real_r["ok"], real_r["errors_only"], real_r["reset"]) == (True, True, ["sync"])
+    cleared = state.load_unit_state(store, "sync")
+    assert (
+        cleared["status"],
+        cleared["error"],
+        cleared["consecutive_failures"],
+        cleared["schedule_failures"],
+        cleared["event_failures"],
+        cleared["incomplete_runs"],
+        cleared["dead_lettered"],
+        cleared["last_dead_letter_seq"],
+        cleared["pending_events_missed"],
+    ) == ("ok", "", 0, 0, 0, 0, 0, 0, 0)
+    assert "incomplete" not in cleared["last_run"]
+    assert "incomplete_missed" not in cleared["last_run"]
+    assert cleared["last_run"]["records"] == 10
+    assert (
+        cleared["event_seq"],
+        cleared["runs"],
+        cleared["failures"],
+        cleared["last_success"],
+        cleared["schedule_last"],
+        cleared["paused"],
+        cleared["paused_until"],
+    ) == (42, 12, 3, "2026-12-01T07:00:00Z", {"every:3600": "2026-12-01T08:00:00Z"}, True, future_pause)
+
+    state.save_unit_state(
+        store, {**state.default_unit_state("worker"), "status": "failed", "error": "boom", "consecutive_failures": 1}
+    )
+    run_cli.json(["state", "reset", "--all", "--errors", "--brain", root])
+    assert (state.load_unit_state(store, "worker")["status"], state.load_unit_state(store, "worker")["error"]) == (
+        "idle",
+        "",
+    )
+
+
+def test_state_fail_closed_ack_edges_escaped_dedupe_and_read_redaction(tmp_path: Path) -> None:
+    """Fail-closed state JSON, read-time compaction/redaction, hybrid ack backoff, no-op/bool ack, escaped dedupe, resilient record_run."""
+    store = make_brain(
+        tmp_path,
+        "state-hard",
+        yaml_extra="loops:\n  big:\n    run: [echo]\n  hyb:\n    when: [5m, {event: item.new}]\n    run: [echo, ok]\n  beta:\n    run: [echo]\n",
+    )
+    st_dir = private_dir(store, ".bf", "state")
+    for bad_json in (b"[]\n", b"null\n", b"42\n"):
+        st_dir.write("bad.json", bad_json, mode=0o600)
+        with pytest.raises(Error, match="expected a JSON object"):
+            state.load_unit_state(store, "bad")
+
+    huge = {**state.default_unit_state("big"), "status": "ok", "last_run": {"records": 3, "blob": "x" * 10_000}}
+    st_dir.write("big.json", models.encode(huge), mode=0o600)
+    assert state.show_loop_state(store, "big")["state"]["last_run"] == {"records": 3, "truncated": True}
+    assert status.status_summary(store, include_loops=True)["loops"]["big"]["last_run"] == {
+        "records": 3,
+        "truncated": True,
+    }
+
+    # Hybrid 3-failure event dead-letter -> `bf state ack` -> schedule stays immediately due (0 backoff), then zero-lock no-op.
+    ev, _ = events.append_event(store, "item.new", "src", {"id": "1"})
+    t0 = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    for attempt in range(3):
+        loop_exec.record_run(
+            store,
+            "hyb",
+            f"r-{attempt}",
+            models.now_utc(t0 + timedelta(seconds=attempt * 5)),
+            ended=t0 + timedelta(seconds=attempt * 5 + 1),
+            dur_ms=100,
+            code=1,
+            err_msg="ev fail",
+            cursor_seq=ev["seq"],
+            trigger="event",
+        )
+    st_dl = state.load_unit_state(store, "hyb")
+    assert (st_dl["dead_lettered"], st_dl["schedule_failures"], st_dl["last_event_end"]) == (1, 0, "")
+    assert state.ack_loop_state(store, "hyb", now=t0 + timedelta(seconds=20))["cleared"] == 1
+    st_ack = state.load_unit_state(store, "hyb")
+    assert cron.backoff_remaining(st_ack, 3600, t0 + timedelta(seconds=25)) == 0.0
+    assert cron.due_schedules(config.load(store).loops["hyb"], st_ack, t0 + timedelta(seconds=25)) != []
+
+    lock_file = store.root / ".bf" / "write.lock"
+    if lock_file.exists():
+        lock_file.unlink()
+    assert state.ack_loop_state(store, "hyb", now=t0 + timedelta(seconds=30))["cleared"] == 0
+    assert not lock_file.exists()
+
+    # Boolean `false` in dead_lettered/last_dead_letter_seq normalized back to integer 0.
+    st_dir.write(
+        "beta.json",
+        json.dumps({"name": "beta", "status": "ok", "dead_lettered": False, "last_dead_letter_seq": False}).encode(),
+        mode=0o600,
+    )
+    state.ack_loop_state(store, "beta", now=t0 + timedelta(seconds=35))
+    beta_raw = state.read_unit_state(store, "beta")
+    assert beta_raw is not None
+    assert type(beta_raw["dead_lettered"]) is int
+    assert beta_raw["dead_lettered"] == 0
+    assert type(beta_raw["last_dead_letter_seq"]) is int
+    assert beta_raw["last_dead_letter_seq"] == 0
+
+    # Escaped `\uXXXX` event dedupe matches existing event.
+    escaped_ev = (
+        json.dumps(
+            {
+                "seq": 1,
+                "id": "e1",
+                "time": "2026-12-01T00:00:00Z",
+                "kind": "k.a",
+                "source": "s",
+                "data": {"id": "café"},
+            },
+            ensure_ascii=True,
+        )
+        + "\n"
+    )
+    st_dir.write(events.EVENTS_FILE, escaped_ev.encode(), mode=0o600)
+    existing, was_dup = events.append_event(store, "k.a", "s", {"id": "café"}, dedupe=True)
+    assert was_dup is True
+    assert existing["seq"] == 1
+
+    # Read-time redaction in `bf logs`, `bf state show`, and lowercase Bech32 age keys.
+    low_age = f"{'-'.join(('age', 'secret', 'key', '1'))}{'q' * 58}"
+    raw_token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
+    assert models.redact_secrets(f"key={low_age}") == "key=[REDACTED]"
+    private_dir(store, "logs").write(
+        "big.jsonl",
+        (
+            json.dumps(
+                {
+                    "time": "2026-12-06T00:00:00Z",
+                    "severity": "ERROR",
+                    "message": f"leaked {raw_token} and {low_age}",
+                    "nested": {"secret": low_age},
+                }
+            )
+            + "\n"
+        ).encode(),
+        mode=0o600,
+    )
+    dumped_log = json.dumps(logs.read_logs(store, "big"))
+    assert raw_token not in dumped_log
+    assert low_age not in dumped_log
+    assert "[REDACTED]" in dumped_log
+    st_dir.write(
+        "big.json",
+        json.dumps({"name": "big", "status": "failed", "error": f"bad {raw_token} {low_age}"}).encode(),
+        mode=0o600,
+    )
+    shown_err = state.show_loop_state(store, "big")["state"]["error"]
+    assert raw_token not in shown_err
+    status_dumped = json.dumps(status.status_summary(store, include_loops=True))
+    assert raw_token not in status_dumped
+    assert low_age not in status_dumped
+    st_dir.write(
+        "events.jsonl",
+        (
+            json.dumps(
+                {
+                    "seq": 1,
+                    "id": "e1",
+                    "time": "2026-12-06T00:00:00Z",
+                    "kind": "custom.ev",
+                    "source": "big",
+                    "data": {"msg": f"leaked {low_age}", "token": raw_token},
+                }
+            )
+            + "\n"
+        ).encode(),
+        mode=0o600,
+    )
+    ev_dumped = json.dumps(events.list_events(store, "big"))
+    assert raw_token not in ev_dumped
+    assert low_age not in ev_dumped
+    assert "[REDACTED]" in ev_dumped
+    assert low_age not in shown_err
+
+    # `record_run` survives a transiently invalid `bf.yaml` and still records `"ok"`.
+    store.write("bf.yaml", b":::invalid yaml:::\n")
+    loop_exec.record_run(
+        store,
+        "hyb",
+        "r-ok",
+        models.now_utc(t0 + timedelta(minutes=1)),
+        ended=t0 + timedelta(minutes=1, seconds=2),
+        dur_ms=2000,
+        code=0,
+        trigger="schedule",
+        schedule_keys=("every:300",),
+    )
+    st_ok = state.load_unit_state(store, "hyb")
+    assert st_ok["status"] == "ok"
+    assert st_ok["schedule_last"].get("every:300") == models.now_utc(t0 + timedelta(minutes=1))
+
+
+def test_proc_self_bf_scripts_grandchildren_and_stop_proc_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`bf ...` scripts validate confinement; `stop_proc` reaps grandchildren, skips killpg if reaped, and honors waitid fallback."""
+    store = make_brain(tmp_path, "proc-sec")
+    outside = tmp_path / "evil.py"
+    outside.write_text("print(1)\n")
+    (store.root / "sensors" / "sym.py").symlink_to(outside)
+    for base, extra in ((("bf", "run", "sensors/sym.py"), ()), (("bf", "check"), ("sensors/sym.py",))):
+        with pytest.raises(Error, match=r"regular file inside brain|symlink"):
+            proc.prepare_unit(store, "u", base, "r1", "2026-12-01T00:00:00Z", extra_args=extra)
+
+    pid_file, tmp_pid = tmp_path / "grandchild.pid", tmp_path / "grandchild.pid.tmp"
+    script = (
+        "import os, signal, subprocess, sys, time; "
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+        "gc = 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'; "
+        "p = subprocess.Popen([sys.executable, '-c', gc]); "
+        f"open({str(tmp_pid)!r}, 'w').write(str(p.pid)); os.replace({str(tmp_pid)!r}, {str(pid_file)!r}); time.sleep(30)"
+    )
+    child = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)  # noqa: S603
+    try:
+        assert wait_until(lambda: pid_file.exists() and pid_file.read_text().strip().isdigit(), timeout=5.0)
+        gc_pid = int(pid_file.read_text().strip())
+        proc.stop_proc(child, wait=1.0)
+    finally:
+        proc.stop_proc(child, wait=1.0)
+
+    def _is_dead() -> bool:
+        try:
+            os.kill(gc_pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    assert wait_until(_is_dead, timeout=2.0)
+
+    class _FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.returncode: int | None = None
+            self.waits: list[float | None] = []
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.waits.append(timeout)
+            self.returncode = 0
+            return 0
+
+    for fake_waitid, wait_s, exp_waits in (
+        (lambda *_a, **_kw: (_ for _ in ()).throw(ChildProcessError("reaped")), 0.1, [2.0]),
+        (None, 0.75, [0.75]),
+        (lambda *_a, **_kw: (_ for _ in ()).throw(OSError("ENOSYS")), 0.75, [0.75]),
+    ):
+        kills: list[tuple[int, int]] = []
+        fp = _FakeProc(888_888)
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "killpg", lambda pid, sig, ks=kills: ks.append((pid, sig)))
+            mp.setattr(os, "waitid", fake_waitid, raising=False)
+            assert proc.stop_proc(fp, wait=wait_s) == 0  # ty: ignore[invalid-argument-type]
+        assert kills == [(888_888, signal.SIGTERM)]
+        assert fp.waits == exp_waits

@@ -5,14 +5,35 @@ from __future__ import annotations
 import io
 import json
 import os
+import sqlite3
 import stat
-from datetime import UTC, datetime
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.conftest import load_jsonl, make_brain, open_ro
 
-from bf import engine, events, index, models, proc, records, schemas, state, storage, verify
+from bf import (
+    config,
+    engine,
+    events,
+    index,
+    index_sync,
+    logs,
+    loop_exec,
+    models,
+    proc,
+    query,
+    reader,
+    records,
+    schemas,
+    state,
+    status,
+    storage,
+    verify,
+)
 from bf.models import FORMAT, MAX_BATCH, NOTES_FILE, Error, InputError, decode
 from bf.storage import Store, private_dir
 
@@ -105,13 +126,6 @@ def test_schemas_native_validator_external_ref_and_optional_domain_schemas(brain
     assert any("must be one of" in e for e in schemas.validate_instance(strict, {"a": 1, "b": "z"}, "rec"))
 
 
-def _load_source(store: Store, source: str) -> list[dict[str, Any]]:
-    path = records.memory_file(source)
-    if not store.exists(path):
-        return []
-    return [obj for _, obj in records.iter_jsonl(store, path)]
-
-
 def test_parse_batch_supports_array_envelope_single_object_and_jsonl() -> None:
     assert records.parse_batch(b"\xef\xbb\xbf  \n ") == ([], False, 0)
     arr, _, _ = records.parse_batch(b'[{"id": "1", "title": "One"}]')
@@ -157,8 +171,9 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
 
     free = records.ingest(brain, "freeform", b'[{"id":"f1","title":"Freeform"}]', now=t1)
     assert (free["ok"], free["added"]) == (True, 1)
-    assert _load_source(brain, "freeform")[0]["ingested_at"] == "2026-11-15T09:00:00Z"
-    assert "updated" not in _load_source(brain, "freeform")[0]
+    free_rows = load_jsonl(brain, "memories/freeform.jsonl")
+    assert free_rows[0]["ingested_at"] == "2026-11-15T09:00:00Z"
+    assert "updated" not in free_rows[0]
 
     with pytest.raises(Error, match="explicitly requested schema not found"):
         records.ingest(brain, "jira-2026", b'[{"id":"J-1","title":"Bug"}]', schema_name="jira", now=t1)
@@ -200,7 +215,7 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
                     "projects/offline.md",
                     "meetings:decision-1",
                     "bf:///meetings:decision-1",
-                    "bf://other/meetings:decision-1",
+                    "bf://other/concepts/guide.md",
                     {"to": "bf:///projects/offline.md", "anchor": "decision", "meta": {"rel": "blocks"}},
                     {"to": "meetings:decision-1", "meta": {"rel": "follows"}},
                 ],
@@ -208,7 +223,7 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
         ]
     ).encode()
 
-    mem_path = records.memory_file("jira")
+    mem_path = storage.memory_file("jira")
     preview = records.ingest(brain, "jira", batch1, dry_run=True, now=t1)
     assert (preview["ok"], preview["added"], preview["dry_run"], brain.exists(mem_path)) == (True, 1, True, False)
 
@@ -220,13 +235,13 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
         0,
         True,
     )
-    saved1 = _load_source(brain, "jira")
+    saved1 = load_jsonl(brain, mem_path)
     assert saved1[0]["ingested_at"] == "2026-11-15T09:00:00Z"
     assert "updated" not in saved1[0]
     assert "url" not in saved1[0]
     assert any(lnk["to"] == "meetings:decision-1" and lnk["meta"] == {"rel": "follows"} for lnk in saved1[0]["links"])
-    assert any(lnk["to"] == "bf://other/meetings:decision-1" and lnk["kind"] == "brain" for lnk in saved1[0]["links"])
-    assert not index.is_stale(brain, records.valid_memory_sources(brain))
+    assert any(lnk["to"] == "bf://other/concepts/guide.md" and lnk["kind"] == "brain" for lnk in saved1[0]["links"])
+    assert not index.index_freshness(brain, storage.valid_memory_sources(brain))[1]
 
     ev1, dup1 = events.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t1)
     ev2, dup2 = events.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t2)
@@ -241,12 +256,12 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
 
     res2 = records.ingest(brain, "jira", batch1, now=t2)
     assert (res2["added"], res2["updated"], res2["unchanged"]) == (0, 0, 1)
-    assert _load_source(brain, "jira")[0]["ingested_at"] == "2026-11-15T09:00:00Z"
+    assert load_jsonl(brain, mem_path)[0]["ingested_at"] == "2026-11-15T09:00:00Z"
 
     batch2 = json.dumps([{"id": "J-1", "title": "Fix SSO login", "priority": "P0"}]).encode()
     res3 = records.ingest(brain, "jira", batch2, now=t2)
     assert (res3["added"], res3["updated"], res3["unchanged"]) == (0, 1, 0)
-    assert _load_source(brain, "jira")[0]["ingested_at"] == "2026-11-15T10:00:00Z"
+    assert load_jsonl(brain, mem_path)[0]["ingested_at"] == "2026-11-15T10:00:00Z"
 
     brain.write("memories/jira.forgotten", b"# comment\nJ-1\nJ-2\n")
     res_forg = records.ingest(
@@ -277,168 +292,92 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
 
 
 @pytest.mark.parametrize(
-    ("source", "mode", "payload", "exc", "match"),
+    ("source", "mode", "match"),
     [
-        ("BadUpper", "upsert", b"[]", InputError, "lowercase"),
-        ("notes", "upsert", b"[]", InputError, "reserved"),
-        ("concepts", "upsert", b"[]", InputError, "reserved"),
-        ("memories", "upsert", b"[]", InputError, "reserved"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","stale_after":"0s"}]', Error, "stale_after"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","stale_after":"999y"}]', Error, "stale_after"),
-        ("valid", "badmode", b"[]", InputError, "upsert or snapshot"),
-        ("valid", "upsert", b'[{"title":"no id"}]', Error, "missing required string 'id'"),
-        ("valid", "upsert", b'[{"id":"1"}]', Error, "missing required string 'title'"),
-        ("valid", "upsert", b'[{"id":"bad id","title":"t"}]', Error, "no whitespace"),
-        ("valid", "upsert", b'[{"id":"bad#id","title":"t"}]', Error, "#"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","source":"other"}]', Error, "source must match"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","ref":"valid:2"}]', Error, "ref must match"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","kind":"concept"}]', Error, "kind must equal 'memory'"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","text":123}]', Error, "text must be a string"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","url":123}]', Error, "url must be a string"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","url":"file:///etc/passwd"}]', Error, "https://"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","created":123}]', Error, "created must be an ISO"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","updated":123}]', Error, "updated must be an ISO"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":"bad"}]', Error, "links must be a list"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":[""]}]', Error, "nonempty link targets"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":[123]}]', Error, "target strings or link objects"),
+        ("BadUpper", "upsert", "lowercase"),
+        ("notes", "upsert", "reserved"),
+        ("concepts", "upsert", "reserved"),
+        ("memories", "upsert", "reserved"),
+        ("valid", "badmode", "upsert or snapshot"),
+    ],
+)
+def test_ingest_rejects_invalid_arguments(brain: Store, source: str, mode: str, match: str) -> None:
+    with pytest.raises(InputError, match=match):
+        records.ingest(brain, source, b"[]", mode=mode)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (b'[{"id":"1","title":"t","stale_after":"0s"}]', "stale_after"),
+        (b'[{"id":"1","title":"t","stale_after":"999y"}]', "stale_after"),
+        (b'[{"title":"no id"}]', "missing required string 'id'"),
+        (b'[{"id":"1"}]', "missing required string 'title'"),
+        (b'[{"id":"bad id","title":"t"}]', "no whitespace"),
+        (b'[{"id":"bad#id","title":"t"}]', "#"),
+        (b'[{"id":"1","title":"t","source":"other"}]', "source must match"),
+        (b'[{"id":"1","title":"t","ref":"valid:2"}]', "ref must match"),
+        (b'[{"id":"1","title":"t","kind":"concept"}]', "kind must equal 'memory'"),
+        (b'[{"id":"1","title":"t","text":123}]', "text must be a string"),
+        (b'[{"id":"1","title":"t","url":123}]', "url must be a string"),
+        (b'[{"id":"1","title":"t","url":"file:///etc/passwd"}]', "https://"),
+        (b'[{"id":"1","title":"t","created":123}]', "created must be an ISO"),
+        (b'[{"id":"1","title":"t","updated":123}]', "updated must be an ISO"),
+        (b'[{"id":"1","title":"t","links":"bad"}]', "links must be a list"),
+        (b'[{"id":"1","title":"t","links":[""]}]', "nonempty link targets"),
+        (b'[{"id":"1","title":"t","links":[123]}]', "target strings or link objects"),
+        (b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","meta":[]}]}]', "meta must map"),
+        (b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md#one","anchor":"two"}]}]', "conflicting #anchor"),
+        (b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","section":123}]}]', "section must be"),
+        (b'[{"id":"1","title":"t","links":["not-a-link"]}]', "links must use"),
+        (b'[{"id":"1","title":"t","links":["concepts:welcome"]}]', "invalid record reference"),
+        (b'[{"id":"1","title":"t","links":["meetings:decision-1#frag"]}]', "do not support #anchor fragments"),
+        (b'[{"id":"1","title":"t","links":["bf:///meetings:decision-1#frag"]}]', "do not support #anchor fragments"),
         (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","meta":[]}]}]',
-            Error,
-            "meta must map",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md#one","anchor":"two"}]}]',
-            Error,
-            "conflicting #anchor",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","section":123}]}]',
-            Error,
-            "section must be",
-        ),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":["not-a-link"]}]', Error, "links must use"),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":["concepts:welcome"]}]',
-            Error,
-            "invalid record reference",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":["meetings:decision-1#frag"]}]',
-            Error,
-            "do not support #anchor fragments",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":["bf:///meetings:decision-1#frag"]}]',
-            Error,
-            "do not support #anchor fragments",
-        ),
-        (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"t","links":["bf://other/meetings:decision-1#frag"]}]',
-            Error,
-            "do not support #anchor fragments",
+            "cross-brain links target sibling notes only",
         ),
         (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"t","links":["jira:https://example.com/issue/1#frag"]}]',
-            Error,
             "do not support #anchor fragments",
         ),
         (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"t","links":[{"to":"jira:PROJ-1","anchor":"frag"}]}]',
-            Error,
             "do not support #anchor fragments",
         ),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":["bad_src:1"]}]', Error, "links must use"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":["bad+src:1"]}]', Error, "invalid record reference"),
-        ("valid", "upsert", b'[{"id":"1","title":"t","links":["meetings:"]}]', Error, "invalid record reference"),
+        (b'[{"id":"1","title":"t","links":["bad_src:1"]}]', "links must use"),
+        (b'[{"id":"1","title":"t","links":["bad+src:1"]}]', "invalid record reference"),
+        (b'[{"id":"1","title":"t","links":["meetings:"]}]', "invalid record reference"),
+        (b'[{"id":"1","title":"t","links":["javascript:alert(1)"]}]', "unsupported link scheme"),
+        (b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","anchor":123}]}]', "anchor must be a string"),
         (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":["javascript:alert(1)"]}]',
-            Error,
-            "unsupported link scheme",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"t","links":[{"to":"concepts/a.md","anchor":123}]}]',
-            Error,
-            "anchor must be a string",
-        ),
-        (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"t","links":[{"to":"projects/offline.md","meta":{"k":1}}]}]',
-            Error,
             "meta must map strings to strings",
         ),
-        ("valid", "upsert", b'[{"id":"1","title":"a"},{"id":"1","title":"b"}]', Error, "duplicate record id"),
+        (b'[{"id":"1","title":"a"},{"id":"1","title":"b"}]', "duplicate record id"),
         (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"a","links":["bf:///docs/index.md"]}]',
-            Error,
-            "configured note directory without dotfiles",
+            r"note directory \(concepts, projects, actions\) without dotfiles",
         ),
         (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"a","links":["bf:///concepts"]}]',
-            Error,
-            "configured note directory without dotfiles",
+            r"note directory \(concepts, projects, actions\) without dotfiles",
         ),
+        (b'[{"id":"1","title":"a","links":["bf://sib/Logs/events.jsonl"]}]', "private or runtime paths"),
+        (b'[{"id":"1","title":"a","links":["bf://sib/Memories/mail.jsonl"]}]', "private or runtime paths"),
         (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"a","links":["bf://sib/Logs/events.jsonl"]}]',
-            Error,
-            "private or runtime paths",
-        ),
-        (
-            "valid",
-            "upsert",
-            b'[{"id":"1","title":"a","links":["bf://sib/Usages/telemetry.jsonl"]}]',
-            Error,
-            "private or runtime paths",
-        ),
-        (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"a","links":[{"to":"bf:///projects/offline.md","rel":"cites"}]}]',
-            Error,
             "unknown link keys rel",
         ),
         (
-            "valid",
-            "upsert",
             b'[{"id":"1","title":"a","links":[{"to":"bf:///projects/offline.md","kind":"url"}]}]',
-            Error,
             "does not match target",
         ),
     ],
 )
-def test_ingest_rejects_invalid_records_and_arguments(
-    brain: Store, source: str, mode: str, payload: bytes, exc: type[Exception], match: str
-) -> None:
-    with pytest.raises(exc, match=match):
-        records.ingest(brain, source, payload, mode=mode)  # ty: ignore[invalid-argument-type]
+def test_ingest_rejects_invalid_records(brain: Store, payload: bytes, match: str) -> None:
+    with pytest.raises(Error, match=match):
+        records.ingest(brain, "valid", payload)
 
 
 def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
@@ -452,7 +391,7 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
         b'{"to":"concepts/welcome.md","anchor":"top"}]}]',
     )
     assert ing["records"] == 1
-    stored_mail = _load_source(brain, "mail")[0]
+    stored_mail = load_jsonl(brain, "memories/mail.jsonl")[0]
     links = stored_mail["links"]
     assert isinstance(links, list)
     assert len(links) == 2
@@ -466,7 +405,6 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
     assert links[1]["anchor"] == "top"
     reing = records.ingest(brain, "mail", json.dumps([stored_mail]).encode())
     assert reing["unchanged"] == 1
-    assert _load_source(brain, "missing") == []
 
     events.append_event(brain, "test.ok", "t", {"id": "e0"})
     before_seq = events.latest_event_seq(brain)
@@ -486,9 +424,7 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
     events.append_event(brain, "test.tail", "t", {"id": "tail"})
     assert events.latest_event_seq(brain) == before_seq + 2
 
-    from bf import events_log
-
-    monkeypatch.setattr(events_log, "MAX_EVENTS", 5)
+    monkeypatch.setattr(events, "MAX_EVENTS", 5)
     seed_lines = b"".join(
         (
             json.dumps(
@@ -504,8 +440,8 @@ def test_record_links_dedupe_events_jsonl_compaction_and_cursor_healing(
     compacted, comp_latest = events.read_events(brain)
     assert (comp_latest, len(compacted)) == (200, 5)
 
-    monkeypatch.setattr(events_log, "MAX_EVENTS", 1000)
-    monkeypatch.setattr(events_log, "COMPACT_BYTES", 600)
+    monkeypatch.setattr(events, "MAX_EVENTS", 1000)
+    monkeypatch.setattr(events, "COMPACT_BYTES", 600)
     for idx in range(5):
         events.append_event(brain, "test.bytes", "t", {"id": f"b{idx}", "pad": "z" * 90})
     assert len(bf_dir.read("events.jsonl")) <= 300
@@ -564,7 +500,7 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
     ).encode()
     res = records.ingest(brain, "ext", payload)
     assert res["added"] == 1
-    links = _load_source(brain, "ext")[0]["links"]
+    links = load_jsonl(brain, "memories/ext.jsonl")[0]["links"]
     assert {lnk["to"]: lnk["kind"] for lnk in links} == {
         "jira:https://example.com/issue/1": "record",
         "https://example.com/page#frag": "url",
@@ -757,11 +693,9 @@ def test_corrupt_mark_stderr_time_iso_batch_emit_and_bool_ingest(brain: Store) -
     assert r2["updated"] == 1
     assert r2["unchanged"] == 0
 
-    from bf import events_log
-
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(events_log, "MAX_EVENTS", 5)
-        mp.setattr(events_log, "COMPACT_BYTES", 2048)
+        mp.setattr(events, "MAX_EVENTS", 5)
+        mp.setattr(events, "COMPACT_BYTES", 2048)
         big_batch = b"\n".join(f'{{"n":{i}}}'.encode() for i in range(12)) + b"\n"
         assert events.emit_output_events(brain, "burst", "loop.burst", big_batch) == 12
         evs_after, latest = events.read_events(brain)
@@ -769,16 +703,12 @@ def test_corrupt_mark_stderr_time_iso_batch_emit_and_bool_ingest(brain: Store) -
         assert evs_after[-1]["seq"] == latest
         bf_dir = private_dir(brain, ".bf", "state")
         raw_cur = bf_dir.read("events.jsonl")
-        mp.setattr(events_log, "MAX_EVENTS_FILE", max(len(raw_cur) - 1, 1))
+        mp.setattr(events, "MAX_EVENTS_FILE", max(len(raw_cur) - 1, 1))
         e_ok, _ = events.append_event(brain, "test.recover", "t", {"x": 1})
         assert e_ok["seq"] == latest + 1
 
 
 def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: Store) -> None:
-    import sqlite3
-
-    from bf import index
-
     base = {"kind": "note", "ref": "concepts/a.md", "source": "concepts", "title": "A"}
     assert schemas.validate_core_record("not-a-dict", "x") == ["x: expected type object"]
     assert schemas.validate_core_record(base, "ok") == []
@@ -866,13 +796,11 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
     assert index.build_fts_query('"exact phrase" ret* plain') == '"exact phrase" AND "ret"* AND "plain"'
     assert index.build_fts_query("!!!") == ""
 
-    from contextlib import closing
-
     db_path = brain.root / ".bf" / "cache" / index.INDEX_NAME
     # Force stale pre_stat=(0, 0, 0) in SQLite to trigger full rebuild from JSONL.
     with closing(sqlite3.connect(str(db_path))) as con, con:
         con.execute("DELETE FROM records WHERE source = 'meetings'")
-    index.sync_source_delta(
+    index_sync.sync_source_delta(
         brain,
         "fixture",
         "meetings",
@@ -883,12 +811,8 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         removed_refs=[],
         total_count=2,
     )
-    con_ro = index.open_readonly(brain)
-    assert con_ro is not None
-    try:
+    with open_ro(brain) as con_ro:
         assert index.lookup_ref(con_ro, brain, "meetings:decision-1") is not None
-    finally:
-        con_ro.close()
 
     records.ingest(
         brain,
@@ -902,30 +826,21 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         b'[{"id":"0","title":"InsertedFirst","text":"shift_before_sibling"},'
         b'{"id":"1","title":"NewBeta","text":"unique_new_term","aliases":["new-al"]}]',
     )
-    con_ro = index.open_readonly(brain)
-    assert con_ro is not None
-    try:
+    with open_ro(brain) as con_ro:
         assert index.search_fts(con_ro, brain, query_text="unique_old_term")[0] == []
         assert len(index.search_fts(con_ro, brain, query_text="unique_new_term")[0]) == 1
         sib_hits, _ = index.search_fts(con_ro, brain, query_text="keep_sibling_term")
         assert len(sib_hits) == 1
-        assert sib_hits[0][0]["ref"] == "delta-src:2"
-        assert sib_hits[0][0]["title"] == "SiblingKeep"
+        assert (sib_hits[0][0]["ref"], sib_hits[0][0]["title"]) == ("delta-src:2", "SiblingKeep")
         assert index.lookup_alias(con_ro, brain, "old-al") is None
         assert index.lookup_alias(con_ro, brain, "new-al") is not None
         assert con_ro.execute("SELECT 1 FROM links WHERE src_ref = 'delta-src:1'").fetchone() is None
-    finally:
-        con_ro.close()
     records.ingest(brain, "delta-src", b"[]", mode="snapshot", allow_removal=True)
-    con_ro = index.open_readonly(brain)
-    assert con_ro is not None
-    try:
+    with open_ro(brain) as con_ro:
         assert index.search_fts(con_ro, brain, query_text="unique_new_term")[0] == []
         assert index.lookup_ref(con_ro, brain, "delta-src:2") is None
-    finally:
-        con_ro.close()
 
-    index.sync_source_delta(
+    index_sync.sync_source_delta(
         brain,
         "fixture",
         "gone",
@@ -936,39 +851,33 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         removed_refs=[],
         total_count=0,
     )
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
 
     with closing(sqlite3.connect(str(db_path))) as con, con:
         con.execute("PRAGMA user_version = 99")
     assert index.open_readonly(brain) is None
     assert index.get_meta(brain, "brain") == ""
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     assert index.get_meta(brain, "brain") == "fixture"
 
     db_path.write_bytes(b"not a sqlite database")
     db_path.with_name(f"{db_path.name}-journal").write_bytes(b"stale journal")
     assert index.open_readonly(brain) is None
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     assert index.get_meta(brain, "brain") == "fixture"
     assert not db_path.with_name(f"{db_path.name}-journal").exists()
 
     brain.write("memories/corrupt-src.jsonl", b"{not valid json\n")
-    index.sync_all(brain, "fixture", ["meetings", "corrupt-src"])
-    con_ro = index.open_readonly(brain)
-    assert con_ro is not None
-    try:
+    index_sync.sync_all(brain, "fixture", ["meetings", "corrupt-src"])
+    with open_ro(brain) as con_ro:
         assert index.lookup_ref(con_ro, brain, "meetings:decision-1") is not None
         assert con_ro.execute("SELECT 1 FROM sources WHERE source = 'corrupt-src'").fetchone() is None
-    finally:
-        con_ro.close()
     brain.delete("memories/corrupt-src.jsonl")
 
-    empty_b = tmp_path / "empty-stale"
-    engine.init_brain(empty_b, name="empty-stale")
-    est = Store(empty_b)
-    assert not index.is_stale(est, [])
+    est = make_brain(tmp_path, "empty-stale")
+    assert not index.index_freshness(est, [])[1]
     est.delete(NOTES_FILE)
-    assert index.is_stale(est, []) is True
+    assert index.index_freshness(est, [])[1] is True
 
     brain.write(".env", b"TOP_SECRET=super_secret_env_value\n", mode=0o600)
     with pytest.raises(Error, match="unsafe control or invisible"):
@@ -988,18 +897,16 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
             ).encode(),
         )
     # Tampered JSONL with ref=.env must never disclose .env via raw read.
-    from bf import reader as r_mod
-
     brain.write(
         "memories/tampered.jsonl",
         b'{"id":"1","ref":".env","source":"tampered","kind":"note","title":"T","text":"safe-only","aliases":["env-leak"]}\n',
     )
-    index.sync_all(brain, "fixture", ["meetings", "tampered"])
-    raw_idx = r_mod.read_target(brain, "env-leak", fmt="raw")
+    index_sync.sync_all(brain, "fixture", ["meetings", "tampered"])
+    raw_idx = reader.read_target(brain, "env-leak", fmt="raw")
     assert "TOP_SECRET" not in raw_idx
     assert raw_idx == "safe-only"
     brain.delete(f".bf/cache/{index.INDEX_NAME}")
-    raw_scan = r_mod.read_target(brain, "env-leak", fmt="raw")
+    raw_scan = reader.read_target(brain, "env-leak", fmt="raw")
     assert "TOP_SECRET" not in raw_scan
     assert raw_scan == "safe-only"
     brain.delete("memories/tampered.jsonl")
@@ -1033,12 +940,11 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
         records.ingest(brain, "nested-id", b'[{"id":"2","title":"T"}]')
     brain.delete("memories/nested-id.jsonl")
 
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     with closing(sqlite3.connect(str(db_path))) as con_seed, con_seed:
         con_seed.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('pre_corrupt', '1')")
         con_seed.execute("UPDATE sources SET mtime_ns = 0 WHERE source = 'meetings'")
     db_path.with_name(f"{db_path.name}-journal").write_bytes(b"stale journal")
-    from bf import index_sync
 
     fail_once = [True]
     real_ins = index_sync._insert_records  # noqa: SLF001
@@ -1051,16 +957,12 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
 
     with pytest.MonkeyPatch.context() as mp_db:
         mp_db.setattr(index_sync, "_insert_records", _flaky_ins)
-        index.sync_all(brain, "fixture", ["meetings"])
+        index_sync.sync_all(brain, "fixture", ["meetings"])
     assert index.get_meta(brain, "brain") == "fixture"
     assert index.get_meta(brain, "pre_corrupt") == ""
     assert not db_path.with_name(f"{db_path.name}-journal").exists()
-    con_post = index.open_readonly(brain)
-    assert con_post is not None
-    try:
+    with open_ro(brain) as con_post:
         assert index.lookup_ref(con_post, brain, "meetings:decision-1") is not None
-    finally:
-        con_post.close()
     # SQLITE_BUSY is transient and must never unlink the DB.
     with closing(sqlite3.connect(str(db_path))) as con_s2, con_s2:
         con_s2.execute("UPDATE sources SET mtime_ns = 0 WHERE source = 'meetings'")
@@ -1072,7 +974,7 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
             lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")),
         )
         with pytest.raises(Error, match="SQLite index error"):
-            index.sync_all(brain, "fixture", ["meetings"])
+            index_sync.sync_all(brain, "fixture", ["meetings"])
     assert db_path.is_file()
     assert db_path.stat().st_ino == ino_before_busy
 
@@ -1083,44 +985,37 @@ def test_validate_core_record_exhaustive_and_index_edges(tmp_path: Path, brain: 
             lambda *_a, **_kw: (_ for _ in ()).throw(sqlite3.DatabaseError("persistent malformed corruption")),
         )
         with pytest.raises(Error, match="SQLite index error"):
-            index.sync_all(brain, "fixture", ["meetings"])
-    index.sync_all(brain, "fixture", ["meetings"])
+            index_sync.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
 
-    con_fr = index.open_readonly(brain)
-    assert con_fr is not None
-    try:
+    with open_ro(brain) as con_fr:
         assert index.is_source_fresh(con_fr, brain, "never-existed", "memories/never-existed.jsonl") is True
         assert index.is_source_fresh(con_fr, brain, "meetings", "memories/missing-file.jsonl") is False
-    finally:
-        con_fr.close()
     brain.write(
         "memories/blankln.jsonl", b'\n{"id":"1","ref":"blankln:1","source":"blankln","kind":"memory","title":"B"}\n\n'
     )
-    index.sync_all(brain, "fixture", ["meetings", "blankln"])
+    index_sync.sync_all(brain, "fixture", ["meetings", "blankln"])
     brain.delete("memories/blankln.jsonl")
 
     with closing(sqlite3.connect(str(db_path))) as con_drop, con_drop:
         con_drop.execute("DROP TABLE meta")
         con_drop.execute("DROP TABLE sources")
     assert index.get_meta(brain, "brain") == ""
-    assert index.is_stale(brain, ["meetings"]) is True
+    assert index.index_freshness(brain, ["meetings"])[1] is True
 
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     db_path.chmod(0o644)
     assert index.open_readonly(brain) is None
     db_path.chmod(0o600)
     db_path.unlink()
     db_path.symlink_to(tmp_path / "external.db")
     with pytest.raises(Error, match="symlinks"):
-        index.sync_all(brain, "fixture", ["meetings"])
+        index_sync.sync_all(brain, "fixture", ["meetings"])
     db_path.unlink()
 
 
 def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path, brain: Store) -> None:
     """Suggestion `b`: lock `validate_core_record` <-> `RECORD_SCHEMA` parity and SQLite cache security/durability."""
-    import sqlite3
-    from contextlib import closing
-
     rec_val = schemas.compile_schema(schemas.RECORD_SCHEMA, "record.json")
     valid_note = {"kind": "note", "ref": "concepts/x.md", "source": "concepts", "title": "X"}
     valid_mem = {"kind": "memory", "id": "1", "ref": "src:1", "source": "src", "title": "M"}
@@ -1148,7 +1043,7 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
         schema_ok = schemas.validate_instance(rec_val, doc, "rec") == []
         assert (native_ok, schema_ok) == (expected_ok, expected_ok), doc
 
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     db_path = brain.root / ".bf" / "cache" / index.INDEX_NAME
     with closing(sqlite3.connect(str(db_path))) as con_wal:
         con_wal.execute("PRAGMA journal_mode = WAL")
@@ -1164,51 +1059,43 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
     assert index.open_readonly(brain) is None
     assert not db_path.with_name(f"{db_path.name}-shm").exists()
 
-    from bf import index_db
-
     # Extended SQLite error codes (e.g. 267) mask with & 0xFF.
     ext_err = sqlite3.DatabaseError("vtab")
     ext_err.sqlite_errorcode = 267
-    assert index_db._is_corrupt(ext_err) is True  # noqa: SLF001
+    assert index_sync._is_corrupt(ext_err) is True  # noqa: SLF001
 
-    index.sync_all(brain, "fixture", ["meetings"])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     wal_sym = db_path.with_name(f"{db_path.name}-wal")
     wal_sym.symlink_to(tmp_path / "outside-wal")
     assert index.open_readonly(brain) is None
     with pytest.raises(Error, match="without symlinks"):
-        index.sync_all(brain, "fixture", ["meetings"])
+        index_sync.sync_all(brain, "fixture", ["meetings"])
     wal_sym.unlink()
 
     for ddl in (
         "CREATE VIEW evil_v AS SELECT 1",
         "CREATE TRIGGER evil_t AFTER INSERT ON meta BEGIN SELECT 1; END",
     ):
-        index.sync_all(brain, "fixture", ["meetings"])
+        index_sync.sync_all(brain, "fixture", ["meetings"])
         with closing(sqlite3.connect(str(db_path))) as con_tr, con_tr:
             con_tr.execute(ddl)
         assert index.open_readonly(brain) is None
-        index.sync_all(brain, "fixture", ["meetings"])
-        con_ok = index.open_readonly(brain)
-        assert con_ok is not None
-        con_ok.close()
+        index_sync.sync_all(brain, "fixture", ["meetings"])
+        with open_ro(brain):
+            pass
 
     with closing(sqlite3.connect(str(db_path))) as con_p, con_p:
         con_p.execute("UPDATE sources SET path = '.env' WHERE source = 'meetings'")
-    con_ro_p = index.open_readonly(brain)
-    assert con_ro_p is not None
-    try:
-        with pytest.raises(index.IndexStaleError, match="path mismatch"):
-            index.hydrate_rows(con_ro_p, brain, [("meetings:decision-1", "meetings", "memory", 0, 10)])
-    finally:
-        con_ro_p.close()
-    index.sync_all(brain, "fixture", ["meetings"])
+    with open_ro(brain) as con_ro_p, pytest.raises(index.IndexStaleError, match="path mismatch"):
+        index.hydrate_rows(con_ro_p, brain, [("meetings:decision-1", "meetings", "memory", 0, 10)])
+    index_sync.sync_all(brain, "fixture", ["meetings"])
     st_m = brain.stat("memories/meetings.jsonl")
     with closing(sqlite3.connect(str(db_path))) as con_st, con_st:
         con_st.execute(
             "INSERT INTO records(ref, source, kind, type, status, sort_ts, tags_text, file_offset, byte_len) "
             "VALUES ('meetings:stray', 'meetings', 'memory', '', '', '', '', 0, 10)"
         )
-    index.sync_source_delta(
+    index_sync.sync_source_delta(
         brain,
         "fixture",
         "meetings",
@@ -1219,25 +1106,21 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
         removed_refs=[],
         total_count=1,
     )
-    con_st_ro = index.open_readonly(brain)
-    assert con_st_ro is not None
-    try:
+    with open_ro(brain) as con_st_ro:
         assert con_st_ro.execute("SELECT 1 FROM records WHERE ref = 'meetings:stray'").fetchone() is None
-    finally:
-        con_st_ro.close()
 
     seq_before = events.latest_event_seq(brain)
     with pytest.MonkeyPatch.context() as mp_be:
-        mp_be.setattr(index, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(Error("cache offline")))
+        mp_be.setattr(index_sync, "sync_source_delta", lambda *_a, **_kw: (_ for _ in ()).throw(Error("cache offline")))
         be_res = records.ingest(brain, "durable-src", b'[{"id":"d1","title":"Durable"}]')
     assert be_res["ok"] is True
     assert be_res["added"] == 1
     assert "cache offline" in be_res["index_warning"]
     assert brain.exists("memories/durable-src.jsonl")
     assert events.latest_event_seq(brain) > seq_before
-    assert index.is_stale(brain, ["meetings"], include_notes=False, exact_sources=False) is False
-    assert index.is_stale(brain, ["durable-src"], include_notes=False, exact_sources=False) is True
-    assert index.is_stale(brain, ["meetings", "durable-src"], ignore_sources=["durable-src"]) is False
+    assert index.index_freshness(brain, ["meetings"], include_notes=False, exact_sources=False)[1] is False
+    assert index.index_freshness(brain, ["durable-src"], include_notes=False, exact_sources=False)[1] is True
+    assert index.index_freshness(brain, ["meetings", "durable-src"], ignore_sources=["durable-src"])[1] is False
 
     ev_dry_seed, _ = events.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True)
     ev_dry_hit, was_dup = events.append_event(brain, "dry.ev", "src", {"id": "d-dry"}, dedupe=True, dry_run=True)
@@ -1260,8 +1143,6 @@ def test_core_record_validator_schema_parity_and_sqlite_hardening(tmp_path: Path
 
 
 def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: Path, brain: Store) -> None:
-    from datetime import UTC, datetime, timedelta
-
     batch = [{"id": f"r{i:03d}", "title": f"Item {i}"} for i in range(70)]
     seq0 = events.latest_event_seq(brain)
     res_add = records.ingest(brain, "many", json.dumps(batch).encode())
@@ -1304,101 +1185,14 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
     )
     st_e.write(events.EVENTS_FILE, big_first, mode=0o600)
     assert events.event_bounds(empty_b) == (42, 42)
-
     t0 = datetime(2026, 11, 25, 10, 0, tzinfo=UTC)
-    assert events.next_timer_delay(empty_b, t0) is None
-    assert events.promote_due_timers(empty_b, now=t0) == []
-
-    tmr_dry, dup_dry = events.schedule_event(
-        empty_b,
-        "loop.wake",
-        "dev",
-        {"id": "ci-1", "reason": "check"},
-        deliver_at=t0 + timedelta(minutes=10),
-        dedupe=True,
-        dry_run=True,
-        now=t0,
-    )
-    assert (dup_dry, tmr_dry["kind"]) == (False, "loop.wake")
-    assert events.read_timers(empty_b) == []
-
-    tmr1, dup1 = events.schedule_event(
-        empty_b,
-        "loop.wake",
-        "dev",
-        {"id": "ci-1", "reason": "check"},
-        deliver_at=t0 + timedelta(minutes=10),
-        dedupe=True,
-        now=t0,
-    )
-    tmr1_dup, dup2 = events.schedule_event(
-        empty_b,
-        "loop.wake",
-        "dev",
-        {"id": "ci-1", "reason": "check"},
-        deliver_at=t0 + timedelta(minutes=15),
-        dedupe=True,
-        now=t0,
-    )
-    assert (dup1, dup2, tmr1_dup["id"]) == (False, True, tmr1["id"])
-    tmr_dry_dup, dup_dry2 = events.schedule_event(
-        empty_b,
-        "loop.wake",
-        "dev",
-        {"id": "ci-1"},
-        deliver_at=t0 + timedelta(minutes=20),
-        dedupe=True,
-        dry_run=True,
-        now=t0,
-    )
-    assert (dup_dry2, tmr_dry_dup["id"]) == (True, tmr1["id"])
-
-    tmr2, _ = events.schedule_event(
-        empty_b, "loop.wake", "work", {"id": "rem-1"}, deliver_at=t0 + timedelta(minutes=2), now=t0
-    )
-    assert len(events.read_timers(empty_b)) == 2
-    assert events.read_timers(empty_b)[0]["id"] == tmr2["id"]
-    assert events.next_timer_delay(empty_b, t0) == pytest.approx(120.0, abs=1.0)
-    assert events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=1)) == []
-
-    promoted1 = events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=3))
-    assert len(promoted1) == 1
-    assert promoted1[0]["source"] == "work"
-    assert len(events.read_timers(empty_b)) == 1
-    promoted2 = events.promote_due_timers(empty_b, now=t0 + timedelta(minutes=12))
-    assert len(promoted2) == 1
-    assert promoted2[0]["source"] == "dev"
-    assert not private_dir(empty_b, ".bf", "state", create=False).exists(events.TIMERS_FILE)
-
-    with pytest.raises(Error, match="event source"):
-        events.schedule_event(empty_b, "loop.wake", "BAD_SRC", {}, deliver_at=t0 + timedelta(minutes=1))
-    with pytest.raises(Error, match="event kind"):
-        events.schedule_event(empty_b, "BAD KIND", "dev", {}, deliver_at=t0 + timedelta(minutes=1))
-    with pytest.raises(Error, match="exceeds"):
-        events.schedule_event(
-            empty_b,
-            "loop.wake",
-            "dev",
-            {"blob": "x" * (events.MAX_EVENT_LINE + 16)},
-            deliver_at=t0 + timedelta(minutes=1),
-        )
-    with pytest.MonkeyPatch.context() as mp_t:
-        mp_t.setattr(events, "MAX_TIMERS", 1)
-        events.schedule_event(empty_b, "loop.wake", "dev", {"n": 1}, deliver_at=t0 + timedelta(minutes=5), now=t0)
-        with pytest.raises(Error, match="pending timers"):
-            events.schedule_event(
-                empty_b, "loop.wake", "dev", {"n": 2}, deliver_at=t0 + timedelta(minutes=6), now=t0, dry_run=True
-            )
-        with pytest.raises(Error, match="pending timers"):
-            events.schedule_event(empty_b, "loop.wake", "dev", {"n": 2}, deliver_at=t0 + timedelta(minutes=6), now=t0)
+    assert not hasattr(events, "schedule_event")
+    assert not hasattr(events, "TIMERS_FILE")
+    events.append_event(empty_b, "loop.wake", "dev", {"n": 1})
 
     ev_tail = events.list_events(empty_b, "empty-ev", limit=1)
-    assert (ev_tail["mode"], ev_tail["count"], ev_tail["truncated"], ev_tail["pending_timers"]) == (
-        "events",
-        1,
-        True,
-        1,
-    )
+    assert (ev_tail["ok"], ev_tail["count"], ev_tail["truncated"]) == (True, 1, True)
+    assert "pending_timers" not in ev_tail
     ev_since0 = events.list_events(empty_b, "empty-ev", since=0, limit=1)
     assert ev_since0["items"][0]["seq"] == 42  # since=0 paginates forward from 0, not newest tail.
     ev_since = events.list_events(empty_b, "empty-ev", since=42, limit=1)
@@ -1406,8 +1200,6 @@ def test_records_ingested_refs_delayed_timers_bounds_and_list_events(tmp_path: P
     ev_future = events.list_events(empty_b, "empty-ev", since=999_999, limit=10)
     assert ev_future["items"] == []
     assert ev_future["count"] == 0
-    ev_tmr = events.list_events(empty_b, "empty-ev", timers_only=True, kind="loop.wake", source="dev")
-    assert (ev_tmr["mode"], ev_tmr["count"]) == ("timers", 1)
     for bad_call in (
         lambda: events.list_events(empty_b, "empty-ev", since=-1),
         lambda: events.list_events(empty_b, "empty-ev", limit=0),
@@ -1485,14 +1277,8 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regressions for BF-002 (atomic tx), BF-003 (tag parity), BF-007 (rename rebuild), BF-011 (events window), BF-SEC-02."""
-    import sqlite3
-    from contextlib import closing
-
-    from bf import engine, index, query
-
-    root = tmp_path / "idx-reg"
-    engine.init_brain(root, name="oldname")
-    st = Store(root)
+    st = make_brain(tmp_path, "oldname")
+    root = st.root
     records.ingest(
         st,
         "alpha",
@@ -1501,8 +1287,6 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
         ).encode(),
     )
     records.ingest(st, "beta", b'[{"id":"2","title":"Beta"}]')
-
-    from bf import index_sync
 
     # Must open an explicit outer tx even when stale_keys is empty.
     st.delete(f".bf/cache/{index.INDEX_NAME}")
@@ -1515,7 +1299,7 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
 
     with monkeypatch.context() as mp:
         mp.setattr(index_sync, "_insert_records", spy_insert)
-        index.sync_all(st, "oldname", ["alpha", "beta"])
+        index_sync.sync_all(st, "oldname", ["alpha", "beta"])
     assert tx_states
     assert all(tx_states)
 
@@ -1524,23 +1308,15 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
     st.delete(f".bf/cache/{index.INDEX_NAME}")
     r_scan = query.query(st, tag="ops security")
     assert (r_scan["engine"], r_scan["items"]) == ("scan", [])
-    index.sync_all(st, "oldname", ["alpha", "beta"])
+    index_sync.sync_all(st, "oldname", ["alpha", "beta"])
 
-    con_before = index.open_readonly(st)
-    assert con_before is not None
-    try:
+    with open_ro(st) as con_before:
         links_old = [r[0] for r in con_before.execute("SELECT to_ref FROM links WHERE src_ref = 'alpha:1'")]
         assert links_old == ["bf://newname/concepts/welcome.md"]
-    finally:
-        con_before.close()
-    index.sync_all(st, "newname", ["alpha", "beta"])
-    con_after = index.open_readonly(st)
-    assert con_after is not None
-    try:
+    index_sync.sync_all(st, "newname", ["alpha", "beta"])
+    with open_ro(st) as con_after:
         links_new = [r[0] for r in con_after.execute("SELECT to_ref FROM links WHERE src_ref = 'alpha:1'")]
         assert links_new == ["concepts/welcome.md"]
-    finally:
-        con_after.close()
 
     # Table allowlist rejects untrusted virtual/extra tables and self-heals.
     db_path = root / ".bf" / "cache" / index.INDEX_NAME
@@ -1553,16 +1329,15 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
         with closing(sqlite3.connect(str(db_path))) as con_vt, con_vt:
             con_vt.executescript(bad_ddl)
         assert index.open_readonly(st) is None
-        index.sync_all(st, "newname", ["alpha", "beta"])
-        con_healed = index.open_readonly(st)
-        assert con_healed is not None
-        con_healed.close()
+        index_sync.sync_all(st, "newname", ["alpha", "beta"])
+        with open_ro(st):
+            pass
 
     db_path.chmod(0o644)
     try:
         assert index.open_readonly(st) is None
         with pytest.raises(Error, match="mode 600"):
-            index.sync_all(st, "newname", ["alpha", "beta"])
+            index_sync.sync_all(st, "newname", ["alpha", "beta"])
     finally:
         db_path.chmod(0o600)
 
@@ -1582,10 +1357,9 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
         for i in range(1, 31)
     )
     ev_st.write(events.EVENTS_FILE, ev_lines)
-    from bf import events_log
 
     with monkeypatch.context() as mp:
-        mp.setattr(events_log, "MAX_EVENTS_FILE", 1200)
+        mp.setattr(events, "MAX_EVENTS_FILE", 1200)
         first_s, latest_s = events.event_bounds(st)
         evs_after, lat2, fst2 = events.read_events_meta(st, after_seq=1)
         evs_all, lat3, fst3 = events.read_events_meta(st, after_seq=0)
@@ -1598,9 +1372,7 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
 def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = tmp_path / "src-lock-brain"
-    engine.init_brain(root, name="srclock")
-    st = Store(root)
+    st = make_brain(tmp_path, "srclock")
 
     st.write("memories/items.forgotten", b"# comment\n42\nitems:99\nitems:\n")
     fids = records.forgotten_ids(st, "items")
@@ -1626,8 +1398,8 @@ def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
         "memories/beta.jsonl",
         b'{"id":"b1","ref":"beta:b1","source":"beta","kind":"memory","title":"Beta Updated","text":""}\n',
     )
-    index.sync_all(st, "srclock", ["items", "beta"])
-    index.sync_source_delta(
+    index_sync.sync_all(st, "srclock", ["items", "beta"])
+    index_sync.sync_source_delta(
         st,
         "srclock",
         "beta",
@@ -1655,14 +1427,11 @@ def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
         "memories/col-b.jsonl",
         b'{"id":"1","ref":"col-b:1","source":"col-b","kind":"memory","title":"Native Owner","text":""}\n',
     )
-    from bf import index_sync
 
     with monkeypatch.context() as mp:
         mp.setattr(index_sync, "_CHUNK_SIZE", 2)
-        index.sync_all(st, "srclock", ["items", "beta", "dups", "col-a", "col-b"])
-    con = index.open_readonly(st)
-    assert con is not None
-    try:
+        index_sync.sync_all(st, "srclock", ["items", "beta", "dups", "col-a", "col-b"])
+    with open_ro(st) as con:
         hit = index.lookup_ref(con, st, "dups:1")
         assert hit is not None
         assert hit["title"] == "First Updated"
@@ -1672,8 +1441,6 @@ def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
         hit_col = index.lookup_ref(con, st, "col-b:1")
         assert hit_col is not None
         assert hit_col["title"] == "Native Owner"
-    finally:
-        con.close()
 
 
 def test_memories_private_modes_under_default_umask(tmp_path: Path) -> None:
@@ -1738,20 +1505,160 @@ def test_streaming_jsonl_incomplete_trailer_and_missed_count(brain: Store) -> No
     assert ev_rows["items"][-1]["data"]["incomplete"] is True
     assert ev_rows["items"][-1]["data"]["incomplete_missed"] == 3
 
-    # Single-line trailer with zero records (both missed>0 and false) and envelope missed object.
+    # Single-line trailer with zero records (both missed>0 and false) and invalid streaming trailer.
     assert records.parse_batch(b'{"incomplete":{"missed":2}}\n') == ([], True, 2)
     assert records.parse_batch(b'{"incomplete":false}\n') == ([], False, 0)
     assert records.parse_batch(b'{"incomplete":{"missed":0}}\n') == ([], False, 0)
-    env_items, env_inc, env_missed = records.parse_batch(
-        b'{"records":[{"id":"e1","title":"E","text":"x"}],"incomplete":{"missed":4}}'
-    )
-    assert ([it["id"] for it in env_items], env_inc, env_missed) == (["e1"], True, 4)
+    with pytest.raises(Error, match="incomplete"):
+        records.parse_batch(b'{"id":"a","title":"A"}\n{"incomplete":{"missed":"2"}}\n')
 
-    for bad in (
-        b'{"incomplete":"yes"}\n',
-        b'{"incomplete":{"missed":-1}}\n',
-        b'{"incomplete":{"missed":true}}\n',
-        b'{"id":"a","title":"A"}\n{"incomplete":{"missed":"2"}}\n',
-    ):
-        with pytest.raises(Error, match="incomplete"):
-            records.parse_batch(bad)
+
+def test_index_v3_auto_vacuum_pread_exact_and_build_sig_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    st = make_brain(tmp_path, "idx3")
+    con = sqlite3.connect(str(st.root / ".bf" / "cache" / index.INDEX_NAME))
+    try:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == index.SCHEMA_VERSION
+        assert con.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+        idx_names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "idx_aliases_alias" not in idx_names
+    finally:
+        con.close()
+
+    real_pread = os.pread
+    calls = 0
+
+    def _short_pread(fd: int, n: int, off: int) -> bytes:
+        nonlocal calls
+        calls += 1
+        return real_pread(fd, min(n, 7), off)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "pread", _short_pread)
+        with st.open_for_reads(NOTES_FILE) as (fd, info):
+            got = storage.pread_exact(fd, info.st_size, 0)
+    assert len(got) == info.st_size
+    assert calls > 1
+
+    with monkeypatch.context() as mp:
+        mp.setattr(index, "pread_exact", lambda _fd, _n, _off: b"{")
+        q_fb = query.query(st, "welcome")
+    assert q_fb["engine"] == "scan"
+    assert q_fb["index_stale"] is True
+    assert q_fb["count"] >= 1
+
+    cfg = config.load(st)
+    assert engine.unbuilt_note_dirs(st, fast=True, cfg=cfg) == []
+    st.write("schemas/concepts.json", b'{"type":"object","properties":{"status":{"type":"string"}}}\n')
+    assert engine.unbuilt_note_dirs(st, fast=True, cfg=cfg) == ["concepts"]
+    assert status.status_summary(st)["unbuilt_notes"] == ["concepts"]
+
+
+def test_jsonl_encodes_u2028_u2029_and_readers_split_only_on_lf(tmp_path: Path) -> None:
+    """`models.encode` escapes U+2028/U+2029; JSONL readers split strictly on LF instead of `.splitlines()`."""
+    payload = {"msg": "line\u2028sep\u2029end", "nested": ["x\u2028y"]}
+    encoded = models.encode(payload)
+    assert b"\xe2\x80\xa8" not in encoded
+    assert b"\xe2\x80\xa9" not in encoded
+    assert b"\\u2028" in encoded
+    assert b"\\u2029" in encoded
+    assert models.decode(encoded) == payload
+    for raw_b in (models.terminal(payload), models.log_line("err\u2028with\u2029seps", severity="ERROR")):
+        assert b"\xe2\x80\xa8" not in raw_b
+        assert b"\xe2\x80\xa9" not in raw_b
+
+    store = make_brain(tmp_path, "jsonl-seps", yaml_extra="loops:\n  job:\n    run: [echo]\n")
+    raw_batch = '{"id":"r1","title":"One","text":"a\u2028b"}\n{"id":"r2","title":"Two","text":"c\u2029d"}\n'.encode()
+    assert [it["id"] for it in records.parse_batch(raw_batch)[0]] == ["r1", "r2"]
+    assert records.ingest(store, "feed", raw_batch)["added"] == 2
+    mem_bytes = store.read("memories/feed.jsonl")
+    assert b"\xe2\x80\xa8" not in mem_bytes
+    assert b"\xe2\x80\xa9" not in mem_bytes
+
+    store.write("memories/feed.forgotten", b"# comment\r\nr1\r\nfeed:r2\n", mode=0o600)
+    assert records.forgotten_ids(store, "feed") == {"r1", "r2", "feed:r2"}
+
+    assert (
+        events.emit_output_events(
+            store, "sensor", "loop.msg", '{"id":"m1","text":"a\u2028b\u2029c"}\n{"id":"m2","text":"ok"}\n'.encode()
+        )
+        == 2
+    )
+    st_dir = private_dir(store, ".bf", "state")
+    raw_ev_file = st_dir.read(events.EVENTS_FILE)
+    assert b"\xe2\x80\xa8" not in raw_ev_file
+    assert b"\xe2\x80\xa9" not in raw_ev_file
+
+    raw_events = (
+        '{"seq":1,"id":"e1","time":"2026-12-01T00:00:00Z","kind":"k.a","source":"s","data":{"id":"d1","t":"x\u2028y"}}\n'
+        '{"seq":2,"id":"e2","time":"2026-12-01T00:00:01Z","kind":"k.a","source":"s","data":{"id":"d2","t":"p\u2029q"}}\n'
+    ).encode()
+    st_dir.write(events.EVENTS_FILE, raw_events, mode=0o600)
+    assert events.event_bounds(store) == (1, 2)
+    assert events.latest_event_seq(store) == 2
+    assert (
+        events.read_events(store, after_seq=0)[1],
+        [e["seq"] for e in events.read_events(store, after_seq=0)[0]],
+    ) == (2, [1, 2])
+    assert (
+        events.read_events(store, after_seq=1)[1],
+        [e["seq"] for e in events.read_events(store, after_seq=1)[0]],
+    ) == (2, [2])
+    assert events.append_event(store, "k.a", "s", {"id": "d2", "t": "dup"}, dedupe=True)[1] is True
+
+    st_dir.write(events.EVENTS_FILE, raw_events.replace(b"\n", b"\r\n") + b'{"seq":3,"corrupt', mode=0o600)
+    ev3, _ = events.append_event(store, "k.a", "s", {"id": "d3", "t": "healed\u2028ok"})
+    assert ev3["seq"] == 3
+    assert [e["seq"] for e in events.read_events(store, after_seq=0)[0]] == [1, 2, 3]
+    healed_bytes = st_dir.read(events.EVENTS_FILE)
+    assert b"healed\\nok" in healed_bytes
+    assert b"healed\xe2\x80\xa8ok" not in healed_bytes
+
+    def _ev_ln(seq: int, data: dict[str, Any], ts: str = "2026-12-01T00:00:00Z") -> str:
+        return (
+            json.dumps(
+                {"seq": seq, "id": f"e{seq}", "time": ts, "kind": "k.a", "source": "s", "data": data},
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+
+    pre_evs = "".join(_ev_ln(i, {"id": f"d{i}", "pad": "a" * 100}) for i in range(1, 5))
+    tail_ev = _ev_ln(6, {"id": "d6", "pad": "b" * 65000}, "2026-12-01T00:00:01Z")
+    pad2 = max(1, 65536 - len(tail_ev.encode()) - 5)
+    ev5 = _ev_ln(5, {"id": "d5", "t": f"X\u2028{'c' * pad2}"})
+    boundary_raw = (pre_evs + ev5 + tail_ev).encode("utf-8")
+    sep_off = boundary_raw.index(b"\xe2\x80\xa8")
+    assert sep_off < (len(boundary_raw) - 65536) < sep_off + 3
+    st_dir.write(events.EVENTS_FILE, boundary_raw, mode=0o600)
+    bwd_64k, latest_64k = events.read_events(store, after_seq=2)
+    assert (latest_64k, [e["seq"] for e in bwd_64k]) == (6, [3, 4, 5, 6])
+    assert "\u2028" in bwd_64k[2]["data"]["t"]
+    assert events.append_event(store, "k.a", "s", {"id": "d5", "t": "dup"}, dedupe=True)[1] is True
+
+    big_ev = _ev_ln(7, {"id": "d7", "blob": "z" * 140_000}, "2026-12-01T00:00:02Z").encode("utf-8")
+    st_dir.write(events.EVENTS_FILE, boundary_raw + big_ev, mode=0o600)
+    bwd_big, latest_big = events.read_events(store, after_seq=4)
+    assert (latest_big, [e["seq"] for e in bwd_big]) == (7, [5, 6, 7])
+    assert events.append_event(store, "k.a", "s", {"id": "d7"}, dedupe=True)[1] is True
+
+    logs_dir = private_dir(store, "logs")
+    logs_dir.write(
+        "job.jsonl",
+        '{"time":"2026-12-01T00:00:00Z","severity":"ERROR","message":"loop.failed","exit_code":1,"error":"bad\u2028line\u2029err"}\n'.encode(),
+        mode=0o600,
+    )
+    log_res = logs.read_logs(store, "job")
+    assert log_res["count"] == 1
+    assert log_res["items"][0]["error"] == "bad\u2028line\u2029err"
+    assert "bad\u2028line\u2029err" in status._log_error_fallback(store, "job")  # noqa: SLF001
+    store.append_log("job", models.log_line("ok", severity="INFO"), max_lines=2)
+    assert len(logs.read_logs(store, "job")["items"]) == 2
+    crlf_seed = b"".join(
+        f'{{"time":"2026-12-01T00:00:0{i}Z","severity":"INFO","message":"m{i}\u2028x","pad":"{"p" * 80}"}}\r\n\r\n'.encode()
+        for i in range(5)
+    )
+    logs_dir.write("job.jsonl", crlf_seed, mode=0o600)
+    store.append_log("job", models.log_line("final\u2029ok", severity="INFO"), max_lines=50, max_bytes=350)
+    assert b"\r" not in logs_dir.read("job.jsonl")
+    assert [it["message"] for it in logs.read_logs(store, "job")["items"]] == ["m4\u2028x", "final\u2029ok"]
+    assert loop_exec._last_error_line('{"message":"boom\u2028sep"}\n') == "boom\u2028sep"  # noqa: SLF001

@@ -40,7 +40,7 @@ Wait+Screen@10s /__M4__/
 Type@0ms `printf '%s\n' '#!/usr/bin/env python3' 'import sys' 'sys.stderr.write("OAuth token expired\n")' 'sys.exit(1)' > sensors/gmail-sync.py && chmod +x sensors/gmail-sync.py && printf '__M''5__\n'`
 Enter
 Wait+Screen@10s /__M5__/
-Type@0ms `printf '%s\n' 'version: 20' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
+Type@0ms `printf '%s\n' 'version: 21' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
 Enter
 Wait+Screen@10s /__M6__/
 Type@0ms `printf '%s\n' '{"id":"brief","title":"Website brief","type":"doc","text":"Add a pricing table before signup.","created":"2026-11-10T09:00:00Z","updated":"2026-11-20T14:00:00Z"}' > ../brief-v2.json && bf build >/dev/null && bf check >/dev/null && printf '__M''7__\n'`

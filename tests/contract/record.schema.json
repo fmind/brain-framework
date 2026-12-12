@@ -20,7 +20,7 @@
         "meta": { "$ref": "#/$defs/Meta" },
         "section": { "maxLength": 256, "type": "string" },
         "to": {
-          "description": "Universal ref: note path, source:id, bf://<brain>/<ref>, or URL.",
+          "description": "Universal ref: note path, source:id, bf://<brain>/<note>, or URL.",
           "maxLength": 8192,
           "minLength": 1,
           "type": "string"
@@ -106,7 +106,8 @@
       "type": "string"
     },
     "review_aliases": {
-      "description": "Set false on hub notes to skip incoming alias matching in bf review.",
+      "default": false,
+      "description": "Set true to opt into incoming alias matching in bf review (default: false).",
       "type": "boolean"
     },
     "sha256": {

@@ -149,5 +149,5 @@ Guides = [
   { "security.md" = "Understand Brain Framework's fail-closed trust boundaries, per-loop secret allowlists, filesystem confinement, untrusted-evidence handling, and resource limits." },
 ]
 Reference = [
-  { "reference.md" = "Fast contract lookup for bf CLI commands, exit codes, brain layout, loop environment variables, security limits, bf.yaml v20, and published JSON Schemas." },
+  { "reference.md" = "Fast contract lookup for bf CLI commands, exit codes, brain layout, loop environment variables, security limits, bf.yaml v21, and published JSON Schemas." },
 ]

@@ -4,43 +4,72 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Iterable
-from contextlib import suppress
+import unicodedata
+from collections.abc import Iterable, Sequence
+from contextlib import closing, suppress
 from typing import Any
 
-from bf import config, engine, index, markdown, models, reader, records, refs
-from bf.index import WORD_RE
-from bf.models import MAX_NOTE, Error, InputError, as_input, clean
-from bf.query_scan import fold_ascii, scan_fallback
-from bf.storage import Store, relative
+from bf import config, engine, index, markdown, models, reader_io, refs
+from bf.index import WORD_RE, QuerySpec
+from bf.models import MAX_NOTE, NOTE_DIRS, NOTES_FILE, Error, InputError, as_input, clean
+from bf.storage import Store, iter_jsonl, memory_file, relative, valid_memory_sources
+
+_MAX_SCOPES = 100
+
+
+def fold_ascii(value: str) -> str:
+    """Fold Latin combining diacritics (`0x0300..0x036F`) while preserving Hangul and Japanese dakuten/handakuten."""
+    stripped = "".join(ch for ch in unicodedata.normalize("NFD", value) if not (0x0300 <= ord(ch) <= 0x036F))
+    return unicodedata.normalize("NFC", stripped).lower()
+
+
+def _find_folded_offset(text: str, needles: Sequence[str], *, folded: str | None = None) -> int:
+    """Find the earliest match of `needles` in `fold_ascii(text)` and map it back to an exact index in `text`."""
+    fld = fold_ascii(text) if folded is None else folded
+    pos = min((p for n in needles if (p := fld.find(n)) >= 0), default=-1)
+    if pos < 0 or len(fld) == len(text):
+        return pos
+    out_idx = 0
+    for src_idx, ch in enumerate(text):
+        if 0x0300 <= ord(ch) <= 0x036F:
+            continue
+        step = len(fold_ascii(ch))
+        if pos < out_idx + step:
+            return src_idx
+        out_idx += step
+    return len(text)
 
 
 def _center_snippet(raw: str, terms: list[str], width: int) -> str:
-    flat = re.sub(r"\s+", " ", raw).strip()
+    flat = unicodedata.normalize("NFC", re.sub(r"\s+", " ", raw).strip())
     if len(flat) <= width:
         return flat
-    if terms:
-        folded = fold_ascii(flat)
-        pos = min((p for t in terms if (p := folded.find(t)) >= 0), default=-1)
-        if pos >= 0:
-            start = 0 if pos <= width // 3 else min(pos - width // 3, len(flat) - width)
-            return flat[start : start + width]
+    if terms and (pos := _find_folded_offset(flat, terms)) >= 0:
+        start = 0 if pos <= width // 3 else min(pos - width // 3, len(flat) - width)
+        return flat[start : start + width]
     return flat[:width]
 
 
 def _match_structured_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tuple[str, str] | None:
     headings = [h for h in (rec.get("headings") or ()) if isinstance(h, dict)]
     h1_ids = {str(h.get("id") or "") for h in headings if int(h.get("level") or 0) <= 1}
+    body_txt = unicodedata.normalize("NFC", raw_txt) if isinstance(raw_txt := rec.get("text"), str) else ""
+    folded_body = fold_ascii(body_txt) if body_txt else ""
     for h in headings:
         if int(h.get("level") or 0) < 2:
             continue
         txt = str(h.get("title") or "")
-        if any(t in fold_ascii(txt) for t in terms):
-            return _center_snippet(txt, terms, width), str(h.get("id") or "")
+        fh = fold_ascii(txt)
+        if any(t in fh for t in terms):
+            preview = txt
+            if folded_body and fh and (pos := _find_folded_offset(body_txt, (fh,), folded=folded_body)) >= 0:
+                preview = body_txt[pos : pos + width + len(txt)]
+            return _center_snippet(preview, terms, width), str(h.get("id") or "")
     for item in rec.get("tasks") or ():
         if isinstance(item, dict):
             txt = str(item.get("text") or "")
-            if any(t in fold_ascii(txt) for t in terms):
+            ft = fold_ascii(txt)
+            if any(t in ft for t in terms):
                 sec = str(item.get("section") or "")
                 return _center_snippet(txt, terms, width), ("" if sec in h1_ids else sec)
     return None
@@ -55,9 +84,11 @@ def _match_text_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tu
         return None
     anc, cur = "", 0
     for heading in rec.get("headings") or ():
-        if isinstance(heading, dict) and (t0 := heading.get("title")) and 0 <= (ix := txt.find(str(t0), cur)) <= pos:
-            cur = ix + len(str(t0))
-            anc = str(heading.get("id") or "") if int(heading.get("level") or 0) >= 2 else ""
+        if isinstance(heading, dict) and (t0 := heading.get("title")):
+            folded_h = fold_ascii(str(t0))
+            if folded_h and 0 <= (ix := folded_txt.find(folded_h, cur)) <= pos:
+                cur = ix + len(folded_h)
+                anc = str(heading.get("id") or "") if int(heading.get("level") or 0) >= 2 else ""
     return _center_snippet(txt, terms, width), anc
 
 
@@ -73,72 +104,187 @@ def _extract_snippet(rec: dict[str, Any], query_text: str, width: int = 240) -> 
 
 
 def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", score: float = 0.0) -> dict[str, Any]:
-    row: dict[str, Any] = {
+    desc = str(rec.get("description") or "")
+    opt = {
+        "type": rec.get("type"),
+        "status": rec.get("status"),
+        "updated": rec.get("updated") or rec.get("created"),
+        "score": score,
+        "description": desc,
+        "snippet": snippet if snippet != desc else "",
+        "anchor": anchor,
+    }
+    return {
         "ref": rec.get("ref", ""),
         "source": rec.get("source", ""),
         "kind": rec.get("kind", "memory"),
         "title": rec.get("title", ""),
+        **{k: v for k, v in opt.items() if v},
+        **({"bytes": len(txt.encode("utf-8"))} if isinstance(txt := rec.get("text"), str) else {}),
     }
-    if rtype := rec.get("type"):
-        row["type"] = rtype
-    if st := rec.get("status"):
-        row["status"] = st
-    if upd := rec.get("updated") or rec.get("created"):
-        row["updated"] = upd
-    if score:
-        row["score"] = score
-    desc = str(rec.get("description") or "")
-    if desc:
-        row["description"] = desc
-    if snippet and snippet != desc:
-        row["snippet"] = snippet
-    if row["kind"] == "note" and isinstance(txt := rec.get("text"), str):
-        row["bytes"] = len(txt.encode("utf-8"))
-    return {**row, "anchor": anchor} if anchor else row
 
 
-def _resolve_memories_path_scope(rest: str, scope: str, kind: str, mem_set: frozenset[str]) -> tuple[str, str, str]:
-    if "/" in rest:
-        raise InputError(f"invalid scope {scope!r}")
-    src = rest.removesuffix(".jsonl")
-    if src == "_notes":
-        if kind == "memory":
-            raise InputError("scope 'memories/_notes.jsonl' conflicts with --kind memory")
-        return "note", "", ""
-    if src not in mem_set:
-        raise InputError(f"unknown memory source {src!r} in --scope")
-    if kind == "note":
-        raise InputError(f"memory source {src!r} conflicts with --kind note")
-    return "memory", src, ""
+def _field_matches(words: list[str], word_set: set[str], joined: str, kind: str, val: str) -> bool:
+    if kind == "word":
+        return val in word_set
+    if kind == "prefix":
+        return any(w.startswith(val) for w in words)
+    return f" {val} " in f" {joined} "
 
 
-def _resolve_scope(scope: str, kind: str, cfg: config.Config, mem_sources: list[str]) -> tuple[str, str, str]:
+def _ref_matches(ref: str, ref_prefix: str) -> bool:
+    if not ref_prefix:
+        return True
+    if ref_prefix.endswith(".md"):
+        return ref == ref_prefix
+    return ref in {ref_prefix, f"{ref_prefix}.md", f"{ref_prefix}/index.md"} or ref.startswith(f"{ref_prefix}/")
+
+
+def _sort_scan_matches(matches: list[tuple[float, str, str, dict[str, Any]]], *, has_clauses: bool) -> None:
+    matches.sort(key=lambda x: x[2])
+    matches.sort(key=lambda x: x[1], reverse=True)
+    if has_clauses:
+        matches.sort(key=lambda x: -x[0])
+    else:
+        matches.sort(key=lambda x: 0 if x[3].get("kind") == "note" else 1)
+
+
+def _scope_coverage(scopes: Sequence[tuple[str, str, str]]) -> tuple[bool, bool, set[str]]:
+    need_notes = not scopes or any(sk == "note" for sk, _, _ in scopes)
+    broad_mem = not scopes or any(sk == "memory" and not ss for sk, ss, _ in scopes)
+    explicit_mems = {ss for sk, ss, _ in scopes if sk == "memory" and ss}
+    return need_notes, broad_mem, explicit_mems
+
+
+def _select_scan_files(store: Store, spec: QuerySpec, mem_sources: list[str]) -> list[str]:
+    files: list[str] = []
+    need_notes, broad_mem, allowed_mems = _scope_coverage(spec.scopes)
+    if need_notes and store.exists(NOTES_FILE):
+        files.append(NOTES_FILE)
+    if broad_mem or allowed_mems:
+        files.extend(
+            memory_file(src) for src in mem_sources if src not in spec.exclude and (broad_mem or src in allowed_mems)
+        )
+    return files
+
+
+def _matches_filters(
+    rec: dict[str, Any], rk: str, rs: str, rr: str, spec: QuerySpec, brain_name: str, links_to_set: frozenset[str]
+) -> tuple[bool, str]:
+    if rs in spec.exclude:
+        return False, ""
+    if spec.scopes and not any(
+        (not sk or rk == sk) and (not ss or rs == ss) and (not sp or _ref_matches(rr, sp)) for sk, ss, sp in spec.scopes
+    ):
+        return False, ""
+    if (spec.rtype and str(rec.get("type") or "") != spec.rtype) or (
+        spec.status and str(rec.get("status") or "") != spec.status
+    ):
+        return False, ""
+    if spec.tag and spec.tag not in (rec.get("tags") or ()):
+        return False, ""
+    sort_ts = models.ts_key(str(rec.get("updated") or rec.get("created") or ""))
+    if (spec.since_key and sort_ts < spec.since_key) or (spec.until_key and (not sort_ts or sort_ts > spec.until_key)):
+        return False, ""
+    if links_to_set and not any(
+        isinstance(lk, dict)
+        and isinstance(lk.get("to"), str)
+        and any(
+            t in links_to_set for t in refs.link_match_targets(str(lk.get("kind") or ""), str(lk["to"]), brain_name)
+        )
+        for lk in (rec.get("links") or ())
+    ):
+        return False, ""
+    return True, sort_ts
+
+
+def _score_record(rec: dict[str, Any], rk: str, rr: str, clauses: Sequence[tuple[str, str]]) -> float | None:
+    if not clauses:
+        return 0.0
+    fields = (
+        (10.0, WORD_RE.findall(fold_ascii(str(rec.get("title") or "")))),
+        (5.0, WORD_RE.findall(fold_ascii(str(rec.get("description") or "")))),
+        (3.0, WORD_RE.findall(fold_ascii(" ".join(str(x) for x in (rec.get("tags") or ()))))),
+        (4.0, WORD_RE.findall(fold_ascii(" ".join(refs.record_aliases(rec))))),
+        (2.0, WORD_RE.findall(fold_ascii(rr))),
+        (1.0, WORD_RE.findall(fold_ascii(str(rec.get("text") or "")))),
+    )
+    field_pre = [(w, toks, set(toks), " ".join(toks)) for w, toks in fields]
+    score = 0.0
+    for c_kind, c_val in clauses:
+        c_score = sum(w for w, toks, tset, joined in field_pre if _field_matches(toks, tset, joined, c_kind, c_val))
+        if c_score == 0.0:
+            return None
+        score += c_score
+    return score * index.NOTE_BOOST if rk == "note" else score
+
+
+def _scan_fallback(
+    store: Store, brain_name: str, spec: QuerySpec, mem_sources: list[str]
+) -> tuple[list[tuple[dict[str, Any], float]], bool]:
+    """Read-only JSONL fallback when `.bf/cache/index.sqlite3` is absent or stale (bounded top-K memory, zero disk mutation)."""
+    clauses = index.parse_query_clauses(spec.query_text, fold=fold_ascii) if spec.query_text else []
+    if spec.query_text and not clauses:
+        return [], False
+    links_to_set = frozenset(spec.links_to)
+    matches: list[tuple[float, str, str, dict[str, Any]]] = []
+    scanned = 0
+    for path in _select_scan_files(store, spec, mem_sources):
+        rk = "note" if path == NOTES_FILE else "memory"
+        with suppress(FileNotFoundError), closing(iter_jsonl(store, path, check_duplicates=False)) as rows:
+            for _, rec in rows:
+                models.check_scan_limit(scanned := scanned + 1)
+                rs, rr = str(rec.get("source") or ""), str(rec.get("ref") or "")
+                ok, sort_ts = _matches_filters(rec, rk, rs, rr, spec, brain_name, links_to_set)
+                if not ok or (score := _score_record(rec, rk, rr, clauses)) is None:
+                    continue
+                matches.append((score, sort_ts, rr, rec))
+                if spec.limit is not None and len(matches) > max(spec.limit * 4, 200):
+                    _sort_scan_matches(matches, has_clauses=bool(clauses))
+                    del matches[spec.limit + 1 :]
+    _sort_scan_matches(matches, has_clauses=bool(clauses))
+    trunc = spec.limit is not None and len(matches) > spec.limit
+    picked = matches[: spec.limit] if spec.limit is not None else matches
+    return [(rec, round(sc, 4)) for sc, _, _, rec in picked], trunc
+
+
+def _classify_scope(cl: str, scope: str, mem_set: frozenset[str]) -> tuple[str, str, str, str]:
+    if cl == "memories":
+        return "memory", "", "", "scope 'memories'"
+    if cl.startswith("memories/"):
+        rest = cl.removeprefix("memories/")
+        if "/" in rest:
+            raise InputError(f"invalid scope {scope!r}")
+        src = rest.removesuffix(".jsonl")
+        if src == "_notes":
+            return "note", "", "", "scope 'memories/_notes.jsonl'"
+        if src not in mem_set:
+            raise InputError(f"unknown memory source {src!r} in --scope")
+        return "memory", src, "", f"memory source {src!r}"
+    head = cl.split("/", 1)[0]
+    if head in NOTE_DIRS:
+        return "note", head, (cl if "/" in cl else ""), f"note scope {scope!r}"
+    if "/" not in cl and cl in mem_set:
+        return "memory", cl, "", f"memory source {cl!r}"
+    raise InputError(f"unknown scope {scope!r}; expected a note folder/path or declared memory source")
+
+
+def _resolve_scope(
+    scope: str, kind: str, cfg: config.Config, mem_sources: list[str], *, view: config.ViewSpec | None = None
+) -> tuple[str, str, str]:
     """Validate `--scope` + `--kind`, returning `(effective_kind, source_filter, ref_prefix)` or raising `InputError`."""
-    if not scope:
-        return kind, "", ""
     cl = scope.strip().rstrip("/")
     if not cl:
         raise InputError("scope must be nonempty")
     as_input(relative, cl)
-    notes_set = frozenset(cfg.notes)
-    mem_set = frozenset(mem_sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest} | set(cfg.sources)
-
-    if cl == "memories":
-        if kind == "note":
-            raise InputError("scope 'memories' conflicts with --kind note")
-        return "memory", "", ""
-    if cl.startswith("memories/"):
-        return _resolve_memories_path_scope(cl.removeprefix("memories/"), scope, kind, mem_set)
-    head = cl.split("/", 1)[0]
-    if head in notes_set:
-        if kind == "memory":
-            raise InputError(f"note scope {scope!r} conflicts with --kind memory")
-        return "note", head, (cl if "/" in cl else "")
-    if "/" not in cl and cl in mem_set:
-        if kind == "note":
-            raise InputError(f"memory source {cl!r} conflicts with --kind note")
-        return "memory", cl, ""
-    raise InputError(f"unknown scope {scope!r}; expected a note folder/path or declared memory source")
+    if view is not None:
+        mem_set = frozenset(view.sources)
+    else:
+        mem_set = frozenset(mem_sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest} | set(cfg.sources)
+    eff_kind, src, pfx, label = _classify_scope(cl, scope, mem_set)
+    if kind and kind != eff_kind:
+        raise InputError(f"{label} conflicts with --kind {kind}")
+    return eff_kind, src, pfx
 
 
 def _normalize_exclude(raw_items: Iterable[str]) -> set[str]:
@@ -155,98 +301,220 @@ def _normalize_exclude(raw_items: Iterable[str]) -> set[str]:
     return out
 
 
-def _expand_record_aliases(target_rec: dict[str, Any], cands: list[str]) -> None:
-    if isinstance(r := target_rec.get("ref"), str) and r:
-        cands.append(r)
-    if isinstance(ent := target_rec.get("entity"), str) and ent:
-        cands.extend(refs.alias_variants(ent))
-    for al in target_rec.get("aliases") or ():
-        if isinstance(al, str) and al:
-            cands.extend(refs.alias_variants(al))
-
-
-def _normalize_links_to(store: Store, cfg: config.Config, raw: str) -> tuple[str, ...]:
+def _normalize_links_to(store: Store, cfg: config.Config, raw: str, ctx: reader_io.ReadCtx) -> tuple[str, ...]:
     target = as_input(clean, raw.strip(), "--links-to")
-    bare = refs.strip_local_uri(target, cfg.name)
+    is_url = target.lower().startswith(("http://", "https://", "mailto:", "urn:"))
+    bare = refs.strip_local_uri(target, cfg.name, strip_anchor=not is_url)
     if not bare:
         raise InputError("--links-to target must be nonempty")
     cands: list[str] = list(refs.alias_variants(bare))
-    if refs.is_allowed_note_path(bare, cfg.notes) and not bare.endswith(".md"):
-        cands.extend(ext for ext in (f"{bare}.md", f"{bare}/index.md") if store.exists(ext))
+    cands.extend(
+        c
+        for c in refs.note_candidates(bare)
+        if c != bare and (ctx.view is None or ctx.view.allows_note(c)) and store.exists(c)
+    )
     target_rec: dict[str, Any] | None = None
-    note_cand = next((c for c in cands if refs.is_allowed_note_path(c, cfg.notes) and store.exists(c)), "")
+    note_cand = next(
+        (
+            c
+            for c in cands
+            if refs.is_allowed_note_path(c) and (ctx.view is None or ctx.view.allows_note(c)) and store.exists(c)
+        ),
+        "",
+    )
     if note_cand:
         with suppress(Error, OSError):
-            target_rec = markdown.compile_note(
-                note_cand, store.read(note_cand, MAX_NOTE), brain_name=cfg.name, note_dirs=cfg.notes
-            )
-    elif (found_rec := reader.lookup_direct_record(store, cfg, bare)) is not None:
+            target_rec = markdown.compile_note(note_cand, store.read(note_cand, MAX_NOTE), brain_name=cfg.name)
+    elif (found_rec := reader_io.lookup_direct_record(store, bare, _ctx=ctx)) is not None:
         target_rec = found_rec[1]
-    if target_rec is None and (al_hit := reader.find_by_alias(store, bare)) is not None:
+    if target_rec is None and (al_hit := reader_io.find_by_alias(store, bare, _ctx=ctx)) is not None:
         target_rec = al_hit[1]
     if target_rec is not None:
-        _expand_record_aliases(target_rec, cands)
+        if isinstance(r := target_rec.get("ref"), str) and r:
+            cands.append(r)
+        for al in refs.record_aliases(target_rec):
+            cands.extend(refs.alias_variants(refs.strip_local_uri(al, cfg.name, strip_anchor=False)))
     return tuple(dict.fromkeys(cands))
+
+
+def _normalize_scopes(scope: str | Sequence[str]) -> tuple[str, ...]:
+    items = (scope,) if isinstance(scope, str) and scope else (() if isinstance(scope, str) else tuple(scope))
+    if any(not raw.strip() for raw in items):
+        raise InputError("scope must be nonempty")
+    if len(items) > _MAX_SCOPES:
+        raise InputError(f"too many --scope values (max {_MAX_SCOPES})")
+    return items
+
+
+def _resolve_scopes(
+    scopes: Sequence[str], kind: str, cfg: config.Config, mem_sources: list[str], *, view: config.ViewSpec | None = None
+) -> tuple[tuple[str, str, str], ...]:
+    if not scopes:
+        return ((kind, "", ""),) if kind else ()
+    return tuple(dict.fromkeys(_resolve_scope(sc, kind, cfg, mem_sources, view=view) for sc in scopes))
 
 
 def validate_query_args(
     query_text: str | None = None,
     *,
     kind: str = "",
-    scope: str = "",
+    scope: str | Sequence[str] = "",
     rtype: str = "",
     status: str = "",
     tag: str = "",
     since: str = "",
+    until: str = "",
     links_to: str = "",
     exclude: Iterable[str] = (),
     limit: int = 20,
     all_items: bool = False,
-) -> tuple[str, str, set[str]]:
-    """Validate brain-independent `bf query` arguments, returning `(clean_query, since_key, exclude_set)`."""
-    if scope and not scope.strip():
-        raise InputError("scope must be nonempty")
+) -> tuple[str, str, str, tuple[str, ...], set[str]]:
+    """Validate brain-independent `bf query` arguments, returning `(clean_query, since_key, until_key, scopes, exclude_set)`."""
+    raw_scopes = _normalize_scopes(scope)
     for flag, val in (("--type", rtype), ("--status", status), ("--tag", tag), ("--links-to", links_to)):
         if val and not val.strip():
             raise InputError(f"{flag} must be nonempty")
     q_clean = as_input(clean, query_text, "query") if query_text is not None else ""
     if q_clean:
         index.build_fts_query(q_clean)
-    if not any((q_clean, kind, scope.strip(), rtype, status, tag, since, links_to)):
+    if not any((q_clean, kind, raw_scopes, rtype, status, tag, since, until, links_to)):
         raise InputError(
-            "pass QUERY or at least one filter (--kind, --scope, --type, --status, --tag, --since, --links-to)"
+            "pass QUERY or at least one filter (--kind, --scope, --type, --status, --tag, --since, --until, --links-to)"
         )
-    if not all_items and (limit < 1 or limit > 5000):
-        raise InputError("limit must be between 1 and 5000")
+    models.check_limit(limit, all_items=all_items)
     if kind not in {"", "note", "memory"}:
         raise InputError("kind must be 'note' or 'memory'")
-    since_key = ""
-    if since:
-        since_norm = as_input(models.normalize_iso_date_or_time, since, "--since")
-        since_key = models.ts_key(since_norm, start_of_day=True)
-    excl_set = _normalize_exclude(exclude)
-    return q_clean, since_key, excl_set
+    since_key = (
+        models.ts_key(as_input(models.normalize_iso_date_or_time, since, "--since"), start_of_day=True) if since else ""
+    )
+    until_key = (
+        models.ts_key(as_input(models.normalize_iso_date_or_time, until, "--until"), start_of_day=False)
+        if until
+        else ""
+    )
+    if since_key and until_key and since_key > until_key:
+        raise InputError("--since must not be after --until")
+    return q_clean, since_key, until_key, raw_scopes, _normalize_exclude(exclude)
 
 
-def _open_scoped_index(
-    store: Store, eff_kind: str, source_filter: str, mem_sources: list[str], excl_set: set[str]
-) -> tuple[sqlite3.Connection | None, bool]:
+def _check_scoped_index(
+    rctx: reader_io.ReadCtx,
+    store: Store,
+    resolved_scopes: Sequence[tuple[str, str, str]],
+    mem_sources: list[str],
+    excl_set: set[str],
+    cfg: config.Config,
+) -> tuple[sqlite3.Connection | None, dict[str, tuple[int, int]], bool]:
     # Check freshness per source so one stale source does not invalidate others.
-    if eff_kind == "note":
-        con, _, _, stale_idx = index.open_with_freshness(store, (), include_notes=True, exact_sources=False)
-    elif eff_kind == "memory" and source_filter:
-        con, _, _, stale_idx = index.open_with_freshness(
-            store, (source_filter,), include_notes=False, exact_sources=False
+    need_notes, broad_mem, explicit_mems = _scope_coverage(resolved_scopes)
+    sources = mem_sources if broad_mem else sorted(explicit_mems - excl_set)
+    con = rctx.get_con(store)
+    try:
+        fresh_meta, _, stale_idx = index.partition_freshness(
+            con,
+            store,
+            sources,
+            include_notes=need_notes,
+            exact_sources=broad_mem,
+            ignore_sources=excl_set if broad_mem else (),
+            brain_name=cfg.name,
+            expected_fts_excluded=cfg.search_exclude,
         )
-    elif eff_kind == "memory":
-        con, _, _, stale_idx = index.open_with_freshness(
-            store, mem_sources, include_notes=False, exact_sources=True, ignore_sources=excl_set
+    except sqlite3.Error:
+        rctx.close()
+        return None, {}, True
+    return con, fresh_meta, stale_idx
+
+
+def _view_note_scopes(view: config.ViewSpec) -> list[tuple[str, str, str]]:
+    return [("note", pat.split("/", 1)[0], "" if pat in NOTE_DIRS else pat) for pat in view.notes]
+
+
+def _restrict_one_note_scope(ss: str, sp: str, view: config.ViewSpec, raw_label: str) -> list[tuple[str, str, str]]:
+    if not sp:
+        if not ss:
+            out = _view_note_scopes(view)
+        else:
+            out = [
+                ("note", ss, "" if pat == ss else pat) for pat in view.notes if pat == ss or pat.startswith(f"{ss}/")
+            ]
+        if not out:
+            raise InputError(f"scope {raw_label!r} is outside view {view.name!r}")
+        return out
+    if view.allows_note(sp):
+        return [("note", ss, sp)]
+    narrowed = [
+        ("note", ss, pat)
+        for pat in view.notes
+        if not sp.endswith(".md") and (pat == f"{sp}.md" or pat.startswith(f"{sp}/"))
+    ]
+    if not narrowed:
+        raise InputError(f"scope {raw_label!r} is outside view {view.name!r}")
+    return narrowed
+
+
+def _restrict_scopes_to_view(
+    resolved_scopes: tuple[tuple[str, str, str], ...],
+    raw_scopes: tuple[str, ...],
+    kind: str,
+    view: config.ViewSpec,
+) -> tuple[tuple[str, str, str], ...] | None:
+    if not raw_scopes:
+        if kind == "note":
+            out = _view_note_scopes(view)
+        elif kind == "memory":
+            out = [("memory", s, "") for s in view.sources]
+        else:
+            out = [*_view_note_scopes(view), *(("memory", s, "") for s in view.sources)]
+        return tuple(dict.fromkeys(out)) if out else None
+    restricted: list[tuple[str, str, str]] = []
+    for sk, ss, sp in resolved_scopes:
+        if sk == "memory":
+            if not ss:
+                if not view.sources:
+                    raise InputError(f"scope 'memories' is outside view {view.name!r}")
+                restricted.extend(("memory", s, "") for s in view.sources)
+            elif not view.allows_source(ss):
+                raise InputError(f"scope {ss!r} is outside view {view.name!r}")
+            else:
+                restricted.append((sk, ss, sp))
+        else:
+            restricted.extend(_restrict_one_note_scope(ss, sp, view, sp or ss or "memories/_notes.jsonl"))
+    return tuple(dict.fromkeys(restricted))
+
+
+def _unbuilt_for_scopes(
+    store: Store,
+    cfg: config.Config,
+    resolved_scopes: Sequence[tuple[str, str, str]],
+    *,
+    build_sig: str,
+    notes_count: int | None = None,
+    view: config.ViewSpec | None = None,
+) -> list[str]:
+    note_srcs = [ss for sk, ss, _ in resolved_scopes if sk == "note"]
+    if resolved_scopes and not note_srcs:
+        return []
+    if view is not None:
+        if not view.notes:
+            return []
+        v_dirs = view.note_folders()
+        allowed_authored = [
+            p for p in markdown.authored_notes(store, folders=v_dirs, skipped=[]) if view.allows_note(p)
+        ]
+        all_unbuilt = engine.unbuilt_note_dirs(
+            store,
+            folders=v_dirs,
+            authored=allowed_authored,
+            fast=False,
+            cfg=cfg,
+            build_sig=build_sig,
+            allow_note=view.allows_note,
         )
     else:
-        con, _, _, stale_idx = index.open_with_freshness(
-            store, mem_sources, include_notes=True, exact_sources=True, ignore_sources=excl_set
-        )
-    return con, stale_idx
+        all_unbuilt = engine.unbuilt_note_dirs(store, fast=True, cfg=cfg, build_sig=build_sig, notes_count=notes_count)
+    wanted = {ss for ss in note_srcs if ss in NOTE_DIRS} if note_srcs and all(note_srcs) else set()
+    return [d for d in all_unbuilt if d in wanted] if wanted else all_unbuilt
 
 
 def query(
@@ -254,19 +522,21 @@ def query(
     query_text: str | None = None,
     *,
     kind: str = "",
-    scope: str = "",
+    scope: str | Sequence[str] = "",
     rtype: str = "",
     status: str = "",
     tag: str = "",
     since: str = "",
+    until: str = "",
     links_to: str = "",
     exclude: Iterable[str] = (),
     all_sources: bool = False,
     limit: int = 20,
     all_items: bool = False,
+    view: str = "",
 ) -> dict[str, Any]:
     """Read-only ranked BM25 FTS5 & structured query over notes and `memories/*.jsonl`."""
-    q_clean, since_key, excl_set = validate_query_args(
+    q_clean, since_key, until_key, raw_scopes, excl_set = validate_query_args(
         query_text,
         kind=kind,
         scope=scope,
@@ -274,6 +544,7 @@ def query(
         status=status,
         tag=tag,
         since=since,
+        until=until,
         links_to=links_to,
         exclude=exclude,
         limit=limit,
@@ -281,77 +552,81 @@ def query(
     )
 
     cfg = config.load(store)
-    mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources)
-    eff_kind, source_filter, ref_prefix = _resolve_scope(scope, kind, cfg, mem_sources)
-    default_excl: list[str] = []
-    if cfg.search_exclude and not all_sources and not source_filter and eff_kind != "note":
-        default_excl = sorted(set(cfg.search_exclude))
-        excl_set.update(default_excl)
-    links_to_cands = _normalize_links_to(store, cfg, links_to) if links_to else ()
-    eff_limit = None if all_items else limit
+    active_view = config.resolve_view(cfg, view)
+    if active_view is not None:
+        mem_sources = valid_memory_sources(store, allow_sources=active_view.sources)
+        raw_resolved = _resolve_scopes(raw_scopes, kind, cfg, mem_sources, view=active_view) if raw_scopes else ()
+        restricted = _restrict_scopes_to_view(raw_resolved, raw_scopes, kind, active_view)
+        if restricted is None:
+            return {
+                "ok": True,
+                "brain": cfg.name,
+                "view": active_view.name,
+                "engine": "fts5",
+                **({"query": q_clean} if q_clean else {}),
+                "count": 0,
+                "truncated": False,
+                "items": [],
+            }
+        resolved_scopes = restricted
+        default_excl: list[str] = []
+    else:
+        mem_sources = valid_memory_sources(store)
+        resolved_scopes = _resolve_scopes(raw_scopes, kind, cfg, mem_sources)
+        _, has_broad_mem, explicit_mems = _scope_coverage(resolved_scopes)
+        default_excl = []
+        if cfg.search_exclude and not all_sources and has_broad_mem:
+            default_excl = sorted(set(cfg.search_exclude) - explicit_mems)
+            excl_set.update(default_excl)
 
-    con, stale_idx = _open_scoped_index(store, eff_kind, source_filter, mem_sources, excl_set)
+    _, has_broad_mem_f, explicit_mems_f = _scope_coverage(resolved_scopes)
+    targeted_mems = (set(mem_sources) if has_broad_mem_f else (explicit_mems_f & set(mem_sources))) - excl_set
+    needs_fts_scan = bool(q_clean) and bool(targeted_mems & set(cfg.search_exclude))
+
     hits: list[tuple[dict[str, Any], float]] = []
     trunc = False
     eng_name = "scan"
-    if con is not None:
-        try:
-            if not stale_idx:
-                hits, trunc = index.search_fts(
-                    con,
-                    store,
-                    query_text=q_clean,
-                    kind=eff_kind,
-                    source=source_filter,
-                    ref_prefix=ref_prefix,
-                    rtype=rtype.strip(),
-                    status=status.strip(),
-                    tag=tag.strip(),
-                    since_key=since_key,
-                    links_to=links_to_cands,
-                    exclude=excl_set,
-                    limit=eff_limit,
-                )
-                eng_name = "fts5"
-        except (sqlite3.Error, index.IndexStaleError, Error):
-            stale_idx = True
-        finally:
-            con.close()
-    if eng_name != "fts5":
-        hits, trunc = scan_fallback(
-            store,
-            brain_name=cfg.name,
+    with reader_io.ReadCtx(brain_name=cfg.name, view=active_view, mem_sources=mem_sources) as rctx:
+        links_to_cands = _normalize_links_to(store, cfg, links_to, rctx) if links_to else ()
+        spec = QuerySpec(
             query_text=q_clean,
-            kind=eff_kind,
-            source=source_filter,
-            ref_prefix=ref_prefix,
+            scopes=resolved_scopes,
             rtype=rtype.strip(),
             status=status.strip(),
             tag=tag.strip(),
             since_key=since_key,
+            until_key=until_key,
             links_to=links_to_cands,
-            exclude=excl_set,
-            mem_sources=mem_sources,
-            limit=eff_limit,
+            exclude=frozenset(excl_set),
+            limit=None if all_items else limit,
         )
+        con, fresh_meta, stale_idx = _check_scoped_index(rctx, store, resolved_scopes, mem_sources, excl_set, cfg)
+        build_sig = index.read_meta(con, "build_sig") if con is not None else ""
+        notes_count = nc[0] if (nc := fresh_meta.get("_notes")) is not None else None
+        if con is not None and not stale_idx and not needs_fts_scan:
+            try:
+                hits, trunc = index.search_fts(con, store, spec)
+                eng_name = "fts5"
+            except (sqlite3.Error, index.IndexStaleError, Error):
+                stale_idx = True
+    if eng_name != "fts5":
+        hits, trunc = _scan_fallback(store, cfg.name, spec, mem_sources)
+    if active_view is not None:
+        hits = [(rec, score) for rec, score in hits if active_view.allows_record(rec)]
 
-    items = []
-    for rec, score in hits:
-        snip, anc = _extract_snippet(rec, q_clean) if q_clean else ("", "")
-        items.append(_summary_row(rec, snippet=snip, anchor=anc, score=score))
-
-    unbuilt: list[str] = []
-    if eff_kind in {"", "note"}:
-        all_unbuilt = engine.unbuilt_note_dirs(store, cfg.notes, fast=True, cfg=cfg)
-        unbuilt = (
-            [d for d in all_unbuilt if d == source_filter]
-            if (source_filter and source_filter in cfg.notes)
-            else all_unbuilt
-        )
+    items = [
+        _summary_row(rec, snippet=snip, anchor=anc, score=score)
+        for rec, score in hits
+        for snip, anc in (_extract_snippet(rec, q_clean) if q_clean else ("", ""),)
+    ]
+    unbuilt = _unbuilt_for_scopes(
+        store, cfg, resolved_scopes, build_sig=build_sig, notes_count=notes_count, view=active_view
+    )
 
     return {
         "ok": True,
         "brain": cfg.name,
+        **({"view": active_view.name} if active_view is not None else {}),
         "engine": eng_name,
         **({"query": q_clean} if q_clean else {}),
         **({"excluded_count": len(default_excl)} if default_excl else {}),

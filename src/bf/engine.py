@@ -6,7 +6,7 @@ import errno
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,11 +14,10 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from bf import __version__, config, events, index, markdown, models, records, schemas
+from bf import __version__, config, events, index, index_sync, markdown, models, schemas
 from bf.markdown import authored_notes
 from bf.models import DEFAULT_NOTES, FORMAT, NOTES_FILE, Error, InputError, digest, encode
-from bf.storage import Store, expand, private_dir, writer
-from bf.storage_fs import DIR_FLAGS
+from bf.storage import DIR_FLAGS, Store, expand, iter_jsonl, private_dir, valid_memory_sources, writer
 
 
 @dataclass
@@ -26,9 +25,8 @@ class _BuildAccum:
     existing: dict[str, tuple[bytes, str]]
     existing_order: list[str]
     existing_clean: bool
-    pre_notes_stat: tuple[int, int, int] | None
+    has_notes_file: bool
     desired: dict[str, bytes] = field(default_factory=dict)
-    changed_by_ref: dict[str, dict[str, Any]] = field(default_factory=dict)
     failed_mtimes: list[int] = field(default_factory=list)
     note_count: int = 0
     written: int = 0
@@ -106,20 +104,23 @@ def init_brain(target: Path, *, name: str = "", description: str = "") -> dict[s
     for folder in ("projects", "actions", "sensors", "routines", "agents"):
         store.mkdir(folder, durable=False)
     store.mkdir("memories", mode=0o700, durable=False)
-    private_dir(store, "logs")
+    private_dir(store, "logs", durable=False)
     store.sync_dirs(["", "concepts", "evals", "schemas", "memories"])
     build(store)
     return {"ok": True, "brain": brain_name, "path": str(store.root)}
 
 
-def _fast_notes_in_sync(store: Store, all_authored: list[str]) -> bool | None:
+def _fast_notes_in_sync(store: Store, all_authored: list[str], *, notes_count: int | None = None) -> bool | None:
     try:
-        mem_mtime_ns = store.stat(NOTES_FILE).st_mtime_ns
+        with store.open_for_reads(NOTES_FILE) as (_, info):
+            mem_mtime_ns = info.st_mtime_ns
         # Check ctime too: mv renames preserve mtime.
         for p in all_authored:
             st = store.stat(p)
             if max(st.st_mtime_ns, st.st_ctime_ns) >= mem_mtime_ns:
                 return False
+        if notes_count is not None:
+            return notes_count == len(all_authored)
         with closing(store.iter_lines(NOTES_FILE, models.MAX_FILE)) as lines:
             return sum(1 for ln in lines if ln.strip()) == len(all_authored)
     except (Error, OSError):
@@ -127,16 +128,8 @@ def _fast_notes_in_sync(store: Store, all_authored: list[str]) -> bool | None:
 
 
 def _read_built_shas(store: Store) -> dict[str, str] | None:
-    built: dict[str, str] = {}
-    try:
-        with closing(records.iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as rows:
-            for _, obj in rows:
-                if not isinstance(ref := obj.get("ref"), str) or ref in built:
-                    return None
-                built[ref] = str(obj.get("sha256") or "")
-    except (Error, OSError):
-        return None
-    return built
+    acc = _load_existing_notes(store)
+    return {ref: sha for ref, (_, sha) in acc.existing.items()} if acc.existing_clean else None
 
 
 def _folder_has_changed_note(store: Store, notes: list[str], built: dict[str, str]) -> bool:
@@ -150,10 +143,18 @@ def _folder_has_changed_note(store: Store, notes: list[str], built: dict[str, st
 
 
 def _dirty_from_built(
-    store: Store, by_dir: dict[str, list[str]], dirs: tuple[str, ...], authored_set: set[str], built: dict[str, str]
+    store: Store,
+    by_dir: dict[str, list[str]],
+    dirs: tuple[str, ...],
+    authored_set: set[str],
+    built: dict[str, str],
+    *,
+    allow_note: Callable[[str], bool] | None = None,
 ) -> list[str]:
     dirty: set[str] = set()
     for ref in built:
+        if allow_note is not None and not allow_note(ref):
+            continue
         if ref not in authored_set:
             if (d := ref.split("/", 1)[0]) in by_dir:
                 dirty.add(d)
@@ -165,13 +166,23 @@ def _dirty_from_built(
     return sorted(dirty)
 
 
+def _sig_drifted(store: Store, cfg: config.Config | None, build_sig: str | None) -> bool:
+    if cfg is None:
+        return False
+    stored_sig = index.get_meta(store, "build_sig") if build_sig is None else build_sig
+    return bool(stored_sig and stored_sig != _schema_fingerprint(store, cfg))
+
+
 def unbuilt_note_dirs(
     store: Store,
-    folders: Iterable[str],
+    folders: Iterable[str] = DEFAULT_NOTES,
     authored: Iterable[str] | None = None,
     *,
     fast: bool = False,
     cfg: config.Config | None = None,
+    build_sig: str | None = None,
+    notes_count: int | None = None,
+    allow_note: Callable[[str], bool] | None = None,
 ) -> list[str]:
     """Return sorted note folders whose compiled entries in `memories/_notes.jsonl` are missing or out of sync."""
     dirs = tuple(dict.fromkeys(folders))
@@ -182,28 +193,32 @@ def unbuilt_note_dirs(
             by_dir[d].append(path)
     has_file = store.exists(NOTES_FILE)
     if not all_authored:
-        return list(dirs) if has_file else []
-    if not has_file:
+        if not has_file:
+            return []
+        if allow_note is None:
+            return sorted(dirs)
+        built = _read_built_shas(store)
+        return (
+            sorted(dirs)
+            if built is None
+            else _dirty_from_built(store, by_dir, dirs, set(), built, allow_note=allow_note)
+        )
+    if not has_file or _sig_drifted(store, cfg, build_sig):
         return sorted(d for d, ps in by_dir.items() if ps)
-    if (
-        cfg is not None
-        and (stored_sig := index.get_meta(store, "build_sig"))
-        and stored_sig != _schema_fingerprint(store, cfg)
-    ):
-        return sorted(d for d, ps in by_dir.items() if ps)
-    if fast:
-        if (fast_ok := _fast_notes_in_sync(store, all_authored)) is None:
+    if fast and allow_note is None:
+        fast_ok = _fast_notes_in_sync(store, all_authored, notes_count=notes_count)
+        if fast_ok is None:
             return sorted(dirs)
         if fast_ok:
             return []
     if (built := _read_built_shas(store)) is None:
         return sorted(dirs)
-    return _dirty_from_built(store, by_dir, dirs, set(all_authored), built)
+    return _dirty_from_built(store, by_dir, dirs, set(all_authored), built, allow_note=allow_note)
 
 
 def _schema_fingerprint(store: Store, cfg: config.Config) -> str:
-    parts: list[str] = [__version__, cfg.name, ",".join(cfg.notes)]
-    for path in (f"schemas/{f}.json" for f in cfg.notes):
+    parts: list[str] = [__version__, cfg.name, ",".join(DEFAULT_NOTES)]
+    for path in (f"schemas/{f}.json" for f in DEFAULT_NOTES):
         try:
             parts.append(f"{path}:{digest(store.read(path, models.MAX_SCHEMA))}")
         except (FileNotFoundError, Error, OSError):
@@ -215,13 +230,10 @@ def _load_existing_notes(store: Store) -> _BuildAccum:
     existing: dict[str, tuple[bytes, str]] = {}
     existing_order: list[str] = []
     existing_clean = True
-    pre_notes_stat: tuple[int, int, int] | None = None
-    with suppress(FileNotFoundError):
-        st_pre = store.stat(NOTES_FILE)
-        pre_notes_stat = (st_pre.st_mtime_ns, st_pre.st_size, st_pre.st_ino)
-    if pre_notes_stat is not None:
+    has_notes_file = store.exists(NOTES_FILE)
+    if has_notes_file:
         try:
-            with closing(records.iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as rows:
+            with closing(iter_jsonl(store, NOTES_FILE, check_duplicates=False)) as rows:
                 for raw_ln, obj in rows:
                     if isinstance(ref := obj.get("ref"), str) and ref and ref not in existing:
                         existing[ref] = (raw_ln, str(obj.get("sha256") or ""))
@@ -230,7 +242,7 @@ def _load_existing_notes(store: Store) -> _BuildAccum:
                         existing_clean = False
         except (Error, OSError):
             existing_clean = False
-    return _BuildAccum(existing, existing_order, existing_clean, pre_notes_stat)
+    return _BuildAccum(existing, existing_order, existing_clean, has_notes_file)
 
 
 def _record_failed_note(store: Store, acc: _BuildAccum, path: str) -> None:
@@ -259,7 +271,7 @@ def _compile_one_note(
             acc.note_count += 1
             acc.reused += 1
             return
-        compiled = markdown.compile_note(path, raw, brain_name=cfg.name, note_dirs=cfg.notes)
+        compiled = markdown.compile_note(path, raw, brain_name=cfg.name)
         note_errs = schemas.validate_core_record(compiled, path)
         if user_val is not None:
             note_errs.extend(schemas.validate_instance(user_val, compiled, path))
@@ -272,14 +284,12 @@ def _compile_one_note(
         acc.note_count += 1
         if prev is None or prev[0] != line_bytes:
             acc.written += 1
-            acc.changed_by_ref[path] = compiled
     except (Error, OSError) as err:
         problems.append(str(err) if isinstance(err, Error) else f"{path}: unreadable file")
         _record_failed_note(store, acc, path)
 
 
-def _write_notes_file(store: Store, acc: _BuildAccum, removed: int) -> tuple[bool, dict[str, tuple[int, int]]]:
-    has_notes_file = acc.pre_notes_stat is not None
+def _write_notes_file(store: Store, acc: _BuildAccum, removed: int) -> bool:
     sorted_refs = sorted(acc.desired)
     already_synced = (
         acc.existing_clean
@@ -287,92 +297,55 @@ def _write_notes_file(store: Store, acc: _BuildAccum, removed: int) -> tuple[boo
         and removed == 0
         and not acc.failed_mtimes
         and acc.existing_order == sorted_refs
-        and (bool(acc.desired) == has_notes_file)
+        and (bool(acc.desired) == acc.has_notes_file)
     )
     if already_synced:
-        return False, {}
-    touched = False
-    row_offsets: dict[str, tuple[int, int]] = {}
+        return False
     if acc.desired:
-        chunks: list[bytes] = []
-        pos = 0
-        for ref in sorted_refs:
-            line_b = acc.desired[ref]
-            row_offsets[ref] = (pos, len(line_b) + 1)
-            chunks.extend((line_b, b"\n"))
-            pos += len(line_b) + 1
-        payload = b"".join(chunks)
+        payload = b"".join(acc.desired[ref] + b"\n" for ref in sorted_refs)
+        if len(payload) > models.MAX_FILE:
+            raise Error(f"{NOTES_FILE}: file exceeds {models.MAX_FILE} bytes")
         cur_bytes = (
             b"".join(acc.existing[ref][0] + b"\n" for ref in acc.existing_order)
-            if (has_notes_file and acc.existing_clean)
-            else (store.read(NOTES_FILE) if has_notes_file else b"")
+            if (acc.has_notes_file and acc.existing_clean)
+            else (store.read(NOTES_FILE) if acc.has_notes_file else b"")
         )
         if payload != cur_bytes:
             store.write(NOTES_FILE, payload, mode=0o600, dir_mode=0o700, durable=True)
-            touched = True
             if acc.failed_mtimes:
                 with suppress(Error, OSError):
                     store.utime(NOTES_FILE, min(acc.failed_mtimes) - 1_000_000)
-    elif has_notes_file:
+            return True
+    elif acc.has_notes_file:
         store.delete(NOTES_FILE, durable=True)
-        touched = True
-    if touched and store.is_dir("memories"):
-        store.sync_dirs(["memories"])
-    return touched, row_offsets
+        return True
+    return False
 
 
 def _sync_build_index(
     store: Store,
     cfg: config.Config,
-    acc: _BuildAccum,
     *,
     touched: bool,
-    row_offsets: dict[str, tuple[int, int]],
-    removed_refs: list[str],
     cur_sig: str,
     has_problems: bool,
 ) -> str:
     # Sync disposable cache under corpus.lock; failures stay non-fatal.
     try:
-        mem_sources = records.valid_memory_sources(store, reserved=cfg.reserved_sources)
+        mem_sources = valid_memory_sources(store)
         meta_upd = {"build_sig": cur_sig} if not has_problems else None
-        delta_synced = False
-        if touched and acc.existing_clean:
-            changed_notes = [
-                (row_offsets[ref][0], row_offsets[ref][1], comp)
-                for ref, comp in acc.changed_by_ref.items()
-                if ref in row_offsets
-            ]
-            index.sync_source_delta(
-                store,
-                cfg.name,
-                "_notes",
-                NOTES_FILE,
-                pre_stat=acc.pre_notes_stat,
-                changed_rows=changed_notes,
-                row_offsets=row_offsets,
-                removed_refs=removed_refs,
-                total_count=len(acc.desired),
-                reserved=cfg.reserved_sources,
-                meta_updates=meta_upd,
-                locked=True,
+        need_sync = touched
+        if not need_sync:
+            _, any_stale, stored_sig = index.index_freshness(
+                store, mem_sources, brain_name=cfg.name, expected_fts_excluded=cfg.search_exclude
             )
-            delta_synced = True
-        if (
-            (touched and not acc.existing_clean)
-            or index.is_stale(store, mem_sources, include_notes=not delta_synced)
-            or (not delta_synced and meta_upd is not None and index.get_meta(store, "build_sig") != cur_sig)
-        ):
-            index.sync_all(
-                store,
-                cfg.name,
-                mem_sources,
-                reserved=cfg.reserved_sources,
-                meta_updates=meta_upd,
-                locked=True,
+            need_sync = any_stale or (meta_upd is not None and stored_sig != cur_sig)
+        if need_sync:
+            index_sync.sync_all(
+                store, cfg.name, mem_sources, excluded_sources=cfg.search_exclude, meta_updates=meta_upd, locked=True
             )
     except (Error, OSError) as err:
-        return models.redact_secrets(models.printable(models.failure(err)))
+        return models.safe_error(err)
     return ""
 
 
@@ -392,7 +365,7 @@ def build(store: Store, *, dry_run: bool = False, now: datetime | None = None) -
     problems: list[str] = []
     dir_vals: dict[str, Any] = {}
     bad_schema_dirs: set[str] = set()
-    for folder in cfg.notes:
+    for folder in DEFAULT_NOTES:
         try:
             dir_vals[folder] = schemas.load_validator(store, f"schemas/{folder}.json")
         except Error as err:
@@ -400,13 +373,14 @@ def build(store: Store, *, dry_run: bool = False, now: datetime | None = None) -
             problems.append(str(err))
 
     cur_sig = _schema_fingerprint(store, cfg)
-    built_event_data: dict[str, Any] | None = None
     index_warning = ""
     with nullcontext() if dry_run else writer(store, wait=30.0, name=index.CORPUS_LOCK):
-        notes_index_fresh = not index.is_stale(store, (), include_notes=True, exact_sources=False)
-        can_reuse = (not bad_schema_dirs) and notes_index_fresh and (index.get_meta(store, "build_sig") == cur_sig)
+        _, notes_stale, stored_sig = index.index_freshness(
+            store, (), include_notes=True, exact_sources=False, brain_name=cfg.name
+        )
+        can_reuse = not bad_schema_dirs and not notes_stale and stored_sig == cur_sig
         acc = _load_existing_notes(store)
-        for folder in cfg.notes:
+        for folder in DEFAULT_NOTES:
             folder_skips: list[str] = []
             folder_paths = authored_notes(store, (folder,), skipped=folder_skips)
             if folder_skips or folder in bad_schema_dirs:
@@ -416,25 +390,13 @@ def build(store: Store, *, dry_run: bool = False, now: datetime | None = None) -
             for path in folder_paths:
                 _compile_one_note(store, cfg, acc, path, dir_vals.get(folder), problems, can_reuse=can_reuse)
 
-        removed_refs = [ref for ref in acc.existing if ref not in acc.desired]
-        removed = len(removed_refs)
+        removed = sum(1 for ref in acc.existing if ref not in acc.desired)
         if not dry_run:
-            touched, row_offsets = _write_notes_file(store, acc, removed)
-            index_warning = _sync_build_index(
-                store,
-                cfg,
-                acc,
-                touched=touched,
-                row_offsets=row_offsets,
-                removed_refs=removed_refs,
-                cur_sig=cur_sig,
-                has_problems=bool(problems),
-            )
+            touched = _write_notes_file(store, acc, removed)
+            index_warning = _sync_build_index(store, cfg, touched=touched, cur_sig=cur_sig, has_problems=bool(problems))
             if acc.written or removed:
                 built_event_data = {"notes": acc.note_count, "written": acc.written, "removed": removed}
-
-    if built_event_data is not None:
-        events.append_event(store, "notes.built", "bf", built_event_data, now=now)
+                events.append_event(store, "notes.built", "bf", built_event_data, now=now)
 
     out_doc: dict[str, Any] = {
         "ok": not problems,

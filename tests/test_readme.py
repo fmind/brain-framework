@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 
 import markdown
+from tests.conftest import ROOT
 
-ROOT = Path(__file__).parent.parent
 DOCS = "https://fmind.github.io/brain-framework/"
 HOME = "https://github.com/fmind/brain-framework"
 REPOSITORY = re.compile(r"https://github\.com/fmind/brain-framework/(?:blob|tree)/main/(?P<path>[^#)]+)")

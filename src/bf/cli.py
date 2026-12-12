@@ -1,34 +1,513 @@
-"""Command-line interface for Brain Framework (`bf`)."""
+"""Command-line interface and lazy-importing subcommand handlers for Brain Framework (`bf`)."""
 
 from __future__ import annotations
 
 import argparse
+import os
+import signal
+import stat
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
-from bf import models
-from bf.cli_commands import HANDLERS
+from bf import models, render_text
 from bf.cli_parser import build_parser as _build_parser
 from bf.cli_parser import split_run as _split_run
-from bf.models import Error, InputError, failure, printable, redact_secrets
+from bf.models import MAX_BATCH, Error, InputError, as_input, printable, redact_secrets, safe_error, terminal
 from bf.storage import expand
 
 
+class _SigFlag:
+    """Signal-safe boolean cancellation flag for `bf run`."""
+
+    __slots__ = ("_val",)
+
+    def __init__(self) -> None:
+        self._val = False
+
+    def is_set(self) -> bool:
+        return self._val
+
+    def set(self) -> None:
+        self._val = True
+
+
+def _check_piped_stdin(hint: str) -> None:
+    if sys.stdin is None or getattr(sys.stdin, "closed", False):
+        raise InputError(f"stdin is closed; {hint}")
+    try:
+        if sys.stdin.isatty():
+            raise InputError(f"stdin is a terminal; {hint}")
+    except ValueError as err:
+        raise InputError(f"stdin is closed; {hint}") from err
+    if getattr(sys.stdin, "buffer", None) is None:
+        raise InputError(f"stdin is closed; {hint}")
+
+
+def _read_in(spec: str) -> bytes:
+    try:
+        if spec == "-":
+            _check_piped_stdin("pipe JSON records or pass --input FILE")
+            data = sys.stdin.buffer.read(MAX_BATCH + 1)
+        else:
+            path = expand(Path(spec))
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    raise InputError("--input must be a regular file (use '-' for pipes/stdin)")
+                data = fh.read(MAX_BATCH + 1)
+    except InputError:
+        raise
+    except (OSError, ValueError) as err:
+        detail = getattr(err, "strerror", None)
+        raise Error(f"cannot read input file{f' ({detail})' if detail else ''}") from err
+    if len(data) > MAX_BATCH:
+        raise Error(f"input exceeds {MAX_BATCH} bytes; split the batch")
+    return data
+
+
+def _use_color(args: argparse.Namespace) -> bool:
+    return render_text.stdout_color(no_color=bool(getattr(args, "no_color", False)))
+
+
+def _write_text(text: str) -> None:
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.flush()
+
+
+def _emit(payload: object) -> None:
+    sys.stdout.buffer.write(terminal(payload))
+    sys.stdout.flush()
+
+
+def _emit_result(
+    res: dict[str, Any],
+    fmt: str,
+    args: argparse.Namespace,
+    text_fn: Callable[..., str] | None = None,
+    *,
+    review: bool = False,
+) -> None:
+    if fmt == "text" and text_fn is not None:
+        _write_text(text_fn(res, color=_use_color(args)))
+        return
+    if fmt == "jsonl":
+        rows = res["stale"] if review else res["items"]
+        for row in rows:
+            sys.stdout.buffer.write(terminal(row))
+        sys.stdout.flush()
+        if res.get("truncated"):
+            sys.stderr.write(f"bf: warning: truncated to {len(rows)} items; pass -n/--limit or --all for more\n")
+        if excl_n := int(res.get("excluded_count") or 0):
+            sys.stderr.write(f"bf: hint: {excl_n} excluded source(s); pass --all-sources\n")
+        if unbuilt := res.get("unbuilt_notes"):
+            sys.stderr.write(f"bf: hint: unbuilt notes in {', '.join(unbuilt)}; run bf build\n")
+        if res.get("index_stale"):
+            sys.stderr.write("bf: hint: search index stale; run bf build\n")
+        if review and not res.get("ok", True) and res.get("problems"):
+            sys.stderr.write(f"bf: {redact_secrets(printable('; '.join(str(p) for p in res['problems'])))}\n")
+        return
+    _emit(res)
+    if warn := res.get("index_warning"):
+        sys.stderr.write(f"bf: warning: {warn}\n")
+
+
+def _parse_emit_data(raw: bytes | str, max_bytes: int, *, dedupe: bool, empty_msg: str) -> dict[str, Any]:
+    size = len(raw) if isinstance(raw, bytes) else len(raw.encode("utf-8"))
+    if size > max_bytes:
+        raise Error(f"--data exceeds {max_bytes} bytes")
+    if not raw.strip():
+        raise InputError(empty_msg)
+    parsed = as_input(models.decode, raw, "--data")
+    if not isinstance(parsed, dict):
+        raise InputError("--data must be a JSON object")
+    if dedupe and (not isinstance(parsed.get("id"), str) or not str(parsed["id"]).strip()):
+        raise InputError("--dedupe requires a non-empty string 'id' in --data")
+    return parsed
+
+
+def _nonempty_opts(*pairs: tuple[str, str | Sequence[str] | None]) -> None:
+    for flag, val in pairs:
+        vals = (val,) if isinstance(val, str) else (val or ())
+        if any(not v.strip() for v in vals):
+            raise InputError(f"{flag} must be nonempty")
+
+
+def _check_loop_xor(loop_names: Sequence[str], all_loops: bool) -> None:
+    if bool(loop_names) == bool(all_loops):
+        raise InputError("specify loop names/patterns or --all (mutually exclusive)")
+
+
+def _cmd_schema(args: argparse.Namespace, _brain_arg: str) -> int:
+    from bf import schemas
+
+    _emit(schemas.get_schema(args.name) if args.name is not None else schemas.export_schemas())
+    return 0
+
+
+def _cmd_init(args: argparse.Namespace, _brain_arg: str) -> int:
+    from bf import engine
+
+    _nonempty_opts(("path", args.path), ("--name", args.name))
+    _emit(engine.init_brain(Path(args.path), name=args.name or "", description=args.description))
+    return 0
+
+
+def _cmd_watch(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, watch
+
+    return int(watch.serve(config.select(brain_arg), fmt=args.format, color=_use_color(args)).get("exit_code", 0))
+
+
+def _cmd_status(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, status
+
+    view_arg = getattr(args, "active_view", "")
+    if args.watch is not None:
+        if view_arg:
+            raise InputError("--watch is not permitted under --view / BF_VIEW")
+        if args.format == "json":
+            raise InputError("--watch cannot be combined with --format json")
+        if args.check:
+            raise InputError("--watch cannot be combined with --check")
+        status.validate_watch_interval(args.watch)
+        return status.watch_status(config.select(brain_arg), interval=args.watch, color=_use_color(args))
+    res = status.status_summary(config.select(brain_arg), include_loops=args.loops, view=view_arg)
+    _emit_result(res, args.format or "json", args, status.render.format_status_text)
+    return (0 if res.get("ok", True) else 1) if args.check else 0
+
+
+def _cmd_pause(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, state
+
+    _check_loop_xor(args.loops, args.all_loops)
+    dur_s = (
+        as_input(models.parse_duration, args.pause_for, "--for", maximum=31_557_600)
+        if args.pause_for is not None
+        else None
+    )
+    _emit(
+        state.pause_loops(
+            config.select(brain_arg), args.loops, all_loops=args.all_loops, duration_s=dur_s, dry_run=args.dry_run
+        )
+    )
+    return 0
+
+
+def _cmd_resume(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, state
+
+    _check_loop_xor(args.loops, args.all_loops)
+    _emit(state.resume_loops(config.select(brain_arg), args.loops, all_loops=args.all_loops, dry_run=args.dry_run))
+    return 0
+
+
+def _cmd_events(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, events
+
+    _nonempty_opts(("--kind", args.kind), ("--source", args.source))
+    kw: dict[str, Any] = {
+        "since": args.since,
+        "kind": args.kind or "",
+        "source": args.source or "",
+        "limit": 20 if args.limit is None else args.limit,
+        "all_items": args.all_items,
+    }
+    events.validate_list_events_args(**kw)
+    store = config.select(brain_arg)
+    res = events.list_events(store, config.load(store).name, **kw)
+    _emit_result(res, args.format, args, render_text.format_events_text)
+    return 0
+
+
+def _cmd_logs(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, logs
+
+    _nonempty_opts(("loop", args.loop), ("--run", args.run_id))
+    kw: dict[str, Any] = {
+        "run_id": args.run_id or "",
+        "limit": 20 if args.limit is None else args.limit,
+        "all_items": args.all_items,
+    }
+    logs.validate_logs_args(args.loop or "", **kw)
+    res = logs.read_logs(config.select(brain_arg), args.loop or "", errors_only=args.errors_only, **kw)
+    _emit_result(res, args.format, args, render_text.format_logs_text)
+    return 0
+
+
+def _cmd_state(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, state
+
+    if args.state_action in {"show", "ack"}:
+        if not models.NAME_RE.fullmatch(args.loop):
+            raise InputError("loop name must use lowercase letters, digits, and hyphens")
+        store = config.select(brain_arg)
+        if args.state_action == "show":
+            res, fn = state.show_loop_state(store, args.loop), render_text.format_state_show_text
+        else:
+            res, fn = state.ack_loop_state(store, args.loop, dry_run=args.dry_run), render_text.format_state_ack_text
+        _emit_result(res, args.format, args, fn)
+        return 0
+    if args.state_action == "prune":
+        _emit(state.prune_state(config.select(brain_arg), dry_run=args.dry_run))
+        return 0
+    _check_loop_xor(args.loops, args.all_loops)
+    _emit(
+        state.reset_loops(
+            config.select(brain_arg),
+            args.loops,
+            all_loops=args.all_loops,
+            errors_only=args.errors_only,
+            dry_run=args.dry_run,
+        )
+    )
+    return 0
+
+
+def _cmd_emit(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, events
+
+    if not models.EVENT_KIND_RE.fullmatch(args.kind):
+        raise InputError("event kind must match ^[a-z][a-z0-9._-]{0,127}$")
+    if not models.NAME_RE.fullmatch(args.source):
+        raise InputError("event source must use lowercase letters, digits, and hyphens")
+    raw_data: dict[str, Any] = {}
+    if args.data is not None and args.data != "-":
+        raw_data = _parse_emit_data(
+            args.data, events.MAX_EVENT_LINE, dedupe=args.dedupe, empty_msg="--data must be a JSON object or '-'"
+        )
+    elif args.data is None and args.dedupe:
+        raise InputError("--dedupe requires a non-empty string 'id' in --data")
+    store = config.select(brain_arg)
+    brain_name = config.load(store).name
+    if args.data == "-":
+        _check_piped_stdin("pipe JSON object or pass --data JSON")
+        raw_in = sys.stdin.buffer.read(events.MAX_EVENT_LINE + 1)
+        raw_data = _parse_emit_data(
+            raw_in, events.MAX_EVENT_LINE, dedupe=args.dedupe, empty_msg="--data - received empty stdin"
+        )
+    ev, deduped = events.append_event(store, args.kind, args.source, raw_data, dedupe=args.dedupe, dry_run=args.dry_run)
+    _emit({"ok": True, "brain": brain_name, "event": ev, "deduped": deduped, "dry_run": args.dry_run})
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, verify
+
+    kw: dict[str, Any] = {
+        "only": args.only or "",
+        "limit": 50 if args.limit is None else args.limit,
+        "all_problems": args.all_problems,
+        "max_section_lines": args.max_section_lines,
+        "max_section_bytes": args.max_section_bytes,
+    }
+    verify.validate_check_args(**kw)
+    res = verify.validate(config.select(brain_arg), strict=args.strict, check_citations=args.citations, **kw)
+    _emit_result(res, args.format, args, render_text.format_check_text)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_run(args: argparse.Namespace, brain_arg: str, extra: list[str], has_passthrough: bool) -> int:
+    from bf import config, loops
+
+    if bool(args.loops) + bool(args.due) + bool(args.all_loops) + bool(args.failed_only) != 1:
+        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
+    if (extra or has_passthrough) and (args.due or args.all_loops or args.failed_only):
+        raise InputError("passthrough -- arguments require a single loop")
+    store = config.select(brain_arg)
+    stop_ev, term_ev = _SigFlag(), _SigFlag()
+
+    def _on_term(*_a: object) -> None:
+        term_ev.set()
+        stop_ev.set()
+
+    with models.signal_guard(signal.SIGTERM, _on_term):
+        res = loops.run_loops(
+            store,
+            args.loops,
+            due_only=args.due,
+            all_loops=args.all_loops,
+            failed_only=args.failed_only,
+            extra_args=extra,
+            has_passthrough=has_passthrough,
+            dry_run=args.dry_run,
+            stop_event=stop_ev,
+            term_event=term_ev,
+        )
+    _emit(res)
+    return 143 if term_ev.is_set() else (0 if res["ok"] else 1)
+
+
+def _cmd_ingest(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, records
+
+    _nonempty_opts(("--input", args.input), ("--schema", args.schema))
+    records.validate_ingest_args(
+        args.source, mode=args.mode, schema_name=args.schema or "", allow_removal=args.allow_removal
+    )
+    res = records.ingest(
+        config.select(brain_arg),
+        args.source,
+        _read_in(args.input),
+        mode=args.mode,
+        schema_name=args.schema or "",
+        allow_removal=args.allow_removal,
+        dry_run=args.dry_run,
+    )
+    _emit_result(res, "json", args)
+    return 0
+
+
+def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, reader
+
+    targets: list[str] = args.targets
+    eff_fmt = args.format
+    view_arg = getattr(args, "active_view", "")
+    opts: dict[str, Any] = {"max_bytes": args.max_bytes, "outline": args.outline, "full": args.full}
+    reader.validate_read_many_args(targets, fmt=eff_fmt, **opts)
+    store = config.select(brain_arg)
+    if len(targets) == 1:
+        res_r = reader.read_target(
+            store,
+            targets[0],
+            fmt=eff_fmt,
+            warn_raw_trunc=eff_fmt in {"raw", "text"},
+            color=_use_color(args),
+            view=view_arg,
+            **opts,
+        )
+        if isinstance(res_r, str):
+            _write_text(res_r)
+        else:
+            _emit(res_r)
+        return 0
+    if eff_fmt == "text":
+        ok_b, rendered = reader.read_targets_text(
+            store,
+            targets,
+            max_bytes=args.max_bytes,
+            warn_raw_trunc=True,
+            color=_use_color(args),
+            outline=args.outline,
+            view=view_arg,
+        )
+        _write_text(rendered)
+        return 0 if ok_b else 1
+    batch_res = reader.read_targets(store, targets, view=view_arg, **opts)
+    _emit(batch_res)
+    return 0 if batch_res["ok"] else 1
+
+
+def _cmd_query(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, query
+
+    _nonempty_opts(
+        ("--type", args.rtype),
+        ("--status", args.status),
+        ("--tag", args.tag),
+        ("--since", args.since),
+        ("--until", args.until),
+        ("--links-to", args.links_to),
+        ("--scope", args.scopes),
+        ("--exclude", args.exclude),
+    )
+    q_kw: dict[str, Any] = {
+        "kind": args.kind,
+        "scope": args.scopes,
+        "rtype": args.rtype or "",
+        "status": args.status or "",
+        "tag": args.tag or "",
+        "since": args.since or "",
+        "until": args.until or "",
+        "links_to": args.links_to or "",
+        "exclude": args.exclude,
+        "limit": 20 if args.limit is None else args.limit,
+        "all_items": args.all_items,
+    }
+    query.validate_query_args(args.query, **q_kw)
+    res = query.query(
+        config.select(brain_arg),
+        args.query,
+        all_sources=args.all_sources,
+        view=getattr(args, "active_view", ""),
+        **q_kw,
+    )
+    _emit_result(res, args.format, args, render_text.format_query_text)
+    return 0
+
+
+def _cmd_build(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, engine
+
+    res = engine.build(config.select(brain_arg), dry_run=args.dry_run)
+    _emit_result(res, "json", args)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_review(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, review
+
+    lim_rev = models.check_limit(args.limit, default=20, all_items=args.all_items)
+    clean_refs = review.validate_review_refs(args.refs)
+    res = review.review(
+        config.select(brain_arg),
+        limit=lim_rev,
+        all_items=args.all_items,
+        refs=clean_refs,
+        view=getattr(args, "active_view", ""),
+    )
+    _emit_result(res, args.format, args, render_text.format_review_text, review=True)
+    return 0 if res["ok"] else 1
+
+
+HANDLERS: dict[str, Callable[[argparse.Namespace, str], int]] = {
+    "schema": _cmd_schema,
+    "init": _cmd_init,
+    "watch": _cmd_watch,
+    "status": _cmd_status,
+    "pause": _cmd_pause,
+    "resume": _cmd_resume,
+    "events": _cmd_events,
+    "logs": _cmd_logs,
+    "state": _cmd_state,
+    "emit": _cmd_emit,
+    "check": _cmd_check,
+    "ingest": _cmd_ingest,
+    "read": _cmd_read,
+    "query": _cmd_query,
+    "build": _cmd_build,
+    "review": _cmd_review,
+}
+
+
 def _resolve_brain_arg(args: argparse.Namespace) -> str:
-    cmd = args.command
     root_vals = getattr(args, "root_brain", None) or []
-    state_vals = getattr(args, "state_brain", None) or []
-    sub_vals = getattr(args, "brain", None) or []
-    if cmd in {"init", "schema"} and root_vals:
-        raise InputError(f"bf {cmd} does not accept --brain")
-    vals = [*root_vals, *state_vals, *sub_vals]
-    if any(not v.strip() for v in vals):
-        raise InputError("--brain must be nonempty")
-    normed = {expand(Path(v)).resolve() for v in vals}
-    if len(normed) > 1:
+    if args.command in {"init", "schema"} and root_vals:
+        raise InputError(f"bf {args.command} does not accept --brain")
+    vals = [*root_vals, *(getattr(args, "state_brain", None) or ()), *(getattr(args, "brain", None) or ())]
+    _nonempty_opts(("--brain", vals))
+    if len({expand(Path(v)).resolve() for v in vals}) > 1:
         raise InputError("conflicting --brain values")
     return vals[0] if vals else ""
+
+
+_VIEW_COMMANDS = frozenset(("query", "read", "review", "status"))
+
+
+def _resolve_view_arg(args: argparse.Namespace) -> str:
+    from bf import config
+
+    vals = [*(getattr(args, "root_view", None) or ()), *(getattr(args, "view", None) or ())]
+    _nonempty_opts(("--view", vals))
+    cleaned = [v.strip() for v in vals]
+    if len(set(cleaned)) > 1:
+        raise InputError("conflicting --view values")
+    active = config.active_view_name(cleaned[0] if cleaned else "")
+    if active and args.command not in _VIEW_COMMANDS:
+        raise InputError(f"bf {args.command} is not permitted when a read-only view is active (--view / BF_VIEW)")
+    return active
 
 
 def run(argv: Sequence[str] | None = None) -> int:
@@ -36,7 +515,11 @@ def run(argv: Sequence[str] | None = None) -> int:
     try:
         head, extra, has_passthrough = _split_run(list(sys.argv[1:] if argv is None else argv))
         args = _build_parser().parse_args(head)
-        return HANDLERS[args.command](args, _resolve_brain_arg(args), extra, has_passthrough)
+        brain_arg = _resolve_brain_arg(args)
+        args.active_view = _resolve_view_arg(args)
+        if args.command == "run":
+            return _cmd_run(args, brain_arg, extra, has_passthrough)
+        return HANDLERS[args.command](args, brain_arg)
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
@@ -46,7 +529,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"bf: invalid input: {redact_secrets(printable(str(err)))}\n")
         return 2
     except (Error, OSError, UnicodeError) as err:
-        sys.stderr.write(f"bf: {redact_secrets(printable(failure(err)))}\n")
+        sys.stderr.write(f"bf: {safe_error(err)}\n")
         return 1
 
 

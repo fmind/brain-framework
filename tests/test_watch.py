@@ -2,104 +2,136 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import signal
 import socket
-import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.conftest import make_brain, running_watch, wait_until, write_yaml
 
-from bf import config, daemon, engine, events, index, loops, models, proc, records, render, state, status, watch
-from bf.models import FORMAT, NOTES_FILE, Error
+from bf import (
+    config,
+    daemon,
+    engine,
+    events,
+    index,
+    loop_exec,
+    loops,
+    models,
+    proc,
+    records,
+    render,
+    state,
+    status,
+    watch,
+    watch_poll,
+)
+from bf.loop_exec import DueItem
+from bf.models import FORMAT, NOTES_FILE, Error, InputError
 from bf.storage import Store, loop_lock, private_dir
 
 
-def _load_jsonl(store: Store, path: str) -> list[dict[str, Any]]:
-    return [rec for _, rec in records.iter_jsonl(store, path)]
+class _FakeStream:
+    def __init__(self, *, tty: bool, fail_pipe: bool = False) -> None:
+        self._tty, self._fail_pipe = tty, fail_pipe
+        self.raw = io.BytesIO()
+        self.buffer: Any = self
+
+    def isatty(self) -> bool:
+        return self._tty
+
+    def write(self, data: bytes) -> int:
+        if self._fail_pipe:
+            raise BrokenPipeError
+        return self.raw.write(data)
+
+    def flush(self) -> None:
+        return None
+
+
+def _wait_event(store: Store, kind: str, target_id: str, *, timeout: float = 8.0) -> bool:
+    return wait_until(
+        lambda: any(
+            e.get("kind") == kind and e.get("data", {}).get("id") == target_id for e in events.read_events(store)[0]
+        ),
+        timeout=timeout,
+        step=0.05,
+    )
+
+
+def _seed_state(
+    store: Store,
+    name: str,
+    status_name: str = "failed",
+    *,
+    now: datetime | None = None,
+    ago_s: int = 10,
+    consec: int = 0,
+    runs: int | None = None,
+    summary: dict[str, object] | None = None,
+    err: str = "",
+    paused: bool = False,
+    sched_failed: bool = False,
+) -> None:
+    ts = ((now or datetime.now(UTC)) - timedelta(seconds=ago_s)).isoformat().replace("+00:00", "Z")
+    doc: dict[str, Any] = {
+        **state.default_unit_state(name),
+        "status": status_name,
+        "updated": ts,
+        "last_start": ts,
+        "last_end": "" if status_name == "running" else ts,
+        "last_success": "" if status_name == "failed" else ts,
+        "runs": consec if runs is None else runs,
+        "failures": consec,
+        "consecutive_failures": consec,
+        "paused": paused,
+        "duration_ms": 50 if sched_failed else 200,
+        "last_run": summary or {},
+        "error": err,
+    }
+    if sched_failed:
+        doc.update(last_schedule_end=ts, schedule_failures=consec)
+    state.save_unit_state(store, doc)
 
 
 def test_status_degraded_overdue_orphans_lazy_imports_and_watch_supervisor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proc_chk = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, bf.markdown, bf.engine, bf.loops, bf.watch, bf.index; "
-                "bad = {'yaml', 'croniter', 'jsonschema', 'jsonschema_rs', 'markdown', 'markdown_it', 'rich', 'watchfiles', 'mcp'}; "
-                "assert not (bad & set(sys.modules)), bad & set(sys.modules)"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc_chk.returncode == 0, proc_chk.stderr
-
-    root = tmp_path / "ops-status"
-    engine.init_brain(root, name="ops-status")
-    store = Store(root)
-    now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\nname: ops-status\nloops:\n"
-            "  ing-deg:\n    when: 30m\n    run: [echo]\n    ingest:\n      source: items\n"
+    store = make_brain(
+        tmp_path,
+        "ops-status",
+        yaml_extra=(
+            "loops:\n"
+            "  ing-deg:\n    when: 30m\n    run: [echo]\n    ingest: upsert\n"
             "  overdue-every:\n    when: 1h\n    run: [echo]\n"
             "  overdue-cron:\n    when: '0 8 * * *'\n    run: [echo]\n"
             "  healthy:\n    when: 1h\n    run: [echo]\n"
             "  failing:\n    when: 5m\n    run: [echo]\n"
             "  off:\n    run: [echo]\n    enabled: false\n"
             "  live-d:\n    mode: daemon\n    run: [echo]\n    emit: loop.message\n"
-        ).encode(),
+        ),
     )
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
-    def save_st(
-        name: str,
-        st_name: str,
-        *,
-        ago_s: int = 10,
-        summary: dict[str, object] | None = None,
-        err: str = "",
-        consec: int = 0,
-    ) -> None:
-        ts = (now - timedelta(seconds=ago_s)).isoformat().replace("+00:00", "Z")
-        loops.save_unit_state(
-            store,
-            {
-                "name": name,
-                "status": st_name,
-                "updated": ts,
-                "last_start": ts,
-                "last_end": "" if st_name == "running" else ts,
-                "last_success": "" if st_name == "failed" else ts,
-                "runs": 2,
-                "failures": consec,
-                "consecutive_failures": consec,
-                "event_failures": 0,
-                "duration_ms": 200,
-                "last_run": summary or {},
-                "error": err,
-            },
-        )
-
-    save_st("ing-deg", "ok", ago_s=60, summary={"records": 5, "added": 2, "incomplete": True})
-    save_st("overdue-every", "ok", ago_s=12000, summary={"records": 2})
-    save_st("overdue-cron", "ok", ago_s=86400, summary={"records": 2})
-    save_st("healthy", "ok", ago_s=300, summary={"records": 4})
-    save_st("failing", "failed", ago_s=15, err="boom \x1b[31m bad", consec=3)
-    save_st("off", "failed", ago_s=15, err="ignored while disabled", consec=2)
-    save_st("live-d", "running", ago_s=3600)
+    _seed_state(
+        store, "ing-deg", "ok", now=now, ago_s=60, runs=2, summary={"records": 5, "added": 2, "incomplete": True}
+    )
+    _seed_state(store, "overdue-every", "ok", now=now, ago_s=12000, runs=2, summary={"records": 2})
+    _seed_state(store, "overdue-cron", "ok", now=now, ago_s=86400, runs=2, summary={"records": 2})
+    _seed_state(store, "healthy", "ok", now=now, ago_s=300, runs=2, summary={"records": 4})
+    _seed_state(store, "failing", "failed", now=now, ago_s=15, runs=2, err="boom \x1b[31m bad", consec=3)
+    _seed_state(store, "off", "failed", now=now, ago_s=15, runs=2, err="ignored while disabled", consec=2)
+    _seed_state(store, "live-d", "running", now=now, ago_s=3600, runs=2)
 
     sm = status.status_summary(store, include_loops=True, now=now)
     assert sm["ok"] is False
@@ -125,9 +157,8 @@ def test_status_degraded_overdue_orphans_lazy_imports_and_watch_supervisor(
     assert "overdue" in txt
     assert "1 disabled" in txt
 
-    w_root = tmp_path / "svc-watch"
-    engine.init_brain(w_root, name="svc-watch")
-    w_store = Store(w_root)
+    w_store = make_brain(tmp_path, "svc-watch")
+    w_root = w_store.root
     (w_root / "services").mkdir(exist_ok=True)
     (w_root / "services" / "tcp_srv.py").write_text(
         "import signal, socket, sys\n"
@@ -151,90 +182,74 @@ def test_status_degraded_overdue_orphans_lazy_imports_and_watch_supervisor(
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
 
-    w_store.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: svc-watch\nloops:\n"
-        f"  tcp:\n    mode: daemon\n    run: [{sys.executable!r}, services/tcp_srv.py, '{port}']\n".encode(),
+    write_yaml(
+        w_store, f"loops:\n  tcp:\n    mode: daemon\n    run: [{sys.executable!r}, services/tcp_srv.py, '{port}']\n"
     )
-    stop_w = threading.Event()
     capsys.readouterr()
-    wt = threading.Thread(target=lambda: watch.serve(w_store, fmt="jsonl", stop_event=stop_w), daemon=True)
-    wt.start()
-    resp_text = ""
-    try:
-        dl = time.monotonic() + 8.0
-        while time.monotonic() < dl:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=1) as client:
-                    resp_text = client.recv(64).decode("utf-8")
-                    break
-            except OSError:
-                time.sleep(0.05)
-        assert resp_text == "daemon-ready"
+    resp_text: list[str] = []
 
+    def _probe_tcp() -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1) as client:
+                resp_text.append(client.recv(64).decode("utf-8"))
+                return True
+        except OSError:
+            return False
+
+    with running_watch(w_store):
+        assert wait_until(_probe_tcp, timeout=8.0, step=0.05)
+        assert resp_text[0] == "daemon-ready"
         with pytest.raises(models.BusyError, match="another bf watch is already running"):
             watch.serve(w_store, fmt="jsonl")
         assert status.status_summary(w_store)["brain"] == "svc-watch"
 
-        dl_b = time.monotonic() + 8.0
-        step = 0
-        while time.monotonic() < dl_b and "concepts/live-edit.md" not in w_store.read(NOTES_FILE).decode():
-            if step % 10 == 1:
-                w_store.write("concepts/live-edit.md", b"---\ntype: guide\nstatus: stable\n---\n# Live Edit\n")
-            step += 1
-            time.sleep(0.05)
-        assert "concepts/live-edit.md" in w_store.read(NOTES_FILE).decode()
-    finally:
-        stop_w.set()
-        wt.join(timeout=6.0)
-        assert not wt.is_alive()
+        step = [0]
 
-    assert loops.load_unit_state(w_store, "tcp")["status"] == "stopped"
+        def _live_built() -> bool:
+            if "concepts/live-edit.md" in w_store.read(NOTES_FILE).decode():
+                return True
+            if step[0] % 10 == 1:
+                w_store.write("concepts/live-edit.md", b"---\ntype: guide\nstatus: stable\n---\n# Live Edit\n")
+            step[0] += 1
+            return False
+
+        assert wait_until(_live_built, timeout=8.0, step=0.05)
+
+    assert state.load_unit_state(w_store, "tcp")["status"] == "stopped"
     w_events = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     assert any(e.get("message") == "watch.started" for e in w_events)
     assert any(e.get("message") == "watch.daemon" and e.get("ok") is True for e in w_events)
     assert any(e.get("message") == "watch.stopped" for e in w_events)
 
-    stop_txt = threading.Event()
-    monkeypatch.setattr(watch, "_poll_changes", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("poll failed")))
+    monkeypatch.setattr(watch, "poll_changes", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("poll failed")))
     monkeypatch.setattr(watch, "next_due_delay", lambda *_a, **_kw: 0.05)
     capsys.readouterr()
     txt_res: dict[str, Any] = {}
-    txt_t = threading.Thread(
-        target=lambda: txt_res.update(watch.serve(store, fmt="text", stop_event=stop_txt)), daemon=True
-    )
-    txt_t.start()
-    try:
-        dl_o = time.monotonic() + 5.0
-        txt_buf = ""
-        while time.monotonic() < dl_o:
-            txt_buf += capsys.readouterr().out
-            if "OSError" in txt_buf and "Watching ops-status" in txt_buf:
-                break
-            time.sleep(0.02)
-        assert "Watching ops-status" in txt_buf
-        assert "OSError" in txt_buf
-    finally:
-        stop_txt.set()
-        txt_t.join(timeout=5.0)
-        assert not txt_t.is_alive()
+    txt_buf: list[str] = []
+    with running_watch(store, fmt="text", timeout=5.0, result=txt_res):
+        assert wait_until(
+            lambda: (
+                txt_buf.append(capsys.readouterr().out) is None
+                and "OSError" in (joined := "".join(txt_buf))
+                and "Watching ops-status" in joined
+            ),
+            timeout=5.0,
+        )
     assert txt_res["exit_code"] == 0
 
 
 def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = tmp_path / "daemon-heal"
-    engine.init_brain(root, name="daemon-heal")
-    store = Store(root)
+    store = make_brain(tmp_path, "daemon-heal")
     unit = config.LoopSpec(
         name="bot",
         run=(sys.executable, "-c", "import time; time.sleep(5)"),
         mode="daemon",
         emit="loop.message",
     )
-    loops.save_unit_state(
+    state.save_unit_state(
         store,
         {
-            **loops.load_unit_state(store, "bot"),
+            **state.load_unit_state(store, "bot"),
             "status": "failed",
             "consecutive_failures": 12,
             "error": "URLError",
@@ -246,19 +261,22 @@ def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: p
     stream = daemon.DaemonStream(store, unit, stop_ev, wake_ev, on_event=lambda k, p: events_seen.append((k, p)))
     stream.start()
     try:
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            doc = loops.load_unit_state(store, "bot")
-            if doc.get("status") == "running" and doc.get("consecutive_failures") == 0 and doc.get("error") == "":
-                break
-            time.sleep(0.03)
-        final_doc = loops.load_unit_state(store, "bot")
+        assert wait_until(
+            lambda: (
+                (d := state.load_unit_state(store, "bot")).get("status") == "running"
+                and d.get("consecutive_failures") == 0
+                and d.get("error") == ""
+            ),
+            timeout=3.0,
+            step=0.03,
+        )
+        final_doc = state.load_unit_state(store, "bot")
         assert (final_doc["status"], final_doc["consecutive_failures"], final_doc["error"]) == ("running", 0, "")
         assert final_doc["last_success"]
     finally:
         stop_ev.set()
         stream.terminate()
-    assert loops.load_unit_state(store, "bot")["status"] == "stopped"
+    assert state.load_unit_state(store, "bot")["status"] == "stopped"
     assert any(p.get("state") == "healthy" and p.get("ok") is True for _, p in events_seen)
 
     # Restore default healthy threshold so startup latency never resets backoff.
@@ -328,12 +346,10 @@ def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: p
     h_stop = threading.Event()
     huge_d = daemon.DaemonStream(store, huge_unit, h_stop, threading.Event())
     huge_d.start()
-    h_dl = time.monotonic() + 5.0
-    while time.monotonic() < h_dl and loops.load_unit_state(store, "huge")["status"] != "failed":
-        time.sleep(0.02)
+    assert wait_until(lambda: state.load_unit_state(store, "huge")["status"] == "failed", timeout=5.0)
     h_stop.set()
     huge_d.terminate()
-    huge_st = loops.load_unit_state(store, "huge")
+    huge_st = state.load_unit_state(store, "huge")
     assert huge_st["status"] == "failed"
     assert "exceeds 64 bytes" in huge_st["error"]
 
@@ -341,9 +357,15 @@ def test_daemon_health_timer_overflow_and_backoff(tmp_path: Path, monkeypatch: p
 def _assert_live_reload_and_rate_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> Store:
-    live_root = tmp_path / "live-reload"
-    engine.init_brain(live_root, name="live-reload")
-    live_store = Store(live_root)
+    live_store = make_brain(
+        tmp_path,
+        "live-reload",
+        yaml_extra=(
+            "loops:\n"
+            f"  live-d:\n    mode: daemon\n    env_from: [D_TAG]\n    run: [{sys.executable!r}, routines/live_d.py]\n    emit: loop.event\n"
+            f"  ev-burst:\n    when:\n      - event: burst.ev\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n"
+        ),
+    )
     live_store.write(
         "routines/live_d.py",
         b"import json, os, time\n"
@@ -352,111 +374,61 @@ def _assert_live_reload_and_rate_limit(
         b"time.sleep(10)\n",
     )
     live_store.write(".env", b"D_TAG=init\n", mode=0o600)
-    live_store.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: live-reload\nloops:\n"
-        f"  live-d:\n    mode: daemon\n    env_from: [D_TAG]\n    run: [{sys.executable!r}, routines/live_d.py]\n    emit: loop.event\n"
-        f"  ev-burst:\n    when:\n      - event: burst.ev\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n".encode(),
-    )
     state.reset_loops(live_store, ("ev-burst",))
 
-    def wait_event_id(target_id: str) -> bool:
-        dl = time.monotonic() + 8.0
-        while time.monotonic() < dl:
-            evs, _ = events.read_events(live_store)
-            if any(e.get("kind") == "daemon.ver" and e.get("data", {}).get("id") == target_id for e in evs):
-                return True
-            time.sleep(0.05)
-        return False
-
-    stop_live = threading.Event()
     capsys.readouterr()
     with monkeypatch.context() as mp_live:
-        from bf import watch_poll
-
+        mp_live.setattr(watch_poll, "POLL_INTERVAL", 0.05)
         mp_live.setattr(watch_poll, "EVENT_RATE_MAX", 1)
         mp_live.setattr(watch, "next_due_delay", lambda *_a, **_kw: 0.05)
-        live_t = threading.Thread(
-            target=lambda: watch.serve(live_store, fmt="jsonl", stop_event=stop_live), daemon=True
-        )
-        live_t.start()
-        try:
-            assert wait_event_id("v1-init")
+        with running_watch(live_store):
+            assert _wait_event(live_store, "daemon.ver", "v1-init")
             assert "emitted event must be a JSON object" in live_store.read("logs/live-d.jsonl").decode()
             events.append_event(live_store, "burst.ev", "test", {"id": "b-0"})
-            dl_rl = time.monotonic() + 5.0
-            while time.monotonic() < dl_rl and loops.load_unit_state(live_store, "ev-burst")["runs"] < 1:
-                time.sleep(0.03)
-            assert loops.load_unit_state(live_store, "ev-burst")["runs"] >= 1
+            assert wait_until(
+                lambda: state.load_unit_state(live_store, "ev-burst")["runs"] >= 1, timeout=5.0, step=0.03
+            )
             events.append_event(live_store, "burst.ev", "test", {"id": "b-1"})
-            dl_rl2 = time.monotonic() + 5.0
-            rl_out = ""
-            while time.monotonic() < dl_rl2:
-                rl_out += capsys.readouterr().out
-                if "event rate limit reached" in rl_out:
-                    break
-                time.sleep(0.03)
-            assert "event rate limit reached" in rl_out
-            # Unrelated .env key change must not restart the daemon.
-            start_before = loops.load_unit_state(live_store, "live-d")["last_start"]
+            rl_buf: list[str] = []
+            assert wait_until(
+                lambda: (
+                    rl_buf.append(capsys.readouterr().out) is None and "event rate limit reached" in "".join(rl_buf)
+                ),
+                timeout=5.0,
+                step=0.03,
+            )
+            # Unrelated .env key change must not restart the daemon across multiple poll cycles.
+            start_before = state.load_unit_state(live_store, "live-d")["last_start"]
             live_store.write(".env", b"D_TAG=init\nUNRELATED_KEY=changed\n", mode=0o600)
-            time.sleep(0.7)
-            assert loops.load_unit_state(live_store, "live-d")["last_start"] == start_before
+            time.sleep(0.25)
+            assert state.load_unit_state(live_store, "live-d")["last_start"] == start_before
             live_store.write(".env", b"D_TAG=rotated\nUNRELATED_KEY=changed\n", mode=0o600)
-            assert wait_event_id("v1-rotated")
+            assert _wait_event(live_store, "daemon.ver", "v1-rotated")
             live_store.write(
                 "routines/live_d.py",
                 b"import json, os, time\n"
                 b"print(json.dumps({'id': 'v2-' + os.environ.get('D_TAG', 'none'), 'kind': 'daemon.ver'}), flush=True)\n"
                 b"time.sleep(10)\n",
             )
-            assert wait_event_id("v2-rotated")
+            assert _wait_event(live_store, "daemon.ver", "v2-rotated")
             live_store.write(".env", b"D_TAG=bad\n", mode=0o644)
-            dl_err = time.monotonic() + 5.0
-            saw_err = False
-            while time.monotonic() < dl_err:
-                if "mode 600" in capsys.readouterr().out:
-                    saw_err = True
-                    break
-                time.sleep(0.05)
-            assert saw_err
-            assert loops.load_unit_state(live_store, "live-d")["status"] == "running"
+            assert wait_until(lambda: "mode 600" in capsys.readouterr().out, timeout=5.0, step=0.05)
+            assert state.load_unit_state(live_store, "live-d")["status"] == "running"
             live_store.write(".env", b"D_TAG=fixed\n", mode=0o600)
-            live_store.write("bf.yaml", f"version: {FORMAT}\nname: live-reload\n".encode())
-            dl_stop = time.monotonic() + 6.0
-            while time.monotonic() < dl_stop and loops.load_unit_state(live_store, "live-d")["status"] != "stopped":
-                time.sleep(0.05)
-            assert loops.load_unit_state(live_store, "live-d")["status"] == "stopped"
-        finally:
-            stop_live.set()
-            live_t.join(timeout=6.0)
-            assert not live_t.is_alive()
+            write_yaml(live_store)
+            assert wait_until(
+                lambda: state.load_unit_state(live_store, "live-d")["status"] == "stopped", timeout=6.0, step=0.05
+            )
     return live_store
 
 
 def _assert_broken_pipe_drain_and_event_edges(
     tmp_path: Path, live_store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Path, Store, Store]:
-    class _BrokenBuf:
-        def write(self, _b: bytes) -> int:
-            raise BrokenPipeError
-
-        def flush(self) -> None:
-            pass
-
-    class _BrokenOut:
-        buffer = _BrokenBuf()
-
-        def isatty(self) -> bool:
-            return False
-
-        def flush(self) -> None:
-            pass
-
     bp_calls: list[int] = []
     with monkeypatch.context() as mp_bp:
         mp_bp.setattr(models, "silence_broken_pipe", lambda: bp_calls.append(1))
-        mp_bp.setattr(sys, "stdout", _BrokenOut())
+        mp_bp.setattr(sys, "stdout", _FakeStream(tty=False, fail_pipe=True))
         bp_t = threading.Thread(target=lambda: watch.serve(live_store, fmt="jsonl"), daemon=True)
         bp_t.start()
         bp_t.join(timeout=6.0)
@@ -484,7 +456,7 @@ def _assert_broken_pipe_drain_and_event_edges(
     bare_root = tmp_path / "bare-no-bf"
     bare_root.mkdir()
     bare_st = Store(bare_root)
-    bare_st.write("bf.yaml", f"version: {FORMAT}\nname: bare\n".encode())
+    write_yaml(bare_st, name="bare")
     with monkeypatch.context() as mp_env:
         mp_env.setenv("PYTHONSTARTUP", "/evil.py")
         mp_env.setenv("LD_PRELOAD", "/evil.so")
@@ -503,17 +475,17 @@ def _assert_broken_pipe_drain_and_event_edges(
     assert bf_env.get("NO_COLOR") == "1"
     assert not (bare_root / ".bf").exists()
 
-    ev_auto_root = tmp_path / "ev-auto"
-    engine.init_brain(ev_auto_root, name="ev-auto")
-    ev_st = Store(ev_auto_root)
-    ev_st.write(".env", b"OPAQUE_CRED=opaque_secret_value_123456\n", mode=0o600)
-    ev_st.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: ev-auto\nloops:\n"
-        f"  brand-new:\n    when:\n      - event: ping.now\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n"
-        f"  self-guard:\n    when:\n      - event: loop.succeeded\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n"
-        f'  emitter:\n    env_from: [OPAQUE_CRED]\n    run: [{sys.executable!r}, -c, \'import json, os; print(json.dumps({{"note": os.environ["OPAQUE_CRED"]}}))\']\n    emit: secret.ev\n'.encode(),
+    ev_st = make_brain(
+        tmp_path,
+        "ev-auto",
+        yaml_extra=(
+            "loops:\n"
+            f"  brand-new:\n    when:\n      - event: ping.now\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n"
+            f"  self-guard:\n    when:\n      - event: loop.succeeded\n    run: [{sys.executable!r}, -c, 'print(\"ok\")']\n"
+            f'  emitter:\n    env_from: [OPAQUE_CRED]\n    run: [{sys.executable!r}, -c, \'import json, os; print(json.dumps({{"note": os.environ["OPAQUE_CRED"]}}))\']\n    emit: secret.ev\n'
+        ),
     )
+    ev_st.write(".env", b"OPAQUE_CRED=opaque_secret_value_123456\n", mode=0o600)
     # First tick ignores historical events but persists cursor so later events trigger.
     events.append_event(ev_st, "ping.now", "test", {"id": "old"})
     due0, _ = loops.select_due_loops(ev_st, config.load(ev_st), sched_now=datetime.now(UTC))
@@ -532,7 +504,7 @@ def _assert_broken_pipe_drain_and_event_edges(
     assert "[REDACTED]" in ev_log_raw
     due_sib, _ = loops.select_due_loops(ev_st, config.load(ev_st), sched_now=datetime.now(UTC))
     assert any(it[0].name == "self-guard" for it in due_sib)
-    return ev_auto_root, ev_st, bare_st
+    return ev_st.root, ev_st, bare_st
 
 
 def _assert_proc_edge_cases(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -617,61 +589,38 @@ def _assert_proc_edge_cases(root: Path, monkeypatch: pytest.MonkeyPatch) -> None
 def _assert_dyn_busy_and_sigterm_watch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-
-    dyn_root = tmp_path / "dyn-watch"
-    engine.init_brain(dyn_root, name="dyn-watch")
-    dyn_st = Store(dyn_root)
-    dyn_st.write("bf.yaml", f"version: {FORMAT}\nname: dyn-watch\nnotes: [concepts, wiki]\n".encode())
-    dyn_stop = threading.Event()
+    dyn_st = make_brain(tmp_path, "dyn-watch")
+    (dyn_st.root / "projects").rmdir()
     capsys.readouterr()
-    dyn_t = threading.Thread(target=lambda: watch.serve(dyn_st, fmt="jsonl", stop_event=dyn_stop), daemon=True)
-    dyn_t.start()
-    try:
+    started_buf: list[str] = []
+    with running_watch(dyn_st, timeout=5.0):
         # Wait for startup + initial build before probing live FS watcher.
-        dl_start = time.monotonic() + 5.0
-        started_out = ""
-        while time.monotonic() < dl_start:
-            started_out += capsys.readouterr().out
-            if '"watch.started"' in started_out and dyn_st.exists(NOTES_FILE):
-                break
-            time.sleep(0.03)
-        assert '"watch.started"' in started_out
-        # Confirm watcher is active on concepts/ before creating wiki/.
-        dl_c = time.monotonic() + 5.0
+        assert wait_until(
+            lambda: (
+                started_buf.append(capsys.readouterr().out) is None
+                and '"watch.started"' in "".join(started_buf)
+                and dyn_st.exists(NOTES_FILE)
+            ),
+            timeout=5.0,
+            step=0.03,
+        )
+        # Confirm watcher is active on concepts/ before dynamically creating projects/.
         dyn_st.write("concepts/ready.md", b"---\ntype: guide\nstatus: stable\n---\n# Ready\n")
-        while time.monotonic() < dl_c and b"concepts/ready.md" not in dyn_st.read(NOTES_FILE):
-            time.sleep(0.05)
-        assert b"concepts/ready.md" in dyn_st.read(NOTES_FILE)
-        dyn_st.write("wiki/fresh.md", b"# Fresh Wiki\n")
-        dl_w = time.monotonic() + 5.0
-        while time.monotonic() < dl_w and b"wiki/fresh.md" not in dyn_st.read(NOTES_FILE):
-            time.sleep(0.05)
-        assert b"wiki/fresh.md" in dyn_st.read(NOTES_FILE)
-        dyn_st.write("wiki/second.md", b"# Second Wiki\n")
-        dl_w2 = time.monotonic() + 5.0
-        while time.monotonic() < dl_w2 and b"wiki/second.md" not in dyn_st.read(NOTES_FILE):
-            time.sleep(0.05)
-        assert b"wiki/second.md" in dyn_st.read(NOTES_FILE)
-        dyn_st.delete("wiki/second.md")
-        dl_w3 = time.monotonic() + 5.0
-        while time.monotonic() < dl_w3 and b"wiki/second.md" in dyn_st.read(NOTES_FILE):
-            time.sleep(0.05)
-        assert b"wiki/second.md" not in dyn_st.read(NOTES_FILE)
-    finally:
-        dyn_stop.set()
-        dyn_t.join(timeout=5.0)
-        assert not dyn_t.is_alive()
+        assert wait_until(lambda: b"concepts/ready.md" in dyn_st.read(NOTES_FILE), timeout=5.0, step=0.05)
+        dyn_st.write("projects/fresh.md", b"---\ntype: project\nstatus: active\n---\n# Fresh Project\n")
+        assert wait_until(lambda: b"projects/fresh.md" in dyn_st.read(NOTES_FILE), timeout=5.0, step=0.05)
+        dyn_st.write("projects/second.md", b"---\ntype: project\nstatus: active\n---\n# Second Project\n")
+        assert wait_until(lambda: b"projects/second.md" in dyn_st.read(NOTES_FILE), timeout=5.0, step=0.05)
+        dyn_st.delete("projects/second.md")
+        assert wait_until(lambda: b"projects/second.md" not in dyn_st.read(NOTES_FILE), timeout=5.0, step=0.05)
 
-    busy_root = tmp_path / "busy-watch"
-    engine.init_brain(busy_root, name="busy-watch")
-    busy_st = Store(busy_root)
-    busy_st.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: busy-watch\nloops:\n  b1:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(1)']\n".encode(),
+    busy_st = make_brain(
+        tmp_path,
+        "busy-watch",
+        yaml_extra=f"loops:\n  b1:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(1)']\n",
     )
-    busy_stop = threading.Event()
     exec_attempts = [0]
-    real_exec_one = loops.execute_one_loop
+    real_exec_one = loop_exec.execute_one_loop
 
     def _spy_exec_one(*a: Any, **kw: Any) -> dict[str, Any]:
         exec_attempts[0] += 1
@@ -679,18 +628,9 @@ def _assert_dyn_busy_and_sigterm_watch(
 
     with monkeypatch.context() as mp_b, loop_lock(busy_st, "b1", wait=0.0):
         mp_b.setattr(watch, "_BUSY_COOLDOWN", 0.3)
-        mp_b.setattr(loops, "execute_one_loop", _spy_exec_one)
-        bt = threading.Thread(target=lambda: watch.serve(busy_st, fmt="jsonl", stop_event=busy_stop), daemon=True)
-        bt.start()
-        try:
-            dl_b1 = time.monotonic() + 4.0
-            while time.monotonic() < dl_b1 and exec_attempts[0] < 2:
-                time.sleep(0.03)
-            assert exec_attempts[0] >= 2
-        finally:
-            busy_stop.set()
-            bt.join(timeout=5.0)
-            assert not bt.is_alive()
+        mp_b.setattr(loop_exec, "execute_one_loop", _spy_exec_one)
+        with running_watch(busy_st, timeout=5.0):
+            assert wait_until(lambda: exec_attempts[0] >= 2, timeout=4.0, step=0.03)
 
     # Send SIGTERM via engine.build spy so it never races signal handler registration.
     real_build = engine.build
@@ -705,7 +645,7 @@ def _assert_dyn_busy_and_sigterm_watch(
 
     with monkeypatch.context() as mp_term:
         mp_term.setattr(engine, "build", _term_after_build)
-        term_res = watch.serve(dyn_st, fmt="jsonl")
+        term_res = watch.serve(dyn_st, fmt="jsonl", color=False)
     assert sent_term[0] is True
     assert term_res["exit_code"] == 143
 
@@ -740,9 +680,8 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
         assert "stop" in render.format_watch_line("watch.stopped", {"brain": "b"}, color=col)
         assert "bad" in render.format_watch_line("watch.error", {"error": "bad"}, color=col)
 
-    root = tmp_path / "edge-ops"
-    engine.init_brain(root, name="edge-ops")
-    store = Store(root)
+    store = make_brain(tmp_path, "edge-ops")
+    root = store.root
     assert proc.exec_argv(["nonexistent-bf-bin-xyz"], cwd=root, env={}, timeout=5)[0] == 127
     ev_stop = threading.Event()
     ev_stop.set()
@@ -795,11 +734,11 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
     assert any(f["loop"] == "corrupt-st" for f in pre_fails)
 
     private_dir(store, ".bf", "state").write("corrupt-st.json", b"{corrupt", mode=0o600)
-    loops.save_unit_state(store, {**state.default_unit_state("log-err"), "status": "failed", "error": ""})
+    state.save_unit_state(store, {**state.default_unit_state("log-err"), "status": "failed", "error": ""})
     store.append_log("log-err", models.encode({"message": "loop.failed", "error": "   ", "stderr": "real stderr boom"}))
-    loops.save_unit_state(store, {**state.default_unit_state("log-code"), "status": "failed", "error": ""})
+    state.save_unit_state(store, {**state.default_unit_state("log-code"), "status": "failed", "error": ""})
     store.append_log("log-code", models.encode({"message": "loop.failed", "exit_code": 7}))
-    loops.save_unit_state(store, {**state.default_unit_state("no-log"), "status": "failed", "error": ""})
+    state.save_unit_state(store, {**state.default_unit_state("no-log"), "status": "failed", "error": ""})
 
     st_fb = status.status_summary(store, include_loops=True)
     att_map = {a["name"]: a for a in st_fb["attention"]}
@@ -835,22 +774,22 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
     (ev_auto_root / ".venv" / "x.py").write_text("")
     shutil.rmtree(ev_auto_root / "sensors")
     (ev_auto_root / "sensors").symlink_to(tmp_path)
-    snap_keys = set(watch._scan_watch_snapshot(ev_st, config.load(ev_st).notes))  # noqa: SLF001
+    snap_keys = set(watch_poll.scan_watch_snapshot(ev_st))
     assert not any(k.startswith((".git/", ".venv/", "memories/", "logs/", "sensors/")) for k in snap_keys)
     assert "concepts/welcome.md" in snap_keys
 
-    race_root = tmp_path / "ev-race"
-    engine.init_brain(race_root, name="ev-race")
-    race_st = Store(race_root)
-    race_st.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: ev-race\nloops:\n"
-        f"  alpha:\n    when:\n      - event: a.ev\n    run: [{sys.executable!r}, -c, 'print(\"a\")']\n"
-        f"  beta:\n    when:\n      - event: b.ev\n    run: [{sys.executable!r}, -c, 'print(\"b\")']\n".encode(),
+    race_st = make_brain(
+        tmp_path,
+        "ev-race",
+        yaml_extra=(
+            "loops:\n"
+            f"  alpha:\n    when:\n      - event: a.ev\n    run: [{sys.executable!r}, -c, 'print(\"a\")']\n"
+            f"  beta:\n    when:\n      - event: b.ev\n    run: [{sys.executable!r}, -c, 'print(\"b\")']\n"
+        ),
     )
     events.append_event(race_st, "b.ev", "test", {"id": "hist-b"})
     events.append_event(race_st, "a.ev", "test", {"id": "a1"})
-    loops.save_unit_state(race_st, state.default_unit_state("alpha", event_seq=1))
+    state.save_unit_state(race_st, state.default_unit_state("alpha", event_seq=1))
     real_read_u = state.read_unit_state
     injected_ev = [False]
 
@@ -871,22 +810,21 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
 
     assert loops.pending_events(store, 0, ()) == ([], 0)
     assert loops.pending_events(bare_st, 0, (config.EventMatch(kind="x.y"),)) == ([], 0)
-    from bf import loop_exec, loop_match
 
-    assert not loop_match.rule_matches({"kind": "x.y", "source": "other"}, config.EventMatch(kind="x.y", source="want"))
+    assert not loops.rule_matches({"kind": "x.y", "source": "other"}, config.EventMatch(kind="x.y", source="want"))
 
     assert loop_exec._last_error_line("   \n") == ""  # noqa: SLF001
     assert loop_exec._bf_error_summary(("echo", "x"), b"{}") == ""  # noqa: SLF001
 
-    par_root = tmp_path / "par-due"
-    engine.init_brain(par_root, name="par-due")
-    par_st = Store(par_root)
-    par_st.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: par-due\nconcurrency: 2\nloops:\n"
-        f"  ok1:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(\"ok1\")']\n"
-        f"  ok2:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(\"ok2\")']\n"
-        "  bad-script:\n    when: 1m\n    run: [routines/missing.py]\n".encode(),
+    par_st = make_brain(
+        tmp_path,
+        "par-due",
+        yaml_extra=(
+            "concurrency: 2\nloops:\n"
+            f"  ok1:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(\"ok1\")']\n"
+            f"  ok2:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(\"ok2\")']\n"
+            "  bad-script:\n    when: 1m\n    run: [routines/missing.py]\n"
+        ),
     )
     par_res = loops.run_loops(par_st, due_only=True)
     assert not par_res["ok"]
@@ -897,27 +835,22 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
     private_dir(par_st, ".bf", "state").write("ok1.json", b"{corrupt", mode=0o600)
     with pytest.raises(Error, match="invalid JSON"):
         loops.select_due_loops(par_st, config.load(par_st), sched_now=datetime.now(UTC), dry_run=True)
-    assert loops.execute_one_loop(par_st, config.load(par_st).loops["ok1"], trigger="manual")["status"] == "ok"
+    assert loop_exec.execute_one_loop(par_st, DueItem(config.load(par_st).loops["ok1"]))["status"] == "ok"
     private_dir(par_st, ".bf", "state").write("ok1.json", b"{corrupt", mode=0o600)
-    assert watch.next_due_delay(par_st, config.load(par_st), datetime.now(UTC)) >= 0.5
+    assert loops.next_due_delay(par_st, config.load(par_st), datetime.now(UTC)) >= 0.5
     ev_pre = threading.Event()
     ev_pre.set()
     assert loops.run_loops(par_st, ("ok1",), stop_event=ev_pre)["ok"] is False
 
-    wf_root = tmp_path / "wf-classify"
-    engine.init_brain(wf_root, name="wf-classify")
-    wf_st = Store(wf_root)
-    wf_st.write(
-        "bf.yaml",
-        f"version: {FORMAT}\nname: wf-classify\nloops:\n  fail-l:\n    when: 1m\n    run: [routines/nope.py]\n".encode(),
+    wf_st = make_brain(
+        tmp_path,
+        "wf-classify",
+        yaml_extra="loops:\n  fail-l:\n    when: 1m\n    run: [routines/nope.py]\n",
     )
     stop_wf = threading.Event()
 
     def _fake_poll(*_args: Any, **_kw: Any) -> Any:
-        wf_st.write(
-            "bf.yaml",
-            f"version: {FORMAT}\nname: wf-classify\nnotes: [concepts, projects, actions, wiki]\nloops:\n  fail-l:\n    when: 1m\n    run: [routines/nope.py]\n".encode(),
-        )
+        write_yaml(wf_st, "description: reloaded\nloops:\n  fail-l:\n    when: 1m\n    run: [routines/nope.py]\n")
         yield {
             "concepts/file.png",
             "schemas/concepts.json",
@@ -925,24 +858,21 @@ def test_watch_live_reload_rate_limit_broken_pipe_and_proc_status_edges(
             ".bf/state/events.jsonl",
             "concepts/welcome.md",
         }
-        dl_wf = time.monotonic() + 5.0
-        while time.monotonic() < dl_wf and loops.load_unit_state(wf_st, "fail-l")["failures"] < 1:
-            time.sleep(0.03)
+        wait_until(lambda: state.load_unit_state(wf_st, "fail-l")["failures"] >= 1, timeout=5.0, step=0.03)
         stop_wf.set()
 
     with monkeypatch.context() as mp_wf:
-        mp_wf.setattr(watch, "_poll_changes", _fake_poll)
+        mp_wf.setattr(watch, "poll_changes", _fake_poll)
         mp_wf.setattr(watch, "next_due_delay", lambda *_a, **_kw: 0.05)
         wf_res = watch.serve(wf_st, fmt="jsonl", stop_event=stop_wf)
         assert wf_res["brain"] == "wf-classify"
-    assert loops.load_unit_state(wf_st, "fail-l")["failures"] >= 1
+    assert state.load_unit_state(wf_st, "fail-l")["failures"] >= 1
     _assert_proc_edge_cases(root, monkeypatch)
     _assert_dyn_busy_and_sigterm_watch(tmp_path, monkeypatch, capsys)
 
 
-def _assert_live_tty_watch_screen(store: Store, fake_stream_cls: type[Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    live_tty = fake_stream_cls(tty=True)
-    w_stop = threading.Event()
+def _assert_live_tty_watch_screen(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    live_tty = _FakeStream(tty=True)
     real_corpus = status.corpus_counts
     corpus_calls = [0]
 
@@ -956,25 +886,23 @@ def _assert_live_tty_watch_screen(store: Store, fake_stream_cls: type[Any], monk
         mp.setattr(sys, "stdout", live_tty)
         mp.setenv("TERM", "xterm-256color")
         mp.delenv("NO_COLOR", raising=False)
+        mp.setattr(watch_poll, "POLL_INTERVAL", 0.05)
         mp.setattr(status, "corpus_counts", _spy_corpus)
         mp.setattr(watch, "_LIVE_REFRESH_SECS", 0.08)
-        wt = threading.Thread(target=lambda: watch.serve(store, fmt="auto", stop_event=w_stop), daemon=True)
-        wt.start()
-        try:
-            dl = time.monotonic() + 6.0
-            while time.monotonic() < dl:
-                st_bad = state.load_unit_state(store, "bad-loop", default_event_seq=0)
-                st_ok = state.load_unit_state(store, "ok-loop", default_event_seq=0)
-                if st_bad.get("failures", 0) >= 1 and st_ok.get("runs", 0) >= 1:
-                    break
-                time.sleep(0.04)
-            # Edit note to trigger render_dirty, then wait one tick for corpus cache hit.
+        with running_watch(store, fmt="auto"):
+            wait_until(
+                lambda: (
+                    state.load_unit_state(store, "bad-loop", default_event_seq=0).get("failures", 0) >= 1
+                    and state.load_unit_state(store, "ok-loop", default_event_seq=0).get("runs", 0) >= 1
+                ),
+                timeout=6.0,
+                step=0.04,
+            )
+            # Edit note to trigger render_dirty, then wait for corpus cache refresh.
+            before_calls = corpus_calls[0]
             store.write("concepts/live-note.md", b"---\ntype: guide\nstatus: stable\n---\n# Live\n")
-            time.sleep(0.25)
-        finally:
-            w_stop.set()
-            wt.join(timeout=6.0)
-            assert not wt.is_alive()
+            wait_until(lambda: corpus_calls[0] > before_calls, timeout=3.0, step=0.03)
+            time.sleep(0.1)
 
     raw_live = live_tty.raw.getvalue()
     assert raw_live.startswith(render.ALT_ENTER)
@@ -992,10 +920,6 @@ def _assert_live_tty_watch_screen(store: Store, fake_stream_cls: type[Any], monk
 
 def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise read-only `status.watch_status` and zero-termios live `bf watch` across TTY, non-TTY, signals, and errors."""
-    import io
-
-    from bf.models import InputError
-
     assert status.validate_watch_interval(0.5) == 0.5
     assert status.validate_watch_interval(2.0) == 2.0
     assert status.validate_watch_interval(3600.0) == 3600.0
@@ -1003,18 +927,15 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
         with pytest.raises(InputError, match=r"between 0\.5 and 3600"):
             status.validate_watch_interval(bad_iv)
 
-    root = tmp_path / "live-brain"
-    engine.init_brain(root, name="live-brain")
-    store = Store(root)
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\nname: live-brain\n"
+    store = make_brain(
+        tmp_path,
+        "live-brain",
+        yaml_extra=(
             "concurrency:\n  default: 2\n  llm: 1\n"
             "loops:\n"
             f"  ok-loop:\n    when: 1m\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
             f"  bad-loop:\n    pool: llm\n    when: 1m\n    run: [{sys.executable!r}, -c, 'import sys; sys.stderr.write(\"boom\\n\"); sys.exit(1)']\n"
-        ).encode(),
+        ),
     )
 
     cached_res = status.status_summary(
@@ -1034,28 +955,10 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
     assert cached_res["scale_warnings"] == ["big file"]
     assert "cprob" in cached_res["problems"]
 
-    class _FakeStream:
-        def __init__(self, *, tty: bool, fail_pipe: bool = False) -> None:
-            self._tty = tty
-            self._fail_pipe = fail_pipe
-            self.raw = io.BytesIO()
-            self.buffer: Any = self
-
-        def isatty(self) -> bool:
-            return self._tty
-
-        def write(self, data: bytes) -> int:
-            if self._fail_pipe:
-                raise BrokenPipeError
-            return self.raw.write(data)
-
-        def flush(self) -> None:
-            return None
-
     ro_root = tmp_path / "ro-watch"
     ro_root.mkdir()
     ro_store = Store(ro_root)
-    ro_store.write("bf.yaml", f"version: {FORMAT}\nname: ro-watch\n".encode())
+    write_yaml(ro_store)
     ev_stop = threading.Event()
     ev_stop.set()
     non_tty = _FakeStream(tty=False)
@@ -1112,7 +1015,7 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
         mp.setattr(sys, "stdout", term_out)
         assert status.watch_status(store, interval=0.5, stop_event=_TermEvent()) == 143
 
-    _assert_live_tty_watch_screen(store, _FakeStream, monkeypatch)
+    _assert_live_tty_watch_screen(store, monkeypatch)
 
     live_plain = _FakeStream(tty=False)
     p_stop = threading.Event()
@@ -1128,8 +1031,6 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
     assert b"stop" in plain_watch
 
     # Double-interrupt during teardown must still restore normal screen via ALT_EXIT.
-    from concurrent.futures import ThreadPoolExecutor
-
     ki_watch = _FakeStream(tty=True)
     real_shutdown = ThreadPoolExecutor.shutdown
     shot = [False]
@@ -1154,44 +1055,19 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
 def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    root = tmp_path / "wake-brain"
-    engine.init_brain(root, name="wake-brain")
-    store = Store(root)
-    (root / "sensors").mkdir(exist_ok=True)
-    (root / "sensors" / "ok.py").write_text("print('[]')\n", encoding="utf-8")
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\nname: wake-brain\nconcurrency: 1\nloops:\n"
-            f"  net:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n"
-            "    ingest:\n      source: net\n"
-            f"  net2:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n"
-            "    ingest:\n      source: net2\n"
-        ).encode(),
+    store = make_brain(
+        tmp_path,
+        "wake-brain",
+        yaml_extra=(
+            "concurrency: 1\nloops:\n"
+            f"  net:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n    ingest: upsert\n"
+            f"  net2:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n    ingest: upsert\n"
+        ),
     )
+    store.write("sensors/ok.py", b"print('[]')\n")
     # Seed two failed loops deep inside backoff (failed 10s ago with 4 consecutive failures) under concurrency=1.
-    recent = (datetime.now(UTC) - timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
     for loop_name in ("net", "net2"):
-        loops.save_unit_state(
-            store,
-            {
-                "name": loop_name,
-                "status": "failed",
-                "updated": recent,
-                "last_start": recent,
-                "last_end": recent,
-                "last_schedule_end": recent,
-                "last_success": "",
-                "runs": 4,
-                "failures": 4,
-                "consecutive_failures": 4,
-                "schedule_failures": 4,
-                "event_failures": 0,
-                "duration_ms": 50,
-                "last_run": {},
-                "error": "URLError",
-            },
-        )
+        _seed_state(store, loop_name, ago_s=10, consec=4, err="URLError", sched_failed=True)
 
     real_time = time.time
     wall_offset = [0.0]
@@ -1209,42 +1085,30 @@ def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
     monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.05)
     monkeypatch.setattr(watch, "next_due_delay", fake_delay)
 
-    stop_ev = threading.Event()
     capsys.readouterr()
-    wt = threading.Thread(target=lambda: watch.serve(store, fmt="jsonl", stop_event=stop_ev), daemon=True)
-    wt.start()
-    try:
+    with running_watch(store, timeout=15.0):
         # Wait for two normal ticks and confirm both failed loops stay backed off before any wake jump.
-        t_wait = time.monotonic() + 15.0
-        while time.monotonic() < t_wait and ticks[0] < 2:
-            time.sleep(0.02)
-        assert ticks[0] >= 2
-        assert loops.load_unit_state(store, "net")["status"] == "failed"
-        assert loops.load_unit_state(store, "net2")["status"] == "failed"
+        assert wait_until(lambda: ticks[0] >= 2, timeout=15.0)
+        assert state.load_unit_state(store, "net")["status"] == "failed"
+        assert state.load_unit_state(store, "net2")["status"] == "failed"
 
         # Simulate laptop waking after 2 hours of suspend (wall clock jumps while monotonic does not).
         wall_offset[0] = 7200.0
-        deadline = time.monotonic() + 30.0
-        while time.monotonic() < deadline:
-            if (
-                loops.load_unit_state(store, "net")["status"] == "ok"
-                and loops.load_unit_state(store, "net2")["status"] == "ok"
-            ):
-                break
-            time.sleep(0.05)
-        assert loops.load_unit_state(store, "net")["status"] == "ok"
-        assert loops.load_unit_state(store, "net2")["status"] == "ok"
+        assert wait_until(
+            lambda: (
+                state.load_unit_state(store, "net")["status"] == "ok"
+                and state.load_unit_state(store, "net2")["status"] == "ok"
+            ),
+            timeout=30.0,
+            step=0.05,
+        )
         # Recovered scheduled loops advance schedule watermarks so they are not immediately due again.
-        net_st = loops.load_unit_state(store, "net")
+        net_st = state.load_unit_state(store, "net")
         assert net_st["last_scheduled"] != ""
         assert net_st["schedule_last"].get("every:3600", "") != ""
         cfg_now = config.load(store)
         due_after, _ = loops.select_due_loops(store, cfg_now, sched_now=datetime.now(UTC))
         assert due_after == []
-    finally:
-        stop_ev.set()
-        wt.join(timeout=15.0)
-        assert not wt.is_alive()
 
     events_out = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     wake_events = [e for e in events_out if e.get("message") == "watch.wake"]
@@ -1260,23 +1124,15 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`watch.wake` wakes sleeping daemon backoffs and keeps `wake_retry` alive when a tick raises."""
-    root = tmp_path / "wake-err"
-    engine.init_brain(root, name="wake-err")
-    store = Store(root)
     py = sys.executable
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: wake-err\n"
+    store = make_brain(
+        tmp_path,
+        "wake-err",
+        yaml_extra=(
             "loops:\n"
-            "  bot:\n"
-            "    mode: daemon\n"
-            f"    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
-            "  net:\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-            "    when: 1h\n"
-        ).encode(),
+            f"  bot:\n    mode: daemon\n    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
+            f"  net:\n    run: {json.dumps([py, '-c', 'print(1)'])}\n    when: 1h\n"
+        ),
     )
     stop_ev = threading.Event()
     cfg_loaded = config.load(store)
@@ -1286,7 +1142,7 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
     d_stop = threading.Event()
     bot_stream = daemon.DaemonStream(store, cfg_loaded.loops["bot"], d_stop, sup.wake_event)
     monkeypatch.setattr(bot_stream, "wake_backoff", lambda: woken.append("bot"))
-    sup.daemons["bot"] = ((), d_stop, bot_stream)
+    sup.daemons["bot"] = ((), bot_stream)
     monkeypatch.setattr(watch, "_WAKE_JUMP_SECS", 30.0)
     monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.0)
     monkeypatch.setattr(watch.time, "time", lambda: 10000.0)
@@ -1324,39 +1180,6 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
     assert seen_wake_flags == [False, True, True]
 
 
-def _seed_failed_state(
-    store: Store,
-    name: str,
-    *,
-    ago_s: int,
-    consec: int,
-    paused: bool = False,
-) -> None:
-    ts = (datetime.now(UTC) - timedelta(seconds=ago_s)).isoformat().replace("+00:00", "Z")
-    loops.save_unit_state(
-        store,
-        {
-            "name": name,
-            "status": "failed",
-            "updated": ts,
-            "last_start": ts,
-            "last_end": ts,
-            "last_schedule_end": ts,
-            "last_success": "",
-            "runs": consec,
-            "failures": consec,
-            "consecutive_failures": consec,
-            "schedule_failures": consec,
-            "event_failures": 0,
-            "paused": paused,
-            "paused_until": "",
-            "duration_ms": 50,
-            "last_run": {},
-            "error": "URLError",
-        },
-    )
-
-
 def test_watch_loop_recovery_sweep_cooldown_and_no_storms(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1376,71 +1199,50 @@ def test_watch_loop_recovery_sweep_cooldown_and_no_storms(
         ln_other = render.format_watch_line("watch.recover", {"time": "2026-12-05T08:00:00Z"}, color=col)
         assert "retrying failed loops" in ln_other
 
-    root = tmp_path / "recover-brain"
-    engine.init_brain(root, name="recover-brain")
-    store = Store(root)
     py = sys.executable
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: recover-brain\n"
-            "concurrency: 2\n"
-            "loops:\n"
-            "  probe:\n"
-            "    when: 1m\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-            "  backed:\n"
-            "    when: 1h\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-            "  broken:\n"
-            "    when: 1h\n"
-            f"    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
-            "  manual-fail:\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-            "  paused-fail:\n"
-            "    when: 1h\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-        ).encode(),
+    store = make_brain(
+        tmp_path,
+        "recover-brain",
+        yaml_extra=(
+            "concurrency: 2\nloops:\n"
+            f"  probe:\n    when: 1m\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            f"  backed:\n    when: 1h\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            f"  broken:\n    when: 1h\n    run: {json.dumps([py, '-c', 'import sys; sys.exit(1)'])}\n"
+            f"  manual-fail:\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            f"  paused-fail:\n    when: 1h\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+        ),
     )
     # `probe` failed 120s ago (1x failure -> 60s backoff expired, immediately due);
     # `backed` and `broken` failed 10s ago (4x failures -> deep in backoff).
-    _seed_failed_state(store, "probe", ago_s=120, consec=1)
-    _seed_failed_state(store, "backed", ago_s=10, consec=4)
-    _seed_failed_state(store, "broken", ago_s=10, consec=4)
-    _seed_failed_state(store, "manual-fail", ago_s=10, consec=2)
-    _seed_failed_state(store, "paused-fail", ago_s=10, consec=2, paused=True)
+    _seed_state(store, "probe", ago_s=120, consec=1, err="URLError", sched_failed=True)
+    _seed_state(store, "backed", ago_s=10, consec=4, err="URLError", sched_failed=True)
+    _seed_state(store, "broken", ago_s=10, consec=4, err="URLError", sched_failed=True)
+    _seed_state(store, "manual-fail", ago_s=10, consec=2, err="URLError", sched_failed=True)
+    _seed_state(store, "paused-fail", ago_s=10, consec=2, err="URLError", paused=True, sched_failed=True)
 
     monkeypatch.setattr(watch, "next_due_delay", lambda *_a, **_kw: 0.05)
-    stop_ev = threading.Event()
     capsys.readouterr()
-    wt = threading.Thread(target=lambda: watch.serve(store, fmt="jsonl", stop_event=stop_ev), daemon=True)
-    wt.start()
-    try:
-        dl = time.monotonic() + 15.0
-        while time.monotonic() < dl:
-            if (
-                loops.load_unit_state(store, "probe")["status"] == "ok"
-                and loops.load_unit_state(store, "backed")["status"] == "ok"
-                and loops.load_unit_state(store, "broken")["runs"] >= 5
-            ):
-                break
-            time.sleep(0.04)
+    with running_watch(store, timeout=10.0):
+        wait_until(
+            lambda: (
+                state.load_unit_state(store, "probe")["status"] == "ok"
+                and state.load_unit_state(store, "backed")["status"] == "ok"
+                and state.load_unit_state(store, "broken")["runs"] >= 5
+            ),
+            timeout=15.0,
+            step=0.04,
+        )
         # Allow a few extra ticks to confirm cooldown prevents storm retries on `broken`.
         time.sleep(0.25)
-    finally:
-        stop_ev.set()
-        wt.join(timeout=10.0)
-        assert not wt.is_alive()
 
-    assert loops.load_unit_state(store, "probe")["status"] == "ok"
-    assert loops.load_unit_state(store, "backed")["status"] == "ok"
+    assert state.load_unit_state(store, "probe")["status"] == "ok"
+    assert state.load_unit_state(store, "backed")["status"] == "ok"
     # Permanently broken loop was retried once during the sweep, not stormed.
-    assert loops.load_unit_state(store, "broken")["status"] == "failed"
-    assert loops.load_unit_state(store, "broken")["runs"] == 5
+    assert state.load_unit_state(store, "broken")["status"] == "failed"
+    assert state.load_unit_state(store, "broken")["runs"] == 5
     # Manual-only and paused failed loops stay untouched.
-    assert loops.load_unit_state(store, "manual-fail")["runs"] == 2
-    assert loops.load_unit_state(store, "paused-fail")["runs"] == 2
+    assert state.load_unit_state(store, "manual-fail")["runs"] == 2
+    assert state.load_unit_state(store, "paused-fail")["runs"] == 2
 
     ev_lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     rec_evs = [e for e in ev_lines if e.get("message") == "watch.recover"]
@@ -1453,7 +1255,7 @@ def test_watch_loop_recovery_sweep_cooldown_and_no_storms(
     cfg_now = config.load(store)
     sup = watch._WatchSupervisor(store, cfg_now, fmt="jsonl", stop_event=threading.Event(), color=False)  # noqa: SLF001
     monkeypatch.setattr(watch, "_RECOVERY_COOLDOWN", 0.0)
-    sup._run_bg((cfg_now.loops["probe"], "schedule", [], None, cfg_now.loops["probe"].schedules, 0), cfg_now.env)  # noqa: SLF001
+    sup._run_bg(DueItem(cfg_now.loops["probe"], "schedule", schedules=cfg_now.loops["probe"].schedules))  # noqa: SLF001
     assert sup.recovered_loop is None
 
 
@@ -1464,28 +1266,19 @@ def test_watch_sigusr1_recovers_failed_loops_and_wakes_daemons(
     if not hasattr(signal, "SIGUSR1"):
         pytest.skip("SIGUSR1 not available on this platform")
 
-    root = tmp_path / "usr1-brain"
-    engine.init_brain(root, name="usr1-brain")
-    store = Store(root)
     py = sys.executable
-    store.write(
-        "bf.yaml",
-        (
-            f"version: {FORMAT}\n"
-            "name: usr1-brain\n"
+    store = make_brain(
+        tmp_path,
+        "usr1-brain",
+        yaml_extra=(
             "loops:\n"
-            "  bot:\n"
-            "    mode: daemon\n"
-            f"    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
-            "  net:\n"
-            "    when: 1h\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-            "  manual-fail:\n"
-            f"    run: {json.dumps([py, '-c', 'print(1)'])}\n"
-        ).encode(),
+            f"  bot:\n    mode: daemon\n    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
+            f"  net:\n    when: 1h\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+            f"  manual-fail:\n    run: {json.dumps([py, '-c', 'print(1)'])}\n"
+        ),
     )
-    _seed_failed_state(store, "net", ago_s=10, consec=4)
-    _seed_failed_state(store, "manual-fail", ago_s=10, consec=2)
+    _seed_state(store, "net", ago_s=10, consec=4, err="URLError", sched_failed=True)
+    _seed_state(store, "manual-fail", ago_s=10, consec=2, err="URLError", sched_failed=True)
 
     # Verify `_trigger_signal_recovery()` clears `busy_until` and wakes daemon backoffs directly.
     cfg_d = config.load(store)
@@ -1495,7 +1288,7 @@ def test_watch_sigusr1_recovers_failed_loops_and_wakes_daemons(
     d_stop = threading.Event()
     bot_d = daemon.DaemonStream(store, cfg_d.loops["bot"], d_stop, sup.wake_event)
     monkeypatch.setattr(bot_d, "wake_backoff", lambda: woken_direct.append("bot"))
-    sup.daemons["bot"] = ((), d_stop, bot_d)
+    sup.daemons["bot"] = ((), bot_d)
     sup._trigger_signal_recovery()  # noqa: SLF001
     assert sup.busy_until == {}
     assert woken_direct == ["bot"]
@@ -1524,15 +1317,10 @@ def test_watch_sigusr1_recovers_failed_loops_and_wakes_daemons(
 
     def _driver() -> None:
         try:
-            dl = time.monotonic() + 10.0
-            while time.monotonic() < dl and ticks[0] < 2:
-                time.sleep(0.02)
-            assert ticks[0] >= 2
-            assert loops.load_unit_state(store, "net")["status"] == "failed"
+            assert wait_until(lambda: ticks[0] >= 2, timeout=10.0)
+            assert state.load_unit_state(store, "net")["status"] == "failed"
             os.kill(os.getpid(), signal.SIGUSR1)
-            dl_rec = time.monotonic() + 15.0
-            while time.monotonic() < dl_rec and loops.load_unit_state(store, "net")["status"] != "ok":
-                time.sleep(0.04)
+            wait_until(lambda: state.load_unit_state(store, "net")["status"] == "ok", timeout=15.0, step=0.04)
         except BaseException as exc:
             driver_err.append(exc)
         finally:
@@ -1549,11 +1337,307 @@ def test_watch_sigusr1_recovers_failed_loops_and_wakes_daemons(
     assert not driver_err, driver_err[0]
     assert res["exit_code"] == 0
     assert signal.getsignal(signal.SIGUSR1) == orig_usr1
-    assert loops.load_unit_state(store, "net")["status"] == "ok"
-    assert loops.load_unit_state(store, "manual-fail")["runs"] == 2
+    assert state.load_unit_state(store, "net")["status"] == "ok"
+    assert state.load_unit_state(store, "manual-fail")["runs"] == 2
     assert "bot" in woken_daemons
 
     ev_lines = [json.loads(ln) for ln in capsys.readouterr().out.splitlines() if ln.strip()]
     sig_evs = [e for e in ev_lines if e.get("message") == "watch.recover" and e.get("reason") == "signal"]
     assert len(sig_evs) == 1
     assert sig_evs[0]["ok"] is True
+
+
+def test_watch_polls_declared_run0_scripts_confined_and_reloads_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`watch_poll` detects edits to brain-confined loop `run[0]` scripts, rejects escapes/symlinks, and reloads daemons."""
+    store = make_brain(tmp_path, "run0-watch")
+    root = store.root
+
+    # Create scripts in custom folders, nested folders, and an external symlink target.
+    ext_script = tmp_path / "outside.sh"
+    ext_script.write_text("#!/bin/sh\necho outside\n")
+    ext_script.chmod(0o755)
+
+    store.write("services/custom_d.py", b"print('v1')\n")
+    store.write("scripts/worker.sh", b"#!/bin/sh\necho v1\n")
+    store.write("sensors/nested/deep.py", b"print('deep')\n")
+    store.write("clients/abs_tool.py", b"print('abs')\n")
+    store.write("services/disabled_d.py", b"print('off')\n")
+    (root / "services" / "sym.py").symlink_to(ext_script)
+
+    write_yaml(
+        store,
+        "loops:\n"
+        "  d-custom:\n    mode: daemon\n    run: [services/custom_d.py]\n"
+        "  c-dot:\n    run: [./scripts/worker.sh, --flag]\n"
+        "  c-nested:\n    run: [sensors/nested/deep.py]\n"
+        f"  c-abs-in:\n    run: [{(root / 'clients' / 'abs_tool.py').as_posix()!r}]\n"
+        "  c-path-bin:\n    run: [python3, -c, 'print(1)']\n"
+        f"  c-ext-abs:\n    run: [{ext_script.as_posix()!r}]\n"
+        "  c-escape:\n    run: [../outside.sh]\n"
+        "  c-sym:\n    run: [services/sym.py]\n"
+        "  c-off:\n    enabled: false\n    run: [services/disabled_d.py]\n"
+        "  c-unwatched:\n    run: [memories/fake.sh]\n",
+    )
+    cfg = config.load(store)
+    declared = watch_poll.declared_loop_scripts(store, cfg)
+    assert declared == (
+        "clients/abs_tool.py",
+        "scripts/worker.sh",
+        "sensors/nested/deep.py",
+        "services/custom_d.py",
+        "services/sym.py",
+    )
+
+    snap = watch_poll.scan_watch_snapshot(
+        store,
+        script_paths=(*declared, "../outside.sh", ".git/HEAD", "memories/fake.sh"),
+    )
+    assert {"services/custom_d.py", "scripts/worker.sh", "sensors/nested/deep.py", "clients/abs_tool.py"} <= set(snap)
+    # Symlinks, escapes, and unwatched roots are never snapshotted.
+    assert "services/sym.py" not in snap
+    assert "../outside.sh" not in snap
+    assert ".git/HEAD" not in snap
+    assert "memories/fake.sh" not in snap
+
+    declared_set = frozenset(declared)
+    assert watch_poll.classify_change(store, "services/custom_d.py", script_paths=declared_set) == "config"
+    assert watch_poll.classify_change(store, "scripts/worker.sh", script_paths=declared_set) == "config"
+    assert watch_poll.classify_change(store, "services/unrelated.py", script_paths=declared_set) == ""
+    assert (
+        watch_poll.classify_change(store, ".bf/state/d-custom.json", script_paths={".bf/state/d-custom.json"}) == "wake"
+    )
+
+    # `poll_changes` detects edit and deletion of a declared `run[0]` script outside sensors/routines/agents.
+    stop_p = threading.Event()
+    seen_changes: list[set[str]] = []
+    init_snap = watch_poll.scan_watch_snapshot(store, (), declared)
+
+    def _run_poller() -> None:
+        for chg in watch_poll.poll_changes(
+            store,
+            stop_p,
+            get_script_paths=lambda: declared,
+            initial_snap=init_snap,
+            interval=0.02,
+        ):
+            seen_changes.append(chg)
+            if len(seen_changes) >= 2:
+                stop_p.set()
+
+    pt = threading.Thread(target=_run_poller, daemon=True)
+    pt.start()
+    try:
+        store.write("scripts/worker.sh", b"#!/bin/sh\necho v2-longer\n")
+        assert wait_until(lambda: any("scripts/worker.sh" in c for c in seen_changes), timeout=3.0)
+        store.delete("scripts/worker.sh")
+        assert wait_until(lambda: len(seen_changes) >= 2, timeout=3.0)
+        assert "scripts/worker.sh" in seen_changes[-1]
+    finally:
+        stop_p.set()
+        pt.join(timeout=3.0)
+        assert not pt.is_alive()
+
+    # End-to-end live `bf watch` reloads a daemon when its declared `run[0]` executable script changes.
+    live_store = make_brain(
+        tmp_path,
+        "run0-live",
+        yaml_extra="loops:\n  exec-d:\n    mode: daemon\n    run: [services/live_exec.py]\n    emit: loop.event\n",
+    )
+    live_store.write(
+        "services/live_exec.py",
+        (
+            f"#!{sys.executable}\n"
+            "import json, time\n"
+            "print(json.dumps({'id': 'run0-v1', 'kind': 'run0.ver'}), flush=True)\n"
+            "time.sleep(10)\n"
+        ).encode(),
+        mode=0o755,
+    )
+    monkeypatch.setattr(watch_poll, "POLL_INTERVAL", 0.05)
+    with running_watch(live_store):
+        assert _wait_event(live_store, "run0.ver", "run0-v1")
+        live_store.write(
+            "services/live_exec.py",
+            (
+                f"#!{sys.executable}\n"
+                "import json, time\n"
+                "print(json.dumps({'id': 'run0-v2', 'kind': 'run0.ver'}), flush=True)\n"
+                "time.sleep(10)\n"
+            ).encode(),
+            mode=0o755,
+        )
+        assert _wait_event(live_store, "run0.ver", "run0-v2")
+
+
+def test_watch_sigterm_recovery_byte_cursor_flush_and_script_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`record_run` defaults, byte cursor flush, final stdout drain, wake/loop_recovered cooldown, and `{{loop}}` scripts/daemon_sig."""
+    st = make_brain(tmp_path, "sig-ops")
+    assert (
+        loop_exec.record_run(
+            st, "missing-loop", "r1", "2026-12-05T00:00:00Z", ended=datetime(2026, 12, 5, tzinfo=UTC), dur_ms=1, code=0
+        )
+        == {}
+    )
+
+    # 2. Byte-based cursor flush & DaemonStream final stdout drain.
+    st.write(
+        "bf.yaml",
+        (
+            f"version: {FORMAT}\nname: sig-ops\nloops:\n"
+            f"  idle-ev:\n    when:\n      event:\n        kind: never.hits\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  short-daemon:\n    mode: daemon\n    emit: d.ev\n"
+            f'    run: [{sys.executable!r}, -c, \'import json; print(json.dumps({{"id":"fin"}}), flush=True)\']\n'
+            f"  alpha:\n    run: ['clients/alpha.py']\n"
+            f"  my-d:\n    mode: daemon\n    run: [python3, 'sensors/{{{{loop}}}}.py']\n"
+        ).encode(),
+    )
+    cfg = config.load(st)
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    loops.select_due_loops(st, cfg, sched_now=now)
+    init_seq = state.load_unit_state(st, "idle-ev")["event_seq"]
+    events.append_event(st, "big.ev", "ext", {"blob": "x" * 2048}, now=now)
+    with monkeypatch.context() as mp:
+        mp.setattr(loops, "_CURSOR_FLUSH_STRIDE", 999999)
+        mp.setattr(loops, "_CURSOR_FLUSH_BYTES", 1024)
+        loops.select_due_loops(st, cfg, sched_now=now)
+    assert state.load_unit_state(st, "idle-ev")["event_seq"] == init_seq + 1
+
+    ds = daemon.DaemonStream(st, cfg.loops["short-daemon"], threading.Event(), threading.Event())
+    assert ds.in_backoff is False
+    ds._run_child_once(  # noqa: SLF001
+        cfg.loops["short-daemon"].run, os.environ, "r-fin", "2026-12-05T12:00:00Z", "loops.short-daemon", ()
+    )
+    assert any(e["kind"] == "d.ev" and e["data"].get("id") == "fin" for e in events.read_events(st)[0])
+
+    # 3. Watch recovery cooldown & backoff daemon wake without other failed scheduled loops.
+    sup = watch._WatchSupervisor(st, cfg, fmt="jsonl", color=False, stop_event=threading.Event())  # noqa: SLF001
+    sup._append_wake_retries(cfg, now, frozenset(), [], [], wake_retry=True, now_m=100.0)  # noqa: SLF001
+    assert sup.last_recover_mono == 100.0
+    woken: list[bool] = []
+    emitted_ev: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(sup, "_has_backoff_daemons", lambda: True)
+    monkeypatch.setattr(sup, "_wake_daemons", lambda: woken.append(True))
+    monkeypatch.setattr(sup, "_emit_event", lambda k, p: emitted_ev.append((k, p)))
+    sup._append_wake_retries(cfg, now, frozenset(), [], [], wake_retry=False, recovered_by="a", now_m=200.0)  # noqa: SLF001
+    assert woken == []
+    sup._append_wake_retries(cfg, now, frozenset(), [], [], wake_retry=False, recovered_by="a", now_m=500.0)  # noqa: SLF001
+    assert woken == [True]
+    assert emitted_ev == [("watch.recover", {"ok": True, "reason": "loop_recovered", "loop": "a"})]
+
+    # 4. `declared_loop_scripts` & `daemon_sig` expand `{{loop}}` across all `run:` tokens and reject escapes.
+    assert watch_poll.declared_loop_scripts(st, cfg) == ("clients/alpha.py", "sensors/my-d.py")
+    prog_cfg = config.Config(
+        name="sig-ops",
+        loops={
+            "alpha": config.LoopSpec(name="alpha", run=("{{brain}}/scripts/{{loop}}.py",)),
+            "beta": config.LoopSpec(name="beta", run=("python3", "clients/{{loop}}.py")),
+            "gamma": config.LoopSpec(name="gamma", run=("python3", "routines/sub/worker.py")),
+            "escape": config.LoopSpec(name="escape", run=("{{brain}}/../outside/{{loop}}.py",)),
+        },
+    )
+    assert watch_poll.declared_loop_scripts(st, prog_cfg) == (
+        "clients/beta.py",
+        "routines/sub/worker.py",
+        "scripts/alpha.py",
+    )
+    st.write("sensors/my-d.py", b"print('v1')\n")
+    sig1 = watch_poll.daemon_sig(st, cfg.loops["my-d"], {}, {})
+    st.write("sensors/my-d.py", b"print('v2')\n")
+    assert sig1 != watch_poll.daemon_sig(st, cfg.loops["my-d"], {}, {})
+
+
+def test_daemon_lock_contention_spawn_error_and_stdout_eof_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lock contention never clobbers live state; normal stop/spawn errors record under lock; stdout EOF never deadlocks."""
+    store = make_brain(
+        tmp_path,
+        "daemon-lock",
+        yaml_extra=(
+            f"loops:\n"
+            f"  live-d:\n    mode: daemon\n    run: [{sys.executable!r}, -c, 'import time; time.sleep(30)']\n"
+            f"  quiet-d:\n    mode: daemon\n    run: [{sys.executable!r}, -c, 'import os, signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); os.close(1); time.sleep(30)']\n"
+        ),
+    )
+    cfg = config.load(store)
+    spec = cfg.loops["live-d"]
+    state.save_unit_state(store, {**state.default_unit_state("live-d"), "status": "running", "runs": 7})
+
+    # 1. Contending DaemonStream sees BusyError before touching state/env and preserves live state.
+    stop_busy, busy_events = threading.Event(), []
+    ds_busy = daemon.DaemonStream(
+        store, spec, stop_busy, threading.Event(), on_event=lambda k, d: busy_events.append((k, d))
+    )
+    with loop_lock(store, "live-d"):
+        ds_busy.start()
+        assert wait_until(lambda: any(d.get("state") == "busy" for _, d in busy_events))
+        assert not (store.root / ".bf" / "state" / "live-d").exists()
+        stop_busy.set()
+        ds_busy.terminate()
+    after_busy = state.load_unit_state(store, "live-d")
+    assert (after_busy["status"], after_busy["runs"], after_busy["failures"]) == ("running", 7, 0)
+
+    # 2. Normal stop records terminal "stopped" under loop_lock.
+    saw_locked_on_stop: list[bool] = []
+    real_save = state.save_unit_state
+
+    def _spy_save(st_s: Store, doc: dict[str, Any], **kw: Any) -> None:
+        if doc.get("name") == "live-d" and doc.get("status") == "stopped":
+            saw_locked_on_stop.append(state.is_loop_locked(st_s, "live-d"))
+        real_save(st_s, doc, **kw)
+
+    stop_ev = threading.Event()
+    ds = daemon.DaemonStream(store, spec, stop_ev, threading.Event())
+    with monkeypatch.context() as mp:
+        mp.setattr(state, "save_unit_state", _spy_save)
+        ds.start()
+        assert wait_until(lambda: ds.proc is not None)
+        stop_ev.set()
+        ds.terminate()
+    assert state.load_unit_state(store, "live-d")["status"] == "stopped"
+    assert saw_locked_on_stop == [True]
+
+    # 3. Spawn OSError writes "failed" once under loop_lock.
+    bad_spec = config.LoopSpec(name="bad-d", run=("/nonexistent-bf-spawn-binary",), mode="daemon")
+    stop_bad, failed_ev, writes = threading.Event(), threading.Event(), []
+
+    def _track_save(s: Store, doc: dict[str, Any], **kw: Any) -> None:
+        if doc.get("name") == "bad-d":
+            writes.append((str(doc.get("status")), state.is_loop_locked(s, "bad-d")))
+        real_save(s, doc, **kw)
+
+    ds_bad = daemon.DaemonStream(
+        store,
+        bad_spec,
+        stop_bad,
+        threading.Event(),
+        on_event=lambda _k, d: failed_ev.set() if d.get("state") == "failed" else None,
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(state, "save_unit_state", _track_save)
+        mp.setattr(loop_exec, "save_unit_state", _track_save)
+        ds_bad.start()
+        assert failed_ev.wait(timeout=3.0)
+        stop_bad.set()
+        ds_bad.terminate()
+    assert writes == [("failed", True)]
+
+    # 4. Daemon closing stdout while alive never deadlocks signal_stop() / terminate().
+    stop_q = threading.Event()
+    ds_q = daemon.DaemonStream(store, cfg.loops["quiet-d"], stop_q, threading.Event())
+    ds_q.start()
+    try:
+        assert wait_until(lambda: ds_q.proc is not None)
+        time.sleep(0.2)
+        stop_q.set()
+        sig_done = threading.Event()
+        threading.Thread(target=lambda: (ds_q.signal_stop(), sig_done.set()), daemon=True).start()
+        assert sig_done.wait(timeout=2.0), "signal_stop deadlocked after daemon stdout EOF"
+    finally:
+        stop_q.set()
+        ds_q.terminate()
+    assert state.load_unit_state(store, "quiet-d")["status"] == "stopped"

@@ -38,7 +38,7 @@ Declare the sensor in `bf.yaml`:
 
 ```yaml
 # yaml-language-server: $schema=https://fmind.github.io/brain-framework/bf.schema.json
-version: 20
+version: 21
 name: my-brain
 loops:
   github-issues:
@@ -64,7 +64,7 @@ bf status --format text
 
     Every loop uses the same contract: matched events arrive on `stdin`, JSONL records (`ingest:`) or events (`emit:`) go to `stdout`, and `stderr` is redacted and saved to `logs/<loop>.jsonl`.
 
-- **Ingestion modes (`ingest:`)**: Use `upsert` to merge records by `id`, or `snapshot` to replace the full source set on each run (protected against accidental mass removals by `--allow-removal` and `.forgotten`). Object form `ingest: {mode: upsert, source: ..., schema: ..., search: exclude}` can also mark noisy bulk feeds as search-excluded right on the loop. Sensors may emit JSONL lines, a JSON array, or a batch envelope `{"records": [...], "incomplete": true | {"missed": N}}`; streaming JSONL sensors can signal partial collection without buffering by emitting a trailing `{"incomplete": true}` or `{"incomplete": {"missed": N}}` line (`bf` holds watermarks and surfaces `degraded` with any missed count).
+- **Ingestion modes (`ingest:`)**: `upsert` preserves existing line order (with atomic replacement and an O(delta) append-only SQLite sync fast path when no existing offsets shift) and merges by `id` into `memories/<loop>.jsonl`; `snapshot` replaces the source set (guarded by `--allow-removal` and `.forgotten`). Object form `ingest: {mode, schema, search}` binds a shared schema or sets `search: exclude`. For `bf ingest`-only memory sources without a loop, declare them under top-level `sources:` (`{description?, schema?, search?}`). Sensors can signal partial runs with a trailing `{"incomplete": true | {"missed": N}}` line to hold watermarks (see [Reference](reference.md#loop-environment-placeholders-and-event-predicates)).
 - **Time windows (`window:`)**: `bf` passes `BF_START` and `BF_END` on every cycle. `window.backfill` (default `1d`) sets the first-run lookback, and `window.overlap` (default `0s`) rewinds later runs slightly to catch late-arriving edits.
 
 A complete runnable offline brain with sensors, routines, event-triggered agents, and schemas lives in [examples/brain/](https://github.com/fmind/brain-framework/tree/main/examples/brain).
@@ -99,7 +99,7 @@ loops:
 
 ### Combine a live daemon with an always-on agent
 
-Passive `mode: daemon` listeners stay running cheaply in plain code, while agents wake on a schedule or matching event, run your preferred coding harness, and write outcomes back to the brain. Combine both in `bf.yaml` so the same agent runs scheduled checks and replies immediately when live messages or delayed wakeups arrive:
+Passive `mode: daemon` listeners stay running cheaply in plain code, while agents wake on a schedule or matching event, run your preferred coding harness, and write outcomes back to the brain. Combine both in `bf.yaml` so the same agent runs scheduled checks and replies immediately when live messages or custom events arrive:
 
 ```yaml
 concurrency:
@@ -132,12 +132,11 @@ loops:
     emit: loop.event
 ```
 
-## 4. Coordinate pools, timers, and supporting files
+## 4. Coordinate pools and supporting files
 
 - **Zero hidden magic**: You can omit `run:` only for zero-argument scripts at `<dir>/<name>` (or `.sh`/`.py`) under `sensors/`, `routines/`, or `agents/`. Always declare `ingest:` explicitly on loops that write records to `memories/`.
-- **Concurrency pools**: Map `concurrency:` to named pools and assign slow agent tasks with `pool:` so long runs never starve quick sensors or interactive replies. Event triggers always dispatch ahead of schedules.
-- **Delayed wakeups**: Any loop or script can schedule a future wakeup with `bf emit loop.wake --in 15m --data '{"id":"wake-triage","target":"triage"}' --dedupe` and inspect pending timers with `bf events --timers --format text`.
-- **Offline recovery**: `bf watch` backs off failing scheduled loops (`1m..6h`) and daemons (`1s..5m`), then automatically sweeps remaining failed scheduled loops when a previously failing cycle loop recovers (`300s` cooldown), after suspend/wake jumps, or immediately on `SIGUSR1`.
+- **Concurrency pools and timeouts**: Map `concurrency:` to named pools (integer `workers` `1..32`, or `{workers?: 1..32, timeout?: Duration}`) and assign slow agent tasks with `pool:` so long runs never starve quick sensors and inherit their pool's default timeout automatically. Event triggers always dispatch ahead of schedules.
+- **Offline recovery**: `bf watch` backs off failing scheduled loops (`1m..6h`), event triggers (`10s..60s`), and daemons (`1s..5m`), and sweeps failed scheduled loops and daemons automatically after recovery, wake jumps, or `SIGUSR1` (see [Operations](operations.md)).
 - **Supporting folders**: Keep reusable API clients in `clients/` and prompt templates in `prompts/`.
 
 Next, run loops continuously in [Operations](operations.md), review trust boundaries in [Security](security.md), or look up exact `BF_*` variables and predicate operators in [Reference](reference.md#loop-environment-placeholders-and-event-predicates).

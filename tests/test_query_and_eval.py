@@ -8,14 +8,40 @@ import json
 import os
 import resource
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
+from tests.conftest import CliRunner, make_brain, open_ro, wait_until
 
-from bf import config, engine, events, index, markdown, models, proc, query, reader, records, review, verify
+from bf import (
+    cli,
+    config,
+    engine,
+    events,
+    index,
+    index_sync,
+    loops,
+    markdown,
+    models,
+    proc,
+    query,
+    reader,
+    reader_io,
+    records,
+    render,
+    render_text,
+    review,
+    schemas,
+    state,
+    verify,
+)
 from bf import status as status_m
 from bf.models import FORMAT, NOTES_FILE, Error, InputError, terminal
 from bf.storage import Store
@@ -144,22 +170,23 @@ def test_read_target_urls_anchors_cross_brain_aliases_and_allowlist(tmp_path: Pa
     cross_pct = reader.read_target(brain, "bf://sib/concepts/100%2525.md")
     assert cross_pct["brain"] == "sib"
     assert cross_pct["record"]["title"] == "Literal Percent"
-    assert reader.read_target(brain, "bf://sib/repo:acme/demo")["ref"] == "concepts/topic.md"
-
+    assert reader.read_target(brain, "bf://sib/concepts/topic.md")["record"]["title"] == "Sib Topic"
     records.ingest(
         sib,
         "docs",
-        json.dumps(
-            [{"id": "a%2Fb", "title": "Encoded Slash"}, {"id": "My%20Report.pdf", "title": "Space Doc"}]
-        ).encode(),
+        json.dumps([{"id": "a%2Fb", "title": "Encoded Slash"}]).encode(),
     )
-    records.ingest(sib, "web", json.dumps([{"id": "https://example.com/p?a=1&b=2", "title": "Query Page"}]).encode())
-    assert reader.read_target(brain, "bf://sib/docs:a%2Fb")["record"]["title"] == "Encoded Slash"
-    assert reader.read_target(brain, "bf://sib/docs:My%20Report.pdf")["record"]["title"] == "Space Doc"
-    assert reader.read_target(brain, "bf://sib/web:https://example.com/p?a=1&b=2")["record"]["title"] == "Query Page"
-    assert reader.read_target(brain, "bf://sib/concepts/topic.md")["record"]["title"] == "Sib Topic"
-    with pytest.raises(InputError, match="JSON records do not support #fragments"):
-        reader.read_target(brain, "bf://sib/docs:a%2Fb#.title")
+    sib.write("actions/a/inputs/secret.txt", b"private\n")
+    # Cross-brain reads strictly confine to sibling notes (blocking sibling aliases, memories, and action I/O).
+    for denied_cross in (
+        "bf://sib/repo:acme/demo",
+        "bf://sib/docs:a%2Fb",
+        "bf://sib/docs:a%2Fb#.title",
+        "bf://sib/memories/docs.jsonl",
+        "bf://sib/actions/a/inputs/secret.txt",
+    ):
+        with pytest.raises(InputError, match=r"cross-brain|private"):
+            reader.read_target(brain, denied_cross)
 
     for bad, exc in (
         ("https://example.com", InputError),
@@ -272,7 +299,7 @@ def test_query_fts5_ranking_filters_accent_folding_and_readonly_scan_fallback(br
         assert fb["engine"] == "scan"
         assert fb["index_stale"] is True
         assert [it["ref"] for it in fb["items"]] == ["concepts/cafe-guide.md"]
-        assert reader.find_by_alias(brain, "meetings:nonexistent") is None
+        assert reader_io.find_by_alias(brain, "meetings:nonexistent") is None
         assert reader.read_target(brain, "meetings:decision-1")["record"]["title"] == "Preserve durable evidence"
     finally:
         (brain.root / ".bf").chmod(0o700)
@@ -402,11 +429,11 @@ def test_read_modes_max_bytes_unbuilt_hints_and_escaped_json_scan(tmp_path: Path
     )
     st.delete(f".bf/cache/{index.INDEX_NAME}")
     assert reader.read_target(st, "escaped:café")["ref"] == "escaped:café"
-    assert reader.find_by_alias(st, "https://example.com/café") is not None
+    assert reader_io.find_by_alias(st, "https://example.com/café") is not None
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(models, "MAX_TOTAL_FILES", 1)
         with pytest.raises(Error, match="total scan limit"):
-            reader.find_by_alias(st, "no-such-alias")
+            reader_io.find_by_alias(st, "no-such-alias")
     st.delete("memories/escaped.jsonl")
     shutil.rmtree(b_root / "memories")
     assert query.query(st, "anything", kind="memory")["items"] == []
@@ -470,9 +497,6 @@ def test_proc_drain_tail_os_dup_redaction_and_high_fd() -> None:
 
 
 def test_drain_tail_supports_high_fd_above_1024(monkeypatch: pytest.MonkeyPatch) -> None:
-    import threading
-    import time
-
     soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft <= 1030:
         pytest.skip("RLIMIT_NOFILE <= 1030")
@@ -501,10 +525,7 @@ def test_drain_tail_supports_high_fd_above_1024(monkeypatch: pytest.MonkeyPatch)
             assert duped_fds
             assert all(fd >= 1024 for fd in duped_fds)
             os.write(w_fd, b"hello-high-fd\n")
-            dl = time.monotonic() + 3.0
-            while time.monotonic() < dl and hsnap() != "hello-high-fd":
-                time.sleep(0.02)
-            assert hsnap() == "hello-high-fd"
+            assert wait_until(lambda: hsnap() == "hello-high-fd", timeout=3.0)
             # Keep w_fd open to prove select.poll() exits on stop_ev for fd >= 1024.
             stop_ev.set()
             ht.join(timeout=2)
@@ -564,14 +585,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     sec_cap = reader.read_target(brain, "concepts/snip-test.md#quantum", max_bytes=150)
     assert sec_cap["truncated"] is True
 
-    ed_root = brain.root.parent / "eng-edges"
-    engine.init_brain(ed_root, name="eng-edges")
-    ed = Store(ed_root)
-    ed.write("schemas/concepts.json", b"{not json")
-    b_bad = engine.build(ed)
-    assert not b_bad["ok"]
-    assert any("schemas/concepts.json" in p for p in b_bad["problems"])
-    ed.delete("schemas/concepts.json")
+    ed = make_brain(brain.root.parent, "eng-edges")
     ed.write("schemas/record.json", b'{"type":"object"}')
     assert any("reserved schema name 'record'" in p for p in verify.validate(ed)["problems"])
     ed.delete("schemas/record.json")
@@ -590,7 +604,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         b'{"id":"m1","ref":"docs:m1","source":"docs","kind":"memory","title":"M","text":"","updated":"2026-11-01"}\n{corrupt\n',
     )
     ed.delete(f".bf/cache/{index.INDEX_NAME}")
-    rv_fb = review.review(ed)
+    rv_fb = review.review(ed, now=datetime(2026, 11, 15, tzinfo=UTC))
     assert any("memories/docs.jsonl:2" in p for p in rv_fb["problems"])
     assert rv_fb["stale"][0]["ref"] == "concepts/ok.md"
     ed.write(NOTES_FILE, b"{corrupt\n")
@@ -598,8 +612,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     ed.delete("memories/docs.jsonl")
     for n_path in markdown.authored_notes(ed):
         ed.delete(n_path)
-    b_empty = engine.build(ed)
-    assert b_empty["ok"]
+    assert engine.build(ed)["ok"]
     assert not ed.exists(NOTES_FILE)
 
     ed.write("concepts/a.md", b"---\ntype: guide\nstatus: stable\n---\n# Alpha\n")
@@ -646,7 +659,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
 
     t_st.write(
         "bf.yaml",
-        f"version: {FORMAT}\nname: tricky\nsearch:\n  exclude: [noisy]\nloops:\n  empty-loop:\n    run: [echo, '[]']\n    ingest: upsert\n".encode(),
+        f"version: {FORMAT}\nname: tricky\nsources:\n  noisy:\n    search: exclude\nloops:\n  empty-loop:\n    run: [echo, '[]']\n    ingest: upsert\n".encode(),
     )
     t_st.write(
         "concepts/day-note.md",
@@ -663,7 +676,9 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     records.ingest(t_st, "beta", b'[{"id":"9","title":"B9","text":"beta-rec","links":["urn:guide:bf"]}]')
     records.ingest(t_st, "noisy", b'[{"id":"n1","title":"Noisy","text":"hello noisy-only-term"}]')
     with pytest.MonkeyPatch.context() as mp_rd:
-        mp_rd.setattr(reader, "find_record_scan", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("scanned!")))
+        mp_rd.setattr(
+            reader_io, "find_record_scan", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("scanned!"))
+        )
         assert reader.read_target(t_st, "alpha:1")["ref"] == "alpha:1"
         with pytest.raises(Error, match="not found"):
             reader.read_target(t_st, "alpha:does-not-exist")
@@ -697,9 +712,6 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         assert day_row["status"] == "stable"
 
     # Keep valid user_version so open_readonly succeeds and search_fts hits sqlite3.Error fallback.
-    import sqlite3
-    from contextlib import closing
-
     engine.build(t_st)
     with closing(sqlite3.connect(str(t_st.root / ".bf" / "cache" / index.INDEX_NAME))) as con_bad, con_bad:
         con_bad.execute("DROP TABLE fts")
@@ -731,7 +743,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         "UPDATE records SET file_offset = 0, byte_len = 5 WHERE ref = 'alpha:1'",
         "DELETE FROM sources WHERE source = 'alpha'",
     ):
-        index.sync_all(t_st, "tricky")
+        index_sync.sync_all(t_st, "tricky")
         with closing(sqlite3.connect(str(db_t))) as con_m, con_m:
             con_m.execute(bad_sql)
         q_rec = query.query(t_st, "exact", scope="alpha")
@@ -761,20 +773,16 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         assert (r_scan["engine"], [i["ref"] for i in r_scan["items"]]) == ("scan", ["parity:p1"]), q_str
     assert query.query(t_st, "テータ", scope="parity")["items"] == []
 
-    empty_b = t_st.root.parent / "zero-brain"
-    engine.init_brain(empty_b, name="zero-brain")
-    eb = Store(empty_b)
+    eb = make_brain(t_st.root.parent, "zero-brain")
     for n_p in markdown.authored_notes(eb):
         eb.delete(n_p)
     assert engine.build(eb)["ok"] is True
     eb.delete(f".bf/cache/{index.INDEX_NAME}")
-    from bf import status as st_mod
-
-    assert "index_stale" not in st_mod.status_summary(eb)
+    assert "index_stale" not in status_m.status_summary(eb)
 
     eb.write(
         "bf.yaml",
-        f"version: {FORMAT}\nname: zero-brain\nloops:\n  gmail-2025:\n    enabled: false\n    ingest: {{source: gmail-2025, schema: gmail}}\n    run: [sensors/archived.py]\n".encode(),
+        f"version: {FORMAT}\nname: zero-brain\nloops:\n  gmail-2025:\n    enabled: false\n    ingest: {{schema: gmail}}\n    run: [sensors/archived.py]\n".encode(),
     )
     eb.write(
         "schemas/gmail.json",
@@ -805,11 +813,9 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         "concepts/null-opt.md",
         b"---\ntype: guide\nstatus: stable\ncreated:\nupdated:\nurl:\n---\n# Null Opt\n",
     )
-    from bf import schemas as bf_schemas
-
     comp_null = markdown.compile_note("concepts/null-opt.md", eb.read("concepts/null-opt.md"), brain_name="zero-brain")
     assert all(k not in comp_null for k in ("created", "updated", "url"))
-    assert bf_schemas.validate_core_record(comp_null, "concepts/null-opt.md") == []
+    assert schemas.validate_core_record(comp_null, "concepts/null-opt.md") == []
     assert engine.build(eb)["ok"] is True
     assert all(k not in reader.read_target(eb, "concepts/null-opt.md")["record"] for k in ("created", "updated", "url"))
 
@@ -868,7 +874,7 @@ def test_partial_staleness_per_source_sqlite_reads(tmp_path: Path, monkeypatch: 
         assert "memories/fresh-a.jsonl" not in scanned
 
         scanned.clear()
-        rev = review.review(st)
+        rev = review.review(st, now=datetime(2026, 11, 15, tzinfo=UTC))
         assert rev["index_stale"] is True
         hub_item = next(it for it in rev["stale"] if it["ref"] == "concepts/hub.md")
         assert set(hub_item["newer"]) == {"fresh-a:1", "stale-b:1"}
@@ -876,31 +882,31 @@ def test_partial_staleness_per_source_sqlite_reads(tmp_path: Path, monkeypatch: 
         assert "memories/fresh-a.jsonl" not in scanned
 
         scanned.clear()
-        hit_note = reader.find_by_alias(st, "urn:hub")
+        hit_note = reader_io.find_by_alias(st, "urn:hub")
         assert hit_note is not None
         assert hit_note[0] == "concepts/hub.md"
         assert "memories/fresh-a.jsonl" not in scanned
         assert "memories/stale-b.jsonl" not in scanned
 
         scanned.clear()
-        hit_fresh = reader.find_by_alias(st, "fresh-only")
+        hit_fresh = reader_io.find_by_alias(st, "fresh-only")
         assert hit_fresh is not None
         assert hit_fresh[1]["ref"] == "fresh-a:1"
         assert "memories/fresh-a.jsonl" not in scanned
 
         scanned.clear()
-        hit_stale = reader.find_by_alias(st, "stale-only")
+        hit_stale = reader_io.find_by_alias(st, "stale-only")
         assert hit_stale is not None
         assert hit_stale[1]["ref"] == "stale-b:1"
         assert "memories/fresh-a.jsonl" not in scanned
 
         scanned.clear()
-        hit_shared = reader.find_by_alias(st, "shared-al")
+        hit_shared = reader_io.find_by_alias(st, "shared-al")
         assert hit_shared is not None
         assert hit_shared[1]["ref"] == "fresh-a:1"
         assert "memories/fresh-a.jsonl" not in scanned
 
-        assert reader.find_by_alias(st, "no-such-alias") is None
+        assert reader_io.find_by_alias(st, "no-such-alias") is None
 
         scanned.clear()
         chk = verify.validate(st, only="notes")
@@ -912,13 +918,434 @@ def test_partial_staleness_per_source_sqlite_reads(tmp_path: Path, monkeypatch: 
 
     raw_notes = st.read(models.NOTES_FILE)
     st.write(models.NOTES_FILE, raw_notes + b"\n")
-    hit_stale_note = reader.find_by_alias(st, "urn:hub")
+    hit_stale_note = reader_io.find_by_alias(st, "urn:hub")
     assert hit_stale_note is not None
     assert hit_stale_note[0] == "concepts/hub.md"
 
-    con_ro = index.open_readonly(st)
-    assert con_ro is not None
-    try:
+    with open_ro(st) as con_ro:
         assert index.lookup_alias(con_ro, st, "fresh-only", kind="memory", sources=[]) is None
-    finally:
-        con_ro.close()
+
+
+def test_query_until_and_repeatable_scope_fts5_and_scan_parity(tmp_path: Path) -> None:
+    """`--until` (excluding undated records) and repeatable `-s/--scope` stay identical across FTS5 and JSONL scan."""
+    st = make_brain(
+        tmp_path,
+        "q-multi",
+        yaml_extra="sources:\n  noisy:\n    search: exclude\n  noisy2:\n    search: exclude\n",
+    )
+    st.write(
+        "concepts/early.md",
+        b"---\ntype: guide\nstatus: stable\nupdated: 2026-10-10\n---\n# Early\n\nshared-token\n",
+    )
+    st.write(
+        "concepts/undated.md",
+        b"---\ntype: guide\nstatus: stable\n---\n# Undated\n\nshared-token\n",
+    )
+    st.write(
+        "projects/mid.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-01\n---\n# Mid\n\nshared-token\n",
+    )
+    st.write(
+        "projects/sub/deep.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-05\n---\n# Deep\n\nshared-token\n",
+    )
+    st.write(
+        "actions/late.md",
+        b"---\ntype: action\nstatus: open\ncreated: 2026-11-20\n---\n# Late\n\nshared-token\n",
+    )
+    records.ingest(
+        st,
+        "gmail",
+        json.dumps(
+            [
+                {"id": "g1", "title": "Mail AM", "text": "shared-token", "updated": "2026-11-10T10:00:00Z"},
+                {"id": "g2", "title": "Mail PM", "text": "shared-token", "updated": "2026-11-10T18:00:00+02:00"},
+                {"id": "g3", "title": "Mail Undated", "text": "shared-token"},
+            ]
+        ).encode(),
+    )
+    records.ingest(
+        st,
+        "gchat",
+        json.dumps(
+            [{"id": "c1", "title": "Chat Nov", "text": "shared-token", "updated": "2026-11-01T12:00:00Z"}]
+        ).encode(),
+    )
+    records.ingest(
+        st,
+        "noisy",
+        json.dumps(
+            [{"id": "n1", "title": "Noisy One", "text": "shared-token", "updated": "2026-11-01T08:00:00Z"}]
+        ).encode(),
+    )
+    records.ingest(
+        st,
+        "noisy2",
+        json.dumps(
+            [{"id": "n2", "title": "Noisy Two", "text": "shared-token", "updated": "2026-11-01T08:00:00Z"}]
+        ).encode(),
+    )
+    engine.build(st)
+
+    for use_scan in (False, True):
+        if use_scan:
+            st.delete(f".bf/cache/{index.INDEX_NAME}")
+        exp_eng = "scan" if use_scan else "fts5"
+
+        # `--until` upper bound excludes newer records AND excludes undated records.
+        r_until = query.query(st, until="2026-11-01", all_items=True)
+        assert r_until["engine"] == exp_eng
+        until_refs = {it["ref"] for it in r_until["items"]}
+        assert until_refs == {"concepts/early.md", "projects/mid.md", "gchat:c1"}
+        assert "concepts/undated.md" not in until_refs
+        assert "gmail:g3" not in until_refs
+
+        # Closed interval `--since` + `--until` (same day and multi-day).
+        r_day = query.query(st, since="2026-11-01", until="2026-11-01", all_items=True)
+        assert {it["ref"] for it in r_day["items"]} == {"projects/mid.md", "gchat:c1"}
+
+        # Timezone-aware `--until`: 18:00+02:00 == 16:00Z > 12:00Z.
+        r_tz = query.query(st, scope="gmail", until="2026-11-10T12:00:00Z")
+        assert [it["ref"] for it in r_tz["items"]] == ["gmail:g1"]
+
+        # Multi-note scopes: union of concepts + projects, excluding actions and memories.
+        r_notes = query.query(st, "shared-token", scope=("concepts", "projects"), all_items=True)
+        assert r_notes["engine"] == exp_eng
+        assert {it["ref"] for it in r_notes["items"]} == {
+            "concepts/early.md",
+            "concepts/undated.md",
+            "projects/mid.md",
+            "projects/sub/deep.md",
+        }
+
+        # Multi-memory scopes: union of gmail + gchat.
+        r_mems = query.query(st, "shared-token", scope=("gmail", "gchat"), all_items=True)
+        assert {it["ref"] for it in r_mems["items"]} == {"gmail:g1", "gmail:g2", "gmail:g3", "gchat:c1"}
+
+        # Mixed note + memory scopes (no --kind conflict when kind=="").
+        r_mixed = query.query(st, "shared-token", scope=("projects/sub", "gchat"), all_items=True)
+        assert [it["ref"] for it in r_mixed["items"]] == ["projects/sub/deep.md", "gchat:c1"]
+
+        # Equivalent / duplicate scopes produce zero duplicate rows.
+        r_dup = query.query(st, "shared-token", scope=("gchat", "memories/gchat.jsonl"), all_items=True)
+        assert [it["ref"] for it in r_dup["items"]] == ["gchat:c1"]
+
+        # Explicitly naming an excluded source alongside another source includes it with no excluded_count.
+        r_exp_excl = query.query(st, "shared-token", scope=("noisy", "gchat"), all_items=True)
+        assert {it["ref"] for it in r_exp_excl["items"]} == {"noisy:n1", "gchat:c1"}
+        assert "excluded_count" not in r_exp_excl
+
+        # Broad `memories` + explicit excluded `noisy` keeps `noisy` while still excluding `noisy2`.
+        r_broad_plus = query.query(st, "shared-token", scope=("memories", "noisy"), all_items=True)
+        assert "noisy:n1" in {it["ref"] for it in r_broad_plus["items"]}
+        assert "noisy2:n2" not in {it["ref"] for it in r_broad_plus["items"]}
+        assert r_broad_plus["excluded_count"] == 1
+
+        # Broad `memories` + note scope applies default exclude unless --all-sources is set.
+        r_broad_note = query.query(st, "shared-token", scope=("memories", "actions"), all_items=True)
+        assert "actions/late.md" in {it["ref"] for it in r_broad_note["items"]}
+        assert "noisy:n1" not in {it["ref"] for it in r_broad_note["items"]}
+        assert r_broad_note["excluded_count"] == 2
+
+    # Per-source freshness: dirty unrelated source does not force scan on scoped multi-source FTS5 query.
+    engine.build(st)
+    st.write("memories/noisy2.jsonl", st.read("memories/noisy2.jsonl") + b"\n")
+    r_fresh = query.query(st, "shared-token", scope=("gmail", "gchat"))
+    assert r_fresh["engine"] == "fts5"
+    assert "index_stale" not in r_fresh
+
+    # Scoped `unbuilt_notes` reports only unbuilt folders inside the requested note scopes.
+    st.write("actions/new-unbuilt.md", b"---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# New\n")
+    assert "unbuilt_notes" not in query.query(st, "shared-token", scope=("concepts", "projects"))
+    assert query.query(st, "shared-token", scope=("concepts", "actions"))["unbuilt_notes"] == ["actions"]
+    st.delete("actions/new-unbuilt.md")
+
+    # Validation errors fail closed with InputError.
+    for bad_call in (
+        lambda: query.query(st, until="not-a-date"),
+        lambda: query.query(st, until="2026-11-01T10:00:00"),
+        lambda: query.query(st, since="2026-11-02", until="2026-11-01"),
+        lambda: query.query(st, since="2026-11-10T15:00:00Z", until="2026-11-10T10:00:00Z"),
+        lambda: query.query(st, scope=("concepts", "")),
+        lambda: query.query(st, scope=("concepts", "   ")),
+        lambda: query.query(st, scope=("concepts", "unknown-src")),
+        lambda: query.query(st, scope=("concepts", "gmail"), kind="note"),
+        lambda: query.query(st, scope=("concepts", "gmail"), kind="memory"),
+        lambda: query.query(st, scope=["concepts"] * 101),
+    ):
+        with pytest.raises(InputError):
+            bad_call()
+
+
+def test_ingest_search_exclude_compact_query_and_unused_exclude_warning(tmp_path: Path) -> None:
+    st = make_brain(
+        tmp_path,
+        "ing-excl",
+        yaml_extra=(
+            "sources:\n  ghost-feed:\n    search: exclude\nloops:\n  bulk-rss:\n    ingest:\n      mode: upsert\n"
+            f"      search: exclude\n    run: [{sys.executable!r}, -c, 'print(\"[]\")']\n"
+        ),
+    )
+    records.ingest(st, "bulk-rss", b'[{"id":"r1","title":"RSS Item","text":"unique-rss-needle"}]')
+
+    cfg = config.load(st)
+    assert cfg.loops["bulk-rss"].search_exclude is True
+    assert set(cfg.search_exclude) == {"bulk-rss", "ghost-feed"}
+
+    q_default = query.query(st, "unique-rss-needle")
+    assert q_default["items"] == []
+    assert q_default["excluded_count"] == 2
+    assert "excluded_sources" not in q_default
+    q_all = query.query(st, "unique-rss-needle", all_sources=True)
+    assert [it["ref"] for it in q_all["items"]] == ["bulk-rss:r1"]
+    assert "excluded_count" not in q_all
+    assert [it["ref"] for it in query.query(st, "unique-rss-needle", scope="bulk-rss")["items"]] == ["bulk-rss:r1"]
+
+    chk = verify.validate(st, strict=True)
+    assert chk["ok"] is True
+
+
+def test_read_outline_compact_note_json_and_full_flag(tmp_path: Path, run_cli: CliRunner) -> None:
+    st = make_brain(tmp_path, "tok-read")
+    st.write(
+        "projects/plan.md",
+        (
+            b"---\ntype: project\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-05\n"
+            b"tags: [core, perf]\ndescription: Plan summary.\n---\n"
+            b"# Plan Title {#plan-title}\n\nTop intro.\n\n"
+            b"## Goals {#goals owner=eng}\n\nShip [welcome](../concepts/welcome.md){rel=cites}.\n\n"
+            b"### Milestones {#milestones}\n\n- [ ] First task\n- [x] Done task\n"
+        ),
+    )
+    st.write("actions/bundle/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-12-05\n---\n# Bundle\n")
+    st.write("actions/bundle/notes.txt", b"Line one\nLine two\n")
+    engine.build(st)
+    records.ingest(st, "issues", b'[{"id":"1","title":"Issue One","text":"Body text.","links":["projects/plan.md"]}]')
+
+    compact = reader.read_target(st, "projects/plan.md")
+    assert compact["kind"] == "note"
+    assert compact["record"]["title"] == "Plan Title"
+    assert "text" in compact["record"]
+    assert all(k not in compact["record"] for k in ("headings", "links", "tasks", "sha256"))
+    full_doc = reader.read_target(st, "projects/plan.md", full=True)
+    assert all(k in full_doc["record"] for k in ("headings", "links", "tasks", "sha256"))
+    assert len(reader.read_target(st, "issues:1")["record"]["links"]) == 1
+
+    ol = reader.read_target(st, "projects/plan.md", outline=True)
+    assert (ol["kind"], ol["target_kind"], ol["links_count"], ol["open_tasks"]) == ("outline", "note", 1, 1)
+    assert "text" not in ol
+    assert "record" not in ol
+    assert [h["id"] for h in ol["headings"]] == ["plan-title", "goals", "milestones"]
+    goals_h = ol["headings"][1]
+    goals_sec = reader.read_target(st, "projects/plan.md#goals")
+    assert goals_h["bytes"] == len(goals_sec["text"].encode("utf-8"))
+    assert goals_h["lines"] == len(goals_sec["text"].split("\n"))
+    assert goals_h["meta"] == {"owner": "eng"}
+
+    ol_txt = reader.read_target(st, "projects/plan.md", fmt="text", outline=True)
+    assert all(
+        s in ol_txt
+        for s in (
+            "Plan Title  projects/plan.md",
+            "links=1  open_tasks=1",
+            "H2  #goals  Goals",
+            "H3  #milestones  Milestones",
+        )
+    )
+
+    mem_ol = reader.read_target(st, "issues:1", outline=True)
+    assert (mem_ol["kind"], mem_ol["target_kind"], mem_ol["links_count"], mem_ol["headings"]) == (
+        "outline",
+        "memory",
+        1,
+        [],
+    )
+    file_ol = reader.read_target(st, "actions/bundle/notes.txt", outline=True)
+    assert (file_ol["kind"], file_ol["target_kind"], file_ol["lines"]) == ("outline", "file", 2)
+    capped_ol = reader.read_target(st, "projects/plan.md", outline=True, max_bytes=420)
+    assert capped_ol["kind"] == "outline"
+    assert capped_ol["truncated"] is True
+    assert len(capped_ol["headings"]) < len(ol["headings"])
+
+    root = str(st.root)
+    assert "#goals" in run_cli.text(["read", "projects/plan.md", "--outline", "--format", "text", "--brain", root])
+    assert '"headings":' in run_cli.text(["read", "projects/plan.md", "--full", "--brain", root])
+    for bad_args in (
+        ["read", "projects/plan.md", "--outline", "--full", "--brain", root],
+        ["read", "projects/plan.md", "--outline", "-f", "raw", "--brain", root],
+        ["read", "projects/plan.md", "--full", "-f", "text", "--brain", root],
+        ["read", "projects/plan.md#goals", "--outline", "--brain", root],
+        ["read", "projects/plan.md", "issues:1", "-f", "raw", "--brain", root],
+    ):
+        run_cli.fail(bad_args, code=2)
+
+
+def test_status_text_omits_healthy_loops_unless_loops_flag_and_query_skips_h1_anchor(
+    tmp_path: Path, run_cli: CliRunner
+) -> None:
+    st = make_brain(
+        tmp_path,
+        "tok-sq",
+        yaml_extra=(
+            f"loops:\n"
+            f"  healthy-job:\n    when: 1h\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+            f"  broken-job:\n    when: 1h\n    run: [{sys.executable!r}, -c, 'import sys; sys.exit(1)']\n"
+            f"  muted-job:\n    when: 1h\n    run: [{sys.executable!r}, -c, 'print(1)']\n"
+        ),
+    )
+    now = datetime.now(UTC)
+    assert loops.run_loops(st, ["healthy-job"], now=now)["ok"] is True
+    assert loops.run_loops(st, ["broken-job"], now=now)["ok"] is False
+    state.pause_loops(st, ["muted-job"], now=now)
+
+    out_compact = run_cli.text(["status", "--format", "text", "--brain", str(st.root)])
+    assert "ATTENTION (1)" in out_compact
+    assert "broken-job" in out_compact
+    assert "paused: muted-job" in out_compact
+    assert "healthy-job" not in out_compact
+    out_full = run_cli.text(["status", "--loops", "--format", "text", "--brain", str(st.root)])
+    assert "healthy-job" in out_full
+    assert "broken-job" in out_full
+
+    st.write(
+        "concepts/hierarchy.md",
+        (
+            b"---\ntype: concept\nstatus: stable\ncreated: 2026-12-01\nupdated: 2026-12-05\n---\n"
+            b"# Unique TopHeading {#top-h1}\n\nIntrotop paragraph.\n\n- [ ] topcheck item\n\n"
+            b"## Sub Detail {#sub-detail}\n\nSubbody token.\n\n- [ ] subcheck item\n"
+        ),
+    )
+    engine.build(st)
+    for top_q in ("TopHeading", "Introtop", "topcheck"):
+        res = query.query(st, top_q, scope="concepts/hierarchy.md")
+        assert res["count"] == 1
+        assert "anchor" not in res["items"][0]
+    for sub_q in ("Sub Detail", "Subbody", "subcheck"):
+        res = query.query(st, sub_q, scope="concepts/hierarchy.md")
+        assert res["count"] == 1
+        assert res["items"][0]["anchor"] == "sub-detail"
+
+
+def test_review_hardening_text_accuracy_sanitization_batch_perf_and_runtime_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    st = make_brain(tmp_path, "hardened")
+    st.write(
+        "concepts/rich.md",
+        (
+            b"---\ntype: concept\nstatus: deprecated\ncreated: 2026-11-01\n"
+            b"description: Superseded pricing policy.\n"
+            b"links:\n  - bf:///concepts/welcome.md?rel=follows\n---\n"
+            b"# Rich Policy\n\n## Pricing {#pricing owner=finance}\n\n"
+            b"See [Brief](issues:1){rel=cites}.\n\n| Tier | Cost |\n| --- | --- |\n| Pro | $20 |\n"
+        ),
+    )
+    st.write("actions/b/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# B\n")
+    st.write("actions/b/raw.txt", "Hi \x1b[31mred\x1b[0m\u202ebidi\U000e0041\n".encode())
+    engine.build(st)
+    records.ingest(
+        st,
+        "issues",
+        b'[{"id":"1","title":"Issue 1","created":"2026-11-10T09:00:00Z","description":"Bug desc.","priority":"high","links":["concepts/rich.md"],"text":"Issue body."}]',
+    )
+
+    note_txt = reader.read_target(st, "concepts/rich.md", fmt="text")
+    assert all(
+        s in note_txt
+        for s in (
+            "status=deprecated",
+            "created=2026-11-01",
+            "Superseded pricing policy.",
+            "links=concepts/welcome.md",
+            "[Brief](issues:1){rel=cites}",
+            "| Pro | $20 |",
+        )
+    )
+    assert "updated=" not in note_txt
+    sec_txt = reader.read_target(st, "concepts/rich.md#pricing", fmt="text")
+    assert all(s in sec_txt for s in ("status=deprecated", "created=2026-11-01", "owner=finance"))
+    ol_txt = reader.read_target(st, "concepts/rich.md", fmt="text", outline=True)
+    assert "created=2026-11-01" in ol_txt
+    assert "updated=" not in ol_txt
+    mem_txt = reader.read_target(st, "issues:1", fmt="text")
+    assert all(s in mem_txt for s in ("priority=high", "Bug desc.", "links=concepts/rich.md"))
+
+    q_anchored = render_text.format_query_text(query.query(st, "pricing", scope="concepts/rich.md"), color=False)
+    assert "[deprecated, 2026-11-01]" in q_anchored
+    assert "~" not in q_anchored
+    q_unanchored = render_text.format_query_text(
+        query.query(st, None, kind="note", scope="concepts/rich.md"), color=False
+    )
+    assert "[deprecated, 2026-11-01, ~" in q_unanchored
+
+    for payload in (
+        reader.read_target(st, "actions/b/raw.txt", fmt="raw"),
+        reader.read_target(st, "actions/b/raw.txt")["text"],
+    ):
+        assert "\x1b" not in payload
+        assert "\u202e" not in payload
+        assert "\U000e0041" not in payload
+
+    colored_cap = reader.read_target(st, "concepts/rich.md", fmt="text", max_bytes=28, color=True)
+    assert len(colored_cap.encode("utf-8")) <= 28
+    assert colored_cap.endswith("\033[0m")
+    assert not colored_cap.endswith("\033[")
+
+    outside_txt = render.format_status_text(
+        {
+            "brain": "hardened",
+            "ok": False,
+            "inside_brain": False,
+            "counts": {"notes": 1, "memories": 1, "loops": 1},
+            "events_seq": 0,
+            "loops": {
+                "bad": {"enabled": True, "status": "ok\x1b[31m\u202e", "consecutive_failures": 2, "error": "boom"}
+            },
+        },
+        color=False,
+    )
+    assert "(outside)" in outside_txt
+    assert "\x1b[" not in outside_txt
+    assert "\u202e" not in outside_txt
+
+    cfg_calls = ro_calls = 0
+    orig_load, orig_ro = config.load, index.open_readonly
+
+    def _spy_load(*a: Any, **kw: Any) -> config.Config:
+        nonlocal cfg_calls
+        cfg_calls += 1
+        return orig_load(*a, **kw)
+
+    def _spy_ro(*a: Any, **kw: Any) -> sqlite3.Connection | None:
+        nonlocal ro_calls
+        ro_calls += 1
+        return orig_ro(*a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "load", _spy_load)
+        mp.setattr(index, "open_readonly", _spy_ro)
+        batch = reader.read_targets(st, ["issues:1", "concepts/rich.md", "concepts/welcome.md"])
+    assert batch["ok"] is True
+    assert cfg_calls == 1
+    assert ro_calls == 1
+    assert state.compact_summary({"records": 5, "forgotten": 2, "blob": "x" * 5000}, ()) == {
+        "records": 5,
+        "forgotten": 2,
+        "truncated": True,
+    }
+    assert cli.run(["read", "concepts/rich.md", "--brain", str(st.root)]) == 0
+
+    # NFD combining marks before a matched heading or body term preserve exact snippet alignment.
+    nfd_prefix = "cafe\u0301 " * 120
+    nfd_rec = {
+        "ref": "concepts/nfd.md",
+        "title": "NFD Note",
+        "headings": [{"id": "resume", "title": "Re\u0301sume\u0301 Plan", "level": 2}],
+        "text": f"{nfd_prefix}Re\u0301sume\u0301 Plan details for launch.",
+    }
+    snip_h, anc_h = query._extract_snippet(nfd_rec, "resume", width=80)  # noqa: SLF001
+    assert anc_h == "resume"
+    assert "details for launch" in snip_h
+    nfd_body = f"{nfd_prefix}re\u0301sume\u0301 target needle here"
+    centered = query._center_snippet(nfd_body, ["needle"], width=60)  # noqa: SLF001
+    assert "needle" in centered

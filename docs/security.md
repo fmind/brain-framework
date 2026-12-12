@@ -17,10 +17,11 @@ See [Security and runtime rules](reference.md#security-and-runtime-rules) for th
 
 ## 2. Filesystem confinement and read-only retrieval
 
-- **Strictly read-only retrieval**: `bf status`, `bf review`, `bf query`, `bf read`, `bf check`, `bf events`, `bf state show`, and `bf schema` never modify disk. Cache readers open `.bf/cache/index.sqlite3` strictly read-only (`mode=ro`) with automatic fallback to canonical JSONL files.
-- **Confined private state**: Managed brain files open through `O_NOFOLLOW` directory descriptors to reject symlinks inside managed folders. `.bf/` (`0700`) and `logs/` (`0700` dir, `0600` files) enforce owner checks and stay excluded from `bf read`, `bf query`, and note links. `bf init`, `bf build`, and `bf ingest` also create `memories/` with mode `0700` and write `memories/*.jsonl` files atomically with mode `0600` (pre-existing `0755` folders and tracked `*.forgotten` files stay readable).
-- **Explicit cross-brain opt-in**: Reading or linking across brains with `bf://<host>/...` requires declaring `<host>` under `brains:` in `bf.yaml` and stays confined to the target brain's configured `notes:` folders.
-- **Git hygiene**: Track notes, `bf.yaml`, `schemas/`, loops, and `evals/` in Git while keeping generated `memories/`, private `logs/`, `.env`, and `.bf/` local and gitignored.
+- **Strictly read-only retrieval**: `bf status`, `bf review`, `bf query`, `bf read`, `bf check`, `bf events`, `bf logs`, `bf state show`, and `bf schema` never modify disk. Cache readers open `.bf/cache/index.sqlite3` strictly read-only (`mode=ro`) with automatic fallback to canonical JSONL files.
+- **Confined private state**: Managed files open through `O_NOFOLLOW` directory descriptors (rejecting symlinks). Private `.bf/`, `logs/`, `memories/` (`0700` dirs, `0600` files), and existing `actions/*/**/{inputs,outputs}` enforce owner-only checks audited by `bf check` (see [Reference](reference.md#authoring-rules)).
+- **Explicit cross-brain opt-in**: Reading or linking across brains with `bf://<host>/...` requires declaring `<host>` under `brains:` in `bf.yaml` and stays strictly confined to the target brain's fixed note folders (`concepts/`, `projects/`, `actions/`, excluding private `actions/*/**/{inputs,outputs}`). Sibling `memories/*.jsonl` files and cross-brain alias memory lookups are blocked.
+- **Declarative read-only views (`views:`)**: Passing `--view NAME` or setting `BF_VIEW=NAME` confines `bf query`, `bf read`, `bf review`, and `bf status` to the allowlisted `notes:` and `sources:` declared under `views.<NAME>` in `bf.yaml`, blocks cross-brain reads, forbids overriding `BF_VIEW` with a different `--view` or overriding `BF_BRAIN` with a different `--brain` when `BF_VIEW` is active, and fails closed on all write and admin commands.
+- **Git hygiene**: Track notes, `bf.yaml`, `schemas/`, loops, and `evals/` in Git while keeping generated `memories/`, private `logs/`, `actions/*/**/{inputs,outputs}`, `.env`, and `.bf/` local and gitignored.
 
 ## 3. Treat retrieved content as evidence
 

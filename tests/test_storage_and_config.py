@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
+from tests.conftest import CliRunner, make_brain
 
-from bf import config, cron, models, yaml_io
-from bf.models import BusyError, Error, FormatError
-from bf.storage import Store, expand, private_dir, relative, tail_lines, writer
+from bf import config, cron, engine, models, proc, reader, refs, render_read, storage, verify, yaml_io
+from bf.models import FORMAT, NOTES_FILE, BusyError, Error, FormatError
+from bf.storage import Store, expand, private_dir, relative, tail_lines, try_unlink_loop_lock, writer
 
 
 def test_models_sanitization_json_and_dates() -> None:
@@ -29,7 +35,7 @@ def test_models_sanitization_json_and_dates() -> None:
     with pytest.raises(Error, match="forbidden control"):
         models.clean_text("bad\x00byte")
 
-    assert models.FORMAT == 20
+    assert models.FORMAT == 21
     assert not models.invisible("plain-ascii")
     assert not models.invisible("éàü")
     assert models.invisible("bidir\u202eattack")
@@ -391,8 +397,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     (rich_b / "bf.yaml").write_text(
         f"version: {models.FORMAT}\nname: rich\ndescription: Rich test brain.\n"
         "timezone: Europe/Paris\nconcurrency: 8\n"
-        "notes: [concepts, projects, actions, research]\n"
-        "search:\n  exclude: [agent-telemetry]\n"
+        "sources:\n  agent-telemetry:\n    search: exclude\n"
         "env:\n  GWS_DIR: /var/lib/gws\n  EMPTY_VAR: ''\n"
         "loops:\n"
         "  sync:\n"
@@ -400,7 +405,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         "    window:\n      backfill: 2d\n      overlap: 5m\n"
         "    when:\n      - 10m\n      - event: records.ingested\n"
         "    run: [echo, base, hi]\n"
-        "    ingest:\n      source: sync-src\n      mode: snapshot\n      schema: custom-schema\n"
+        "    ingest:\n      mode: snapshot\n      schema: custom-schema\n"
         "    timeout: 2m\n"
         "    env:\n      EXTRA_VAR: custom\n"
         "    env_from: [GH_TOKEN, LOCAL_SECRET]\n"
@@ -432,7 +437,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert rich_cfg.description == "Rich test brain."
     assert rich_cfg.timezone == "Europe/Paris"
     assert rich_cfg.concurrency == 8
-    assert rich_cfg.notes == ("concepts", "projects", "actions", "research")
     assert rich_cfg.search_exclude == ("agent-telemetry",)
     assert rich_cfg.env == {"GWS_DIR": "/var/lib/gws", "EMPTY_VAR": ""}
     assert rich_cfg.loops["sync"].description == "Sync records."
@@ -453,7 +457,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         rich_cfg.loops["sync"].ingest_mode,
         rich_cfg.loops["sync"].schema_name,
     ) == (
-        "sync-src",
+        "sync",
         "snapshot",
         "custom-schema",
     )
@@ -516,172 +520,91 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         with pytest.raises(Error, match=env_err):
             config.load_dotenv(rich_store)
 
-    for idx, (bad_yaml, err_match) in enumerate(
+    bad_cfg_dir = tmp_path / "bad-cfg"
+    bad_cfg_dir.mkdir()
+    bad_cfg = Store(bad_cfg_dir)
+    for extra, err_match in (
+        ("timezone: Not/AZone\n", "unknown IANA timezone"),
+        ("defaults:\n  timeout: 5m\n", "unknown property 'defaults'"),
+        ("templates:\n  s:\n    run: [echo]\n", "unknown property 'templates'"),
+        ("watch:\n  interval: 1s\n", "unknown property 'watch'"),
+        ("loops:\n  l1:\n    when: 'not a cron'\n    run: [echo]\n", "failed schema rule anyOf"),
+        ("loops:\n  l1:\n    when: 60\n    run: [echo]\n", "failed schema rule anyOf"),
+        ("loops:\n  l1:\n    on:\n      schedules: 5m\n    run: [echo]\n", "unknown property 'on'"),
+        ("loops:\n  l1:\n    when:\n      kind: records.ingested\n    run: [echo]\n", "unknown property 'kind'"),
+        ("loops:\n  l1:\n    run: [echo]\n    ingest:\n      target: usages\n", "unknown property 'target'"),
+        ("loops:\n  l1:\n    run: [echo]\n    ingest:\n      source: concepts\n", "unknown property 'source'"),
+        ("loops:\n  concepts:\n    run: [echo]\n    ingest: upsert\n", "reserved"),
+        ("notes: [wiki]\n", "unknown property 'notes'"),
+        ("loops:\n  l1:\n    run: [echo]\n    ingest: upsert\n    emit: loop.event\n", "conflicting properties"),
+        ("loops:\n  l1:\n    when: daemon\n    run: [echo]\n", "failed schema rule"),
+        ("loops:\n  l1:\n    mode: worker\n    run: [echo]\n", "must be one of"),
+        ("loops:\n  l1:\n    mode: [daemon]\n    run: [echo]\n", "expected type|must be"),
+        ("loops:\n  l1:\n    mode: daemon\n    when: 1h\n    run: [echo]\n", "loops.l1.when: property is forbidden"),
         (
-            (f"version: {models.FORMAT}\nname: badtz\ntimezone: Not/AZone\n", "unknown IANA timezone"),
-            (f"version: {models.FORMAT}\nname: baddef\ndefaults:\n  timeout: 5m\n", "unknown property 'defaults'"),
-            (
-                f"version: {models.FORMAT}\nname: badtpl\ntemplates:\n  s:\n    run: [echo]\n",
-                "unknown property 'templates'",
-            ),
-            (f"version: {models.FORMAT}\nname: badwatch\nwatch:\n  interval: 1s\n", "unknown property 'watch'"),
-            (
-                f"version: {models.FORMAT}\nname: badcron\nloops:\n  l1:\n    when: 'not a cron'\n    run: [echo]\n",
-                "failed schema rule anyOf",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: bareint\nloops:\n  l1:\n    when: 60\n    run: [echo]\n",
-                "failed schema rule anyOf",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: legon\nloops:\n  l1:\n    on:\n      schedules: 5m\n    run: [echo]\n",
-                "unknown property 'on'",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: legnestedev\nloops:\n  l1:\n    when:\n      kind: records.ingested\n    run: [echo]\n",
-                "unknown property 'kind'",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: legtarget\nloops:\n  l1:\n    run: [echo]\n    ingest:\n      target: usages\n",
-                "unknown property 'target'",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: resing\nloops:\n  l1:\n    run: [echo]\n    ingest:\n      source: concepts\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: resing2\nloops:\n  concepts:\n    run: [echo]\n    ingest: upsert\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: rescustom\nnotes: [wiki]\nloops:\n  wiki:\n    run: [echo]\n    ingest: upsert\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: ingemit\nloops:\n  l1:\n    run: [echo]\n    ingest: upsert\n    emit: loop.event\n",
-                "conflicting properties",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: legdaemon\nloops:\n  l1:\n    when: daemon\n    run: [echo]\n",
-                "failed schema rule",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badmode\nloops:\n  l1:\n    mode: worker\n    run: [echo]\n",
-                "must be one of",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: dwhen\nloops:\n  l1:\n    mode: daemon\n    when: 1h\n    run: [echo]\n",
-                "loops.l1.when: property is forbidden",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: dwin\nloops:\n  l1:\n    mode: daemon\n    window:\n      backfill: 1h\n    run: [echo]\n",
-                "loops.l1.window: property is forbidden",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: ding\nloops:\n  l1:\n    mode: daemon\n    ingest: upsert\n    run: [echo]\n",
-                "loops.l1.ingest: property is forbidden",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: dto\nloops:\n  l1:\n    mode: daemon\n    timeout: 1m\n    run: [echo]\n",
-                "loops.l1.timeout: property is forbidden",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: emptywin\nloops:\n  l1:\n    window: {{}}\n    run: [echo]\n",
-                "violates minProperties 1",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: reslogs\nloops:\n  logs:\n    run: [echo]\n    ingest: upsert\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: resenv\nenv:\n  BF_BRAIN: /x\n",
-                "cannot override reserved or protected",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: ldenv\nenv:\n  LD_PRELOAD: /evil.so\n",
-                "cannot override reserved or protected",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: pyenv\nenv:\n  PYTHONPATH: /evil\n",
-                "cannot override reserved or protected",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: pathenv\nenv:\n  PATH: /evil\n",
-                "cannot override reserved or protected",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badtopenvfrom\nenv_from: [GH_TOKEN]\n",
-                "unknown property 'env_from'",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badenvfrom\nloops:\n  l1:\n    run: [echo]\n    env_from: [LD_PRELOAD]\n",
-                "cannot allowlist reserved or protected",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badclients\nloops:\n  l1:\n    run: [echo]\n    ingest:\n      source: clients\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badprompts\nloops:\n  l1:\n    run: [echo]\n    ingest:\n      source: prompts\n",
-                "reserved",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badsearchexcl\nsearch:\n  exclude: [concepts]\n",
-                "reserved",
-            ),
-            (f"version: {models.FORMAT}\nname: badconc\nconcurrency: 0\n", "violates minimum 1"),
-            (f"version: {models.FORMAT}\nname: badconc2\nconcurrency: 64\n", "violates maximum 32"),
-            (
-                f"version: {models.FORMAT}\nname: unsatcron\nloops:\n  l1:\n    when: '0 0 31 2 *'\n    run: [echo]\n",
-                "duration .*, @macro, or 5-field cron",
-            ),
-            (f'version: {models.FORMAT}\nname: ctlbr\nbrains:\n  sib: "/tmp/\\u0007bad"\n', "no control characters"),
-            (f'version: {models.FORMAT}\nname: ctldesc\ndescription: "bad\\u0000desc"\n', "forbidden control"),
-            (
-                f"version: {models.FORMAT}\nname: dupsched\nloops:\n  l1:\n    when:\n      - 30m\n      - 1800s\n    run: [echo]\n",
-                "duplicate schedule trigger",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: dupcronws\nloops:\n  l1:\n    when:\n      - '0 8 * * *'\n      - '0  8   * * *'\n    run: [echo]\n",
-                "duplicate schedule trigger",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badwhenarr\nloops:\n  l1:\n    when: []\n    run: [echo]\n",
-                "violates minItems 1",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badbfzero\nloops:\n  l1:\n    window:\n      backfill: 0s\n    run: [echo]\n",
-                "failed schema rule|must be",
-            ),
-            (f"version: {models.FORMAT}\nname: emptynotes\nnotes: []\n", "violates minItems 1"),
-            (f"version: {models.FORMAT}\nname: resnotes\nnotes: [memories]\n", "value is reserved"),
-            (f"version: {models.FORMAT}\nname: dupnotes\nnotes: [wiki, wiki]\n", "unique"),
-            (
-                f"version: {models.FORMAT}\nname: badph\nloops:\n  l1:\n    run: [echo, '{{{{unknown}}}}']\n",
-                "unknown placeholder",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badphcmd\nloops:\n  l1:\n    run: ['{{{{brain}}}}/sensors/s.py']\n",
-                "placeholders are not allowed in executable name",
-            ),
-        )
+            "loops:\n  l1:\n    mode: daemon\n    window:\n      backfill: 1h\n    run: [echo]\n",
+            "loops.l1.window: property is forbidden",
+        ),
+        (
+            "loops:\n  l1:\n    mode: daemon\n    ingest: upsert\n    run: [echo]\n",
+            "loops.l1.ingest: property is forbidden",
+        ),
+        (
+            "loops:\n  l1:\n    mode: daemon\n    timeout: 1m\n    run: [echo]\n",
+            "loops.l1.timeout: property is forbidden",
+        ),
+        ("loops:\n  l1:\n    window: {}\n    run: [echo]\n", "violates minProperties 1"),
+        ("loops:\n  logs:\n    run: [echo]\n    ingest: upsert\n", "reserved"),
+        ("env:\n  BF_BRAIN: /x\n", "cannot override reserved or protected"),
+        ("env:\n  LD_PRELOAD: /evil.so\n", "cannot override reserved or protected"),
+        ("env:\n  PYTHONPATH: /evil\n", "cannot override reserved or protected"),
+        ("env:\n  PATH: /evil\n", "cannot override reserved or protected"),
+        ("env:\n  PYTHONSTARTUP: /tmp/x\n", "protected environment"),
+        ("env:\n  CURL_HOME: /tmp/x\n", "protected environment"),
+        ("env_from: [GH_TOKEN]\n", "unknown property 'env_from'"),
+        ("loops:\n  l1:\n    run: [echo]\n    env_from: [LD_PRELOAD]\n", "cannot allowlist reserved or protected"),
+        ("loops:\n  l1:\n    run: [echo]\n    env_from: [PATH]\n", "protected variable"),
+        ("loops:\n  l1:\n    run: [echo]\n    env_from: [OPENSSL_CONF]\n", "protected variable"),
+        ("loops:\n  l1:\n    run: [echo]\n    env_from: [SSLKEYLOGFILE]\n", "protected variable"),
+        ("loops:\n  l1:\n    run: [echo]\n    env_from: [BF_CUSTOM]\n", "protected variable"),
+        ("loops:\n  clients:\n    run: [echo]\n    ingest: upsert\n", "reserved"),
+        ("loops:\n  prompts:\n    run: [echo]\n    ingest: upsert\n", "reserved"),
+        ("search:\n  exclude: [feed]\n", "unknown property 'search'"),
+        ("sources:\n  concepts: {}\n", "reserved|failed schema"),
+        ("concurrency: 0\n", "violates minimum 1"),
+        ("concurrency: 64\n", "violates maximum 32"),
+        ("concurrency: {}\n", "violates minProperties 1"),
+        ("concurrency: 4\nloops:\n  a:\n    pool: agents\n    run: [echo]\n", "unknown concurrency pool 'agents'"),
+        (
+            "concurrency:\n  agents: 2\nloops:\n  d:\n    mode: daemon\n    pool: agents\n    run: [echo]\n",
+            "loops.d.pool: property is forbidden",
+        ),
+        (
+            "loops:\n  a:\n    when:\n      - event: x.y\n        debounce: 2h\n    run: [echo]\n",
+            "must be between 1s and 3600s",
+        ),
+        ("loops:\n  l1:\n    when: '0 0 31 2 *'\n    run: [echo]\n", "duration .*, @macro, or 5-field cron"),
+        ('brains:\n  sib: "/tmp/\\u0007bad"\n', "no control characters"),
+        ('description: "bad\\u0000desc"\n', "forbidden control"),
+        ("loops:\n  l1:\n    when:\n      - 30m\n      - 1800s\n    run: [echo]\n", "duplicate schedule trigger"),
+        (
+            "loops:\n  l1:\n    when:\n      - '0 8 * * *'\n      - '0  8   * * *'\n    run: [echo]\n",
+            "duplicate schedule trigger",
+        ),
+        ("loops:\n  l1:\n    when: []\n    run: [echo]\n", "violates minItems 1"),
+        ("loops:\n  l1:\n    window:\n      backfill: 0s\n    run: [echo]\n", "failed schema rule|must be"),
+        ("loops:\n  l1:\n    run: [echo, '{{unknown}}']\n", "unknown placeholder"),
+        ("loops:\n  l1:\n    run: [echo, '{{trigger}}']\n", "unknown placeholder"),
+        ("loops:\n  l1:\n    run: [echo, '{{run}}']\n", "unknown placeholder"),
+        ("loops:\n  l1:\n    run: ['{{brain}}/sensors/s.py']\n", "placeholders are not allowed in executable name"),
+        (
+            'loops:\n  a:\n    when:\n      event:\n        kind: a.b\n        where:\n          data.x: "bad\\x00val"\n    run: [echo]\n',
+            "forbidden control",
+        ),
     ):
-        bad_dir = tmp_path / f"bad-{idx}"
-        bad_dir.mkdir(exist_ok=True)
-        (bad_dir / "bf.yaml").write_text(bad_yaml)
+        bad_cfg.write("bf.yaml", f"version: {models.FORMAT}\nname: badcfg\n{extra}".encode())
         with pytest.raises(Error, match=err_match):
-            config.load(Store(bad_dir))
-
-    from bf import config_loops
-
-    for bad_raw, msg in (
-        ({"mode": ["daemon"], "run": ["echo"]}, "must be 'cycle' or 'daemon'"),
-        ({"mode": "daemon", "when": "1h", "run": ["echo"]}, "loops.d.when: property is forbidden"),
-        ({"mode": "daemon", "ingest": "upsert", "run": ["echo"]}, "loops.d.ingest: property is forbidden"),
-        ({"emit": "loop.event", "ingest": "upsert", "run": ["echo"]}, "emit and ingest are mutually exclusive"),
-    ):
-        with pytest.raises(Error, match=msg):
-            config_loops.parse_loop("d", bad_raw, reserved=models.RESERVED_SOURCES)
+            config.load(bad_cfg)
 
     bad_env_dir = tmp_path / "bad-dotenv-key"
     bad_env_dir.mkdir()
@@ -727,10 +650,8 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     log_store.append_log("sample", exact_entry, max_lines=5, max_bytes=35)
     assert log_store.read("logs/sample.jsonl") == exact_entry
 
-    from bf import storage as st_m
-
     for i in range(26):
-        st_m._LOG_APPENDS.clear()  # noqa: SLF001 - simulate fresh CLI invocation per append
+        storage._LOG_APPENDS.clear()  # noqa: SLF001 - simulate fresh CLI invocation per append
         log_store.append_log("multi", f'{{"n":{i}}}'.encode(), max_lines=20, max_bytes=4096)
     multi_lines = log_store.read("logs/multi.jsonl").splitlines()
     assert len(multi_lines) == 20
@@ -778,23 +699,35 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert models.redact_secrets("Error: basic validation failed") == "Error: basic validation failed"
 
 
-def test_lazy_imports() -> None:
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, bf.models, bf.storage, bf.cron, bf.refs, bf.config, bf.schemas, bf.records; "
-                "bad = {'structlog', 'yaml', 'croniter', 'jsonschema', 'jsonschema_rs', 'markdown', 'markdown_it', 'watchfiles'} & sys.modules.keys(); "
-                "assert not bad, bad"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        (
+            "import sys, bf.models, bf.storage, bf.cron, bf.refs, bf.config, bf.schemas, bf.records; "
+            "bad = {'structlog', 'yaml', 'croniter', 'jsonschema', 'jsonschema_rs', 'markdown', 'markdown_it', 'watchfiles'} & sys.modules.keys(); "
+            "assert not bad, bad"
+        ),
+        (
+            "import sys, bf.markdown, bf.engine, bf.loops, bf.watch, bf.index; "
+            "bad = {'yaml', 'croniter', 'jsonschema', 'jsonschema_rs', 'markdown', 'markdown_it', 'rich', 'watchfiles', 'mcp'}; "
+            "assert not (bad & set(sys.modules)), bad & set(sys.modules)"
+        ),
+        (
+            "import sys; from bf import cli; assert cli.run(['schema', 'bf']) == 0; "
+            "assert not any(m in sys.modules for m in ('bf.engine', 'bf.markdown', 'bf.query', 'bf.records', 'bf.index'))"
+        ),
+        (
+            "import sys, bf.refs, bf.markdown; "
+            "bf.refs.parse_link('concepts/a.md', 'jira:WEB-1', 'b'); "
+            "assert 'markdown_it' not in sys.modules"
+        ),
+    ],
+)
+def test_lazy_imports(snippet: str) -> None:
+    proc_chk = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", snippet], capture_output=True, text=True, timeout=30, check=False
     )
-    assert proc.returncode == 0, proc.stderr
+    assert proc_chk.returncode == 0, proc_chk.stderr
 
 
 def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
@@ -878,53 +811,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     cfg_root = tmp_path / "cfg-edges"
     cfg_root.mkdir()
     st = Store(cfg_root)
-    for bad_yaml, match in (
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo]\n    env_from: [PATH]\n",
-            "protected variable",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo]\n    env_from: [LD_PRELOAD]\n",
-            "protected variable",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo]\n    env_from: [OPENSSL_CONF]\n",
-            "protected variable",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo]\n    env_from: [SSLKEYLOGFILE]\n",
-            "protected variable",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo]\n    env_from: [BF_CUSTOM]\n",
-            "protected variable",
-        ),
-        (f"version: {models.FORMAT}\nname: x\nenv:\n  PYTHONSTARTUP: /tmp/x\n", "protected environment"),
-        (f"version: {models.FORMAT}\nname: x\nenv:\n  CURL_HOME: /tmp/x\n", "protected environment"),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    ingest: {{source: shared, schema: s1}}\n    run: [echo]\n  b:\n    ingest: {{source: shared, schema: s2}}\n    run: [echo]\n",
-            "conflicts with loops.a",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    when: [1h, 60m]\n    run: [echo]\n",
-            "duplicate schedule",
-        ),
-        (
-            f'version: {models.FORMAT}\nname: x\nloops:\n  a:\n    when:\n      event:\n        kind: a.b\n        where:\n          data.x: "bad\\x00val"\n    run: [echo]\n',
-            "forbidden control",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: ['{{{{brain}}}}/sensors/x.py']\n",
-            "executable name",
-        ),
-        (
-            f"version: {models.FORMAT}\nname: x\nloops:\n  a:\n    run: [echo, '{{{{unknown}}}}']\n",
-            "unknown placeholder",
-        ),
-    ):
-        st.write("bf.yaml", bad_yaml.encode())
-        with pytest.raises(Error, match=match):
-            config.load(st)
 
     outside_py = tmp_path / "outside.py"
     outside_py.write_text("print(1)\n")
@@ -951,8 +837,6 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     with pytest.raises(Error, match=r"symlink linkdir/a/\.\./\.\./\.\./outside\.py"):
         config.validate_loop_scripts(st, ["python3", "linkdir/a/../../../outside.py"], "a")
     config.validate_loop_scripts(st, ["gh", "issue", "list", "--repo", "owner/repo"], "a")
-
-    from bf import refs, storage
 
     with pytest.raises(Error, match="valid URL"):
         refs.validate_url("https://[bad")
@@ -1039,7 +923,7 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
 
     st.write("sensors/concepts.py", b"print('[]')\n")
     with pytest.raises(Error, match="is reserved"):
-        config.resolve_loop(st, config.LoopSpec("concepts", ingest="concepts"), reserved=frozenset({"concepts"}))
+        config.resolve_loop(st, config.LoopSpec("concepts", ingest="concepts"))
     bf_dir = tmp_path / "bf-is-dir"
     (bf_dir / "bf.yaml").mkdir(parents=True)
     with pytest.raises(Error, match="must be a regular file"):
@@ -1180,11 +1064,9 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
     }
 
     # Guard against O(N^2) ReDoS in secret redaction and HTML stripping.
-    import time as _t
-
-    t_r0 = _t.monotonic()
+    t_r0 = time.monotonic()
     assert models.redact_secrets("-" * 65_536) == "-" * 65_536
-    assert _t.monotonic() - t_r0 < 0.5
+    assert time.monotonic() - t_r0 < 0.5
 
 
 def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> None:
@@ -1206,32 +1088,6 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
     assert cfg.loops["agent-a"].pool == "agents"
     assert cfg.loops["agent-a"].events == (config.EventMatch(kind="records.ingested", debounce=15),)
     assert cfg.loops["dm"].events == (config.EventMatch(kind="loop.message", source="chat", debounce=5),)
-
-    for idx, (bad_yaml, pat) in enumerate(
-        (
-            (
-                f"version: {models.FORMAT}\nname: badpool\nconcurrency: 4\nloops:\n  a:\n    pool: agents\n    run: [echo]\n",
-                "unknown concurrency pool 'agents'",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: dpool\nconcurrency:\n  agents: 2\nloops:\n  d:\n    mode: daemon\n    pool: agents\n    run: [echo]\n",
-                "loops.d.pool: property is forbidden",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: baddeb\nloops:\n  a:\n    when:\n      - event: x.y\n        debounce: 2h\n    run: [echo]\n",
-                "must be between 1s and 3600s",
-            ),
-            (
-                f"version: {models.FORMAT}\nname: badpmap\nconcurrency: {{}}\n",
-                "violates minProperties 1",
-            ),
-        )
-    ):
-        d = tmp_path / f"pool-bad-{idx}"
-        d.mkdir()
-        (d / "bf.yaml").write_text(bad_yaml)
-        with pytest.raises(Error, match=pat):
-            config.load(Store(d))
 
     # Logs use .bf/logs.lock so logging never contends on .bf/write.lock.
     log_store = Store(b)
@@ -1262,12 +1118,6 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
         nested_dir.chmod(0o700)
 
     # Transient LOCK_SH probe must not block unlinking an unlocked orphan.
-    import fcntl
-    import threading
-    import time
-
-    from bf.storage import try_unlink_loop_lock
-
     locks_dir = private_dir(log_store, ".bf", "locks")
     locks_dir.write("loop-transient.lock", b"", mode=0o600)
     lock_file = b / ".bf" / "locks" / "loop-transient.lock"
@@ -1285,3 +1135,124 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
     finally:
         rel_t.join(timeout=1.0)
     assert not lock_file.exists()
+
+
+def test_security_hardening_immutability_dst_and_lock_retry(
+    tmp_path: Path, run_cli: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removed internal modules, immutable config, cron DST fall-back, dotenv U+2028, env/PATH/state/perms, lock retry."""
+    for mod in ("bf.safe_io", "bf.runner", "bf.cli_io", "bf.schema_defs", "bf.query_scan"):
+        assert importlib.util.find_spec(mod) is None
+
+    st = make_brain(tmp_path, "sec")
+    cfg = config.load(st)
+    assert isinstance(cfg.brains, MappingProxyType)
+    assert isinstance(cfg.env, MappingProxyType)
+    assert isinstance(cfg.loops, MappingProxyType)
+    with pytest.raises(TypeError):
+        cfg.env["X"] = "1"  # ty: ignore[invalid-assignment]
+
+    ny = ZoneInfo("America/New_York")
+    assert cron.prev_cron("0 1 * * *", datetime(2026, 11, 1, 5, 30, tzinfo=UTC).astimezone(ny)).astimezone(
+        UTC
+    ) == datetime(2026, 11, 1, 5, 0, tzinfo=UTC)
+    assert cron.prev_cron("0 1 * * *", datetime(2026, 11, 1, 6, 30, tzinfo=UTC).astimezone(ny)).astimezone(
+        UTC
+    ) == datetime(2026, 11, 1, 6, 0, tzinfo=UTC)
+
+    st.write(".env", 'API_TOKEN="abc\u2028def"\n'.encode(), mode=0o600)
+    assert config.load_dotenv(st) == {"API_TOKEN": "abc\u2028def"}
+    st.delete(".env")
+
+    for key in ("UV_INDEX_URL", "PIP_INDEX_URL", "AWS_CA_BUNDLE", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"):
+        st.write("bf.yaml", f"version: {FORMAT}\nname: sec\nenv:\n  {key}: x\n".encode())
+        with pytest.raises(Error, match="cannot override"):
+            config.load(st)
+
+    st.write(
+        "bf.yaml",
+        f"version: {FORMAT}\nname: sec\nloops:\n  ok:\n    run: [{sys.executable!r}, -c, 'print(1)']\n".encode(),
+    )
+    monkeypatch.setenv("PATH", ":/opt/rel:.:./bin:/usr/bin:/bin")
+    _, env, _, _ = proc.prepare_unit(st, "ok", ["echo", "hi"], "r1", "2026-12-05T00:00:00Z", create_state=False)
+    assert env["PATH"] == "/opt/rel:/usr/bin:/bin"
+
+    st_dir = private_dir(st, ".bf", "state")
+    evil_target = tmp_path / "outside"
+    evil_target.mkdir()
+    (st_dir.root / "ok").symlink_to(evil_target)
+    with pytest.raises(Error, match="symlinks"):
+        proc.prepare_unit(st, "ok", ["echo", "hi"], "r1", "2026-12-05T00:00:00Z", create_state=False)
+    with pytest.raises(Error, match="state"):
+        config.validate_loop_scripts(st, ["python3", "{{state}}/run.py"], "ok")
+    (st_dir.root / "ok").unlink()
+
+    st.write(
+        "concepts/bidi.md",
+        "---\ntype: concept\nstatus: stable\ncreated: 2026-11-01\nupdated: 2026-11-01\ndescription: Bidi test.\n---\n# Title\n\n## Sec {#sec}\n\nHi \u202ebidi\n".encode(),
+    )
+    engine.build(st)
+    assert "\u202e" not in reader.read_target(st, "concepts/bidi.md#sec")["text"]
+    assert "\u202e" not in reader.read_target(st, "concepts/bidi.md", fmt="text")
+    rendered_ansi = render_read.format_read_text(
+        {"kind": "file", "ref": "actions/a/out.txt", "text": "Hi \x1b[31mred\x1b[0m\u202ebidi"}, color=False
+    )
+    assert "\x1b" not in rendered_ansi
+    assert "\u202e" not in rendered_ansi
+
+    root = st.root
+    (root / "memories").chmod(0o755)
+    (root / NOTES_FILE).chmod(0o644)
+    (root / ".bf").chmod(0o755)
+    (root / "logs").chmod(0o755)
+    (root / "logs" / "ok.jsonl").write_text("{}\n")
+    (root / "logs" / "ok.jsonl").chmod(0o644)
+    (root / ".bf" / "state" / "ok").mkdir(mode=0o755)
+    (root / ".bf" / "state" / "badlink.json").symlink_to(evil_target)
+    chk = verify.validate(st)
+    probs = "\n".join(chk["problems"])
+    assert chk["ok"] is False
+    for expected in (
+        "memories: warning: permissions should be 0700",
+        f"{NOTES_FILE}: warning: permissions should be 0600",
+        ".bf: warning: permissions should be 0700",
+        ".bf/state/ok: warning: permissions should be 0700",
+        "logs: warning: permissions should be 0700",
+        "logs/ok.jsonl: warning: permissions should be 0600",
+        ".bf/state/badlink.json: symlinks are not allowed",
+    ):
+        assert expected in probs
+
+    (root / ".bf" / "state" / "badlink.json").unlink()
+    for p, m in (
+        (root / ".bf" / "state" / "ok", 0o700),
+        (root / ".bf", 0o700),
+        (root / "logs", 0o700),
+        (root / "logs" / "ok.jsonl", 0o600),
+        (root / "memories", 0o700),
+        (root / NOTES_FILE, 0o600),
+    ):
+        p.chmod(m)
+    out_nc = run_cli.text(["state", "show", "ok", "--no-color", "--brain", str(root)])
+    assert "\x1b[" not in out_nc
+    assert '"loop":"ok"' in out_nc
+
+    # Repeated ENOENT during inode check in acquire_lock_fd fails closed with BusyError.
+    locks_dir = private_dir(st, ".bf", "locks")
+    dir_fd = storage.open_dir_chain(root, (".bf", "locks"), (), create=False)
+    try:
+        orig_stat = os.stat
+
+        def _always_enoent(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if path == "ghost.lock":
+                raise FileNotFoundError(2, "No such file", "ghost.lock")
+            return orig_stat(path, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(storage.os, "stat", _always_enoent)
+            mp.setattr(storage.time, "sleep", lambda _s: None)
+            with pytest.raises(BusyError, match="lock busy"):
+                storage.acquire_lock_fd(dir_fd, "ghost.lock", ".bf/locks/ghost.lock", 0.05, "lock busy")
+    finally:
+        os.close(dir_fd)
+    assert locks_dir.root.exists()
