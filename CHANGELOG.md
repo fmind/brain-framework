@@ -2,7 +2,9 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
-## Unreleased
+## [v37.0.0](https://github.com/fmind/brain-framework/releases/tag/v37.0.0) - 2026-12-12
+
+A major release advancing `bf.yaml` to `version: 21`, introducing declarative read-only `views:`, per-pool `concurrency:` timeouts, `bf logs`, SQLite `SCHEMA_VERSION = 4` FTS5 skipping for excluded sources, notes-only cross-brain confinement, and black-box acceptance specs.
 
 ### Breaking changes (`bf.yaml` `version: 21`)
 
