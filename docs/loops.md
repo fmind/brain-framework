@@ -73,13 +73,15 @@ A complete runnable offline brain with sensors, routines, event-triggered agents
 
 Every loop runs in either `mode: cycle` (default; manual, scheduled, or event-triggered) or `mode: daemon` (long-running listener supervised continuously by `bf watch`).
 
-| Trigger in `when:` (cycle loops)                  | Behavior                                                                |
-| :------------------------------------------------ | :---------------------------------------------------------------------- |
-| Omit `when:`                                      | Manual only via `bf run <loop>`                                         |
-| `30m`, `@daily`, `"30 7 * * 1"`                   | Interval or 5-field cron schedule                                       |
-| `{every: 1d, backfill: 7d, overlap: 1h}`          | Schedule with per-trigger time-window overrides (`cron:` works too)     |
-| `{event: "records.ingested", debounce: 10s}`      | Runs after matching events, coalescing bursts with optional `debounce:` |
-| `{event: {kind: ..., source: ..., where: {...}}}` | Matches events using declarative dot-path predicates                    |
+| Trigger in `when:` (cycle loops)                           | Behavior                                                                  |
+| :--------------------------------------------------------- | :------------------------------------------------------------------------ |
+| Omit `when:`                                               | Manual only via `bf run <loop>`                                           |
+| `30m`, `@daily`, `"30 7 * * 1"`                            | Interval or 5-field cron schedule                                         |
+| `{every: 1d, backfill: 7d, overlap: 1h}`                   | Schedule with per-trigger time-window overrides (`cron:` works too)       |
+| `{cron: "0 8 * * 1-5", max_delay: 3h}`                     | Skips stale missed cron fires older than `max_delay:` after sleep/wake    |
+| `{event: "records.ingested", active_hours: "07:00-21:00"}` | Holds quiet-hour events/schedules until the local wall-clock window opens |
+| `{event: "records.ingested", debounce: 10s}`               | Runs after matching events, coalescing bursts with optional `debounce:`   |
+| `{event: {kind: ..., source: ..., where: {...}}}`          | Matches events using declarative dot-path predicates                      |
 
 ## 3. React to events and run always-on agents
 

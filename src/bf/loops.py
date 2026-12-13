@@ -103,34 +103,47 @@ def rule_matches(ev: Mapping[str, Any], rule: EventMatch, *, self_name: str = ""
     return not rule.where or match_event_where(ev, rule.where)
 
 
+def _rule_active_wait(rule: EventMatch, now: datetime, tz_name: str) -> float:
+    if rule.active_hours is None:
+        return 0.0
+    with suppress(ValueError, KeyError, TypeError):
+        return cron.active_hours_delay(rule.active_hours, now, cron.resolve_tz(tz_name))
+    return 0.0
+
+
 def event_debounce_remaining(
     matched_evs: Sequence[Mapping[str, Any]],
     rules: Sequence[EventMatch],
     now: datetime,
     *,
     self_name: str = "",
+    tz_name: str = "UTC",
 ) -> float:
-    """Return earliest remaining trailing-edge debounce seconds across per-debounce groups (`0.0` when any group is ready)."""
+    """Return earliest remaining debounce or active-hours deferral seconds across matched rules (`0.0` when ready)."""
     if not matched_evs or not rules:
         return 0.0
-    by_debounce: dict[int, list[datetime]] = {}
+    by_group: dict[tuple[int, float], list[datetime]] = {}
+    utc_now = now.astimezone(UTC)
     for ev in matched_evs:
         matching_rules = [r for r in rules if rule_matches(ev, r, self_name=self_name)]
         if not matching_rules:
             continue
-        deb = min(r.debounce for r in matching_rules)
-        if deb <= 0:
+        # Pick the soonest matching rule (e.g. an urgent 24/7 rule beats a quiet-hours rule).
+        best_win, best_deb = min((_rule_active_wait(r, now, tz_name), r.debounce) for r in matching_rules)
+        if best_win <= 0.0 and best_deb <= 0:
             return 0.0
-        if (dt := models.parse_iso_utc(str(ev.get("time") or ""))) is not None:
-            by_debounce.setdefault(deb, []).append(dt.astimezone(UTC))
-    if not by_debounce:
+        dt = models.parse_iso_utc(str(ev.get("time") or "")) or utc_now
+        by_group.setdefault((best_deb, best_win), []).append(dt.astimezone(UTC))
+    if not by_group:
         return 0.0
-    utc_now = now.astimezone(UTC)
     waits: list[float] = []
-    for deb, times in by_debounce.items():
-        first_dt, last_dt = min(times), max(times)
-        ready_at = min(last_dt + timedelta(seconds=deb), first_dt + timedelta(seconds=min(deb * 4, 3600)))
-        waits.append(min(float(deb), max(0.0, (ready_at - utc_now).total_seconds())))
+    for (deb, win_wait), times in by_group.items():
+        deb_wait = 0.0
+        if deb > 0:
+            first_dt, last_dt = min(times), max(times)
+            ready_at = min(last_dt + timedelta(seconds=deb), first_dt + timedelta(seconds=min(deb * 4, 3600)))
+            deb_wait = min(float(deb), max(0.0, (ready_at - utc_now).total_seconds()))
+        waits.append(max(deb_wait, win_wait))
     return min(waits)
 
 
@@ -276,6 +289,8 @@ def _evaluate_loop_events(
     first_disk_seq: int,
     latest_disk_seq: int | None,
     cached_events: EventsTuple | None,
+    *,
+    tz_name: str = "UTC",
 ) -> tuple[list[dict[str, Any]], int | None, float, int]:
     if not loop.events or latest_disk_seq is None:
         return [], None, 0.0, 0
@@ -290,7 +305,7 @@ def _evaluate_loop_events(
         return matched_evs, target_seq, 0.0, live_missed
     ev_wait = cron.event_backoff_remaining(state_doc, sched_now)
     if ev_wait <= 0:
-        ev_wait = event_debounce_remaining(matched_evs, loop.events, sched_now, self_name=name)
+        ev_wait = event_debounce_remaining(matched_evs, loop.events, sched_now, self_name=name, tz_name=tz_name)
     return matched_evs, target_seq, ev_wait, live_missed
 
 
@@ -357,7 +372,16 @@ def select_due_with_snapshot(
         cur_seq = state.int_field(state_doc, "event_seq")
         pending_missed = state.int_field(state_doc, "pending_events_missed")
         matched_evs, target_seq, ev_wait, live_missed = _evaluate_loop_events(
-            store, name, loop, has_state, state_doc, sched_now, first_disk_seq, latest_disk_seq, cached_events
+            store,
+            name,
+            loop,
+            has_state,
+            state_doc,
+            sched_now,
+            first_disk_seq,
+            latest_disk_seq,
+            cached_events,
+            tz_name=cfg.timezone,
         )
         deferred = ev_wait > 0
         total_missed = pending_missed + live_missed
@@ -443,7 +467,7 @@ def next_due_delay(
             soonest = min(soonest, rem)
         if loop.events and latest_seq is not None:
             matched_evs, _, ev_wait, _ = _evaluate_loop_events(
-                store, name, loop, has_state, state_doc, now, first_seq, latest_seq, cached_events
+                store, name, loop, has_state, state_doc, now, first_seq, latest_seq, cached_events, tz_name=cfg.timezone
             )
             if matched_evs:
                 soonest = min(soonest, max(0.5, ev_wait))

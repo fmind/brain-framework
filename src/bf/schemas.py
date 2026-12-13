@@ -72,6 +72,7 @@ def _doc(slug: str, title: str, desc: str, body: dict[str, Any]) -> dict[str, An
 
 
 _DUR_STR = _str(32, pat=models.DURATION_PAT)
+_ACTIVE_HOURS_STR = _str(11, min_len=11, pat=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _OVERLAP = {"anyOf": [{"const": 0}, _str(32, pat=models.DURATION_ZERO_PAT)]}
 _ENV_MAP = _obj(extra=_str(4096), names=_ENV_KEY_PAT, opt=True)
 _ENV_FROM = _arr(_str(128, min_len=1, pat=_ENV_KEY_PAT), max_items=128, unique=True)
@@ -109,7 +110,7 @@ _LOOP_PROPS: dict[str, Any] = {
     ),
     "when": _desc(
         _WHEN_VAL,
-        "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?}, {event, debounce?}, list, or omit for manual.",
+        "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?, max_delay?, active_hours?}, {event, debounce?, active_hours?}, list, or omit for manual.",
     ),
     "window": {"$ref": "#/$defs/Window"},
     "run": {"$ref": "#/$defs/Argv"},
@@ -207,10 +208,14 @@ _BRAIN_DEFS = {
         {
             "event": _desc(_EVENT_VAL, "Event kind string or matcher object."),
             "debounce": _desc(_DUR_STR, "Trailing-edge coalesce window before firing (1s..1h, e.g. 10s)."),
+            "active_hours": _desc(
+                _ACTIVE_HOURS_STR,
+                "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); events outside the window defer until it opens.",
+            ),
         },
         req=("event",),
         title="EventTrigger",
-        desc="Event subscription trigger with optional trailing-edge debounce.",
+        desc="Event subscription trigger with optional trailing-edge debounce and active-hours window.",
     ),
     "Ingest": _obj(
         {
@@ -247,9 +252,17 @@ _BRAIN_DEFS = {
                 "cron": _desc(_CRON_STR, "5-field POSIX cron expression or @macro."),
                 "backfill": _desc(_DUR_STR, "Per-trigger initial BF_START window override."),
                 "overlap": _desc(_OVERLAP, "Per-trigger BF_START rewind override."),
+                "max_delay": _desc(
+                    _DUR_STR,
+                    "Cron misfire skip threshold (1s..7d, e.g. '3h'); skip a missed cron fire older than max_delay.",
+                ),
+                "active_hours": _desc(
+                    _ACTIVE_HOURS_STR,
+                    "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); hold schedule outside this window.",
+                ),
             },
             title="ScheduleTrigger",
-            desc="Interval or cron trigger with optional per-trigger BF_START window override.",
+            desc="Interval or cron trigger with optional window overrides, cron misfire max_delay, and active_hours.",
         ),
         "oneOf": [{"required": ["every"]}, {"required": ["cron"]}],
     },

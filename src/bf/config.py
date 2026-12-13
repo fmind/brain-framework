@@ -339,6 +339,7 @@ class EventMatch:
     source: str = ""
     where: Mapping[str, Any] = field(default_factory=lambda: _EMPTY_MAP)
     debounce: int = 0
+    active_hours: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,26 +393,46 @@ def _check_where(raw: Mapping[str, Any], label: str) -> dict[str, Any]:
     return dict(raw)
 
 
+def _parse_active_hours(raw: object, label: str) -> tuple[int, int] | None:
+    if raw is None:
+        return None
+    try:
+        return cron.parse_active_hours(str(raw))
+    except ValueError as err:
+        raise Error(f"{label}: {err}") from err
+
+
 def _parse_event_trigger(item: dict[str, Any], label: str) -> EventMatch:
     ev = item["event"]
     deb_s = models.parse_duration(item["debounce"], f"{label}.debounce", maximum=3600) if "debounce" in item else 0
+    active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours")
     if isinstance(ev, str):
-        return EventMatch(kind=ev, debounce=deb_s)
+        return EventMatch(kind=ev, debounce=deb_s, active_hours=active)
     where = MappingProxyType(_check_where(ev["where"], f"{label}.event.where")) if "where" in ev else _EMPTY_MAP
-    return EventMatch(str(ev.get("kind", "")), str(ev.get("source", "")), where, deb_s)
+    return EventMatch(str(ev.get("kind", "")), str(ev.get("source", "")), where, deb_s, active)
 
 
 def _parse_schedule_trigger(item: object, label: str) -> ScheduleSpec:
     bf_s: int | None = None
     ov_s: int | None = None
+    max_d: int | None = None
+    active: tuple[int, int] | None = None
     if isinstance(item, dict):
         bf_s = models.parse_duration(item["backfill"], f"{label}.backfill") if "backfill" in item else None
         ov_s = (
             models.parse_duration(item["overlap"], f"{label}.overlap", allow_zero=True) if "overlap" in item else None
         )
+        max_d = (
+            models.parse_duration(item["max_delay"], f"{label}.max_delay", maximum=7 * 86_400)
+            if "max_delay" in item
+            else None
+        )
+        active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours")
         if "every" in item:
+            if max_d is not None:
+                raise Error(f"{label}.max_delay: only supported on cron schedules")
             secs = models.parse_duration(item["every"], f"{label}.every")
-            return ScheduleSpec(f"every:{secs}", every=secs, backfill=bf_s, overlap=ov_s)
+            return ScheduleSpec(f"every:{secs}", every=secs, backfill=bf_s, overlap=ov_s, active_hours=active)
         raw_expr, expr_lbl = str(item["cron"]), f"{label}.cron"
     elif isinstance(item, str) and "\n" not in item and models.DURATION_RE.fullmatch(item.strip()):
         secs = models.parse_duration(item, label)
@@ -419,7 +440,7 @@ def _parse_schedule_trigger(item: object, label: str) -> ScheduleSpec:
     else:
         raw_expr, expr_lbl = str(item), label
     expr = _validate_cron(raw_expr, expr_lbl)
-    return ScheduleSpec(f"cron:{expr}", cron=expr, backfill=bf_s, overlap=ov_s)
+    return ScheduleSpec(f"cron:{expr}", cron=expr, backfill=bf_s, overlap=ov_s, max_delay=max_d, active_hours=active)
 
 
 def _parse_when(raw_when: object, label: str) -> tuple[tuple[ScheduleSpec, ...], tuple[EventMatch, ...]]:

@@ -1043,3 +1043,102 @@ def test_commit_cursor_updates_bounds_missed_when_compaction_races_ahead(tmp_pat
     summ = status.status_summary(st, include_loops=True, now=datetime(2026, 12, 5, 12, 0, tzinfo=UTC))
     # Total missed equals (5000 - 1) - 100 = 4899 (2100 persisted + 2799 live), never 7698.
     assert summ["loops"]["ev-l"]["events_missed"] == 4899
+
+
+def test_cron_max_delay_and_active_hours_skip_stale_and_defer_quiet_events(tmp_path: Path) -> None:
+    """`max_delay` skips stale missed cron fires and `active_hours` holds quiet-hour schedules and events."""
+    st = make_brain(
+        tmp_path,
+        "quiet-sched",
+        yaml_extra=(
+            "timezone: Europe/Paris\n"
+            "loops:\n"
+            "  brief:\n"
+            "    when:\n"
+            "      - cron: '0 8 * * 1-5'\n"
+            "        max_delay: 3h\n"
+            f"    run: [{sys.executable!r}, -c, 'pass']\n"
+            "  day-poll:\n"
+            "    when:\n"
+            "      - every: 1h\n"
+            "        active_hours: '07:00-21:00'\n"
+            f"    run: [{sys.executable!r}, -c, 'pass']\n"
+            "  hybrid-ev:\n"
+            "    when:\n"
+            "      - event: routine.ev\n"
+            "        active_hours: '07:00-21:00'\n"
+            "      - event: urgent.ev\n"
+            f"    run: [{sys.executable!r}, -c, 'pass']\n"
+        ),
+    )
+    cfg = config.load(st)
+    # Tuesday 2026-12-08 19:00 UTC (20:00 CET): 12h past 08:00 brief -> skipped by max_delay: 3h, NOT overdue!
+    late_tue = datetime(2026, 12, 8, 19, 0, tzinfo=UTC)
+    due_late, _ = loops.select_due_loops(st, cfg, sched_now=late_tue)
+    assert [it.loop.name for it in due_late] == ["day-poll"]
+    state.mark_unit_state(
+        st, "brief", last_success="2026-12-07T07:05:00Z", schedule_last={"cron:0 8 * * 1-5": "2026-12-07T07:05:00Z"}
+    )
+    assert (
+        cron.is_schedule_overdue(cfg.loops["brief"], state.load_unit_state(st, "brief"), late_tue, tz_name=cfg.timezone)
+        is False
+    )
+    # Tuesday 08:30 UTC (09:30 CET, 1h30 past 08:00): within max_delay: 3h -> due!
+    morn_tue = datetime(2026, 12, 8, 8, 30, tzinfo=UTC)
+    due_morn, _ = loops.select_due_loops(st, cfg, sched_now=morn_tue)
+    assert "brief" in {it.loop.name for it in due_morn}
+
+    # Nighttime 22:00 UTC (23:00 CET): day-poll held outside 07:00-21:00 and NOT overdue.
+    night = datetime(2026, 12, 8, 22, 0, tzinfo=UTC)
+    state.mark_unit_state(
+        st, "day-poll", last_success="2026-12-07T10:00:00Z", schedule_last={"every:3600": "2026-12-07T10:00:00Z"}
+    )
+    assert (
+        cron.due_schedules(cfg.loops["day-poll"], state.load_unit_state(st, "day-poll"), night, tz_name=cfg.timezone)
+        == ()
+    )
+    assert (
+        cron.is_schedule_overdue(
+            cfg.loops["day-poll"], state.load_unit_state(st, "day-poll"), night, tz_name=cfg.timezone
+        )
+        is False
+    )
+    # Overnight active_hours wrap (22:00-06:00).
+    assert (
+        cron.in_active_hours(cron.parse_active_hours("22:00-06:00"), datetime(2026, 12, 8, 23, 30, tzinfo=UTC)) is True
+    )
+    assert (
+        cron.in_active_hours(cron.parse_active_hours("22:00-06:00"), datetime(2026, 12, 8, 12, 0, tzinfo=UTC)) is False
+    )
+
+    # Quiet-hours event defers without advancing cursor until 07:00 CET (06:00 UTC), while 24/7 urgent rule fires at night!
+    state.save_unit_state(st, state.default_unit_state("hybrid-ev", event_seq=0))
+    events.append_event(st, "routine.ev", "src", {"id": "r1"}, now=night)
+    due_night, _ = loops.select_due_loops(st, cfg, sched_now=night)
+    assert all(it.loop.name != "hybrid-ev" for it in due_night)
+    assert state.load_unit_state(st, "hybrid-ev")["event_seq"] == 0
+    # Next morning 06:05 UTC (07:05 CET): deferred routine event wakes immediately!
+    next_morning = datetime(2026, 12, 9, 6, 5, tzinfo=UTC)
+    due_open, _ = loops.select_due_loops(st, cfg, sched_now=next_morning)
+    assert any(it.loop.name == "hybrid-ev" and it.trigger == "event" for it in due_open)
+    # Urgent event at 23:00 CET (rule without active_hours) fires immediately!
+    events.append_event(st, "urgent.ev", "src", {"id": "u1"}, now=night)
+    due_urg, _ = loops.select_due_loops(st, cfg, sched_now=night)
+    assert any(it.loop.name == "hybrid-ev" and it.trigger == "event" for it in due_urg)
+
+
+def test_max_delay_and_active_hours_validation_fails_closed(tmp_path: Path) -> None:
+    st_bad_every = make_brain(
+        tmp_path,
+        "bad-md",
+        yaml_extra=f"loops:\n  x:\n    when: {{every: 1h, max_delay: 30m}}\n    run: [{sys.executable!r}, -c, 'pass']\n",
+    )
+    with pytest.raises(models.Error, match="max_delay"):
+        config.load(st_bad_every)
+    st_bad_ah = make_brain(
+        tmp_path,
+        "bad-ah",
+        yaml_extra=f"loops:\n  x:\n    when: {{every: 1h, active_hours: '08:00-08:00'}}\n    run: [{sys.executable!r}, -c, 'pass']\n",
+    )
+    with pytest.raises(models.Error, match="active_hours"):
+        config.load(st_bad_ah)

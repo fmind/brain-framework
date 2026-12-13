@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import re
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -29,6 +30,44 @@ _MONTHS = {
 _DOWS = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 _MIN_BACKOFF_CAP = 3600
 _MAX_BACKOFF_CAP = 21_600
+_ACTIVE_HOURS_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-3]):([0-5][0-9])\Z")
+
+
+def parse_active_hours(raw: str) -> tuple[int, int]:
+    """Parse `'HH:MM-HH:MM'` into `(start_minutes, end_minutes)` (`0..1439`, `start != end`)."""
+    match = _ACTIVE_HOURS_RE.fullmatch(raw.strip())
+    if match is None:
+        raise ValueError(f"active_hours {raw!r} must use HH:MM-HH:MM (24-hour clock)")
+    start_m = int(match[1]) * 60 + int(match[2])
+    end_m = int(match[3]) * 60 + int(match[4])
+    if start_m == end_m:
+        raise ValueError(f"active_hours {raw!r} start and end must differ")
+    return start_m, end_m
+
+
+def in_active_hours(window: tuple[int, int], local_dt: datetime) -> bool:
+    """True when `local_dt`'s wall-clock minute falls inside `[start, end)` (supports overnight wrap)."""
+    start_m, end_m = window
+    cur = local_dt.hour * 60 + local_dt.minute
+    return (start_m <= cur < end_m) if start_m < end_m else (cur >= start_m or cur < end_m)
+
+
+def active_hours_delay(window: tuple[int, int], now: datetime, tz: tzinfo) -> float:
+    """Return `0.0` when `now` in `tz` is inside `window`, else seconds until the next window start."""
+    utc_now = now.astimezone(UTC)
+    local_now = utc_now.astimezone(tz)
+    if in_active_hours(window, local_now):
+        return 0.0
+    start_h, start_m = divmod(window[0], 60)
+    base_day = local_now.date()
+    cands = [
+        inst
+        for offset in (0, 1, 2)
+        for day in (base_day + timedelta(days=offset),)
+        for inst in _to_utc_instants(day.year, day.month, day.day, start_h, start_m, tz)
+        if inst > utc_now
+    ]
+    return max(0.5, (min(cands) - utc_now).total_seconds()) if cands else 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +88,8 @@ class ScheduleSpec:
     cron: str = ""
     backfill: int | None = None
     overlap: int | None = None
+    max_delay: int | None = None
+    active_hours: tuple[int, int] | None = None
 
 
 class _ScheduledLoop(Protocol):
@@ -313,21 +354,24 @@ def schedule_window_start(
 
 
 def _cron_tz(schedules: Sequence[ScheduleSpec], tz_name: str) -> tzinfo | None:
-    if any(s.every is None for s in schedules):
+    if any(s.every is None or s.active_hours is not None for s in schedules):
         with suppress(ValueError, KeyError, TypeError):
             return resolve_tz(tz_name)
     return None
 
 
 def _is_sched_due(sched: ScheduleSpec, last_dt: datetime | None, now: datetime, local_now: datetime | None) -> bool:
-    if last_dt is None:
-        return True
+    if sched.active_hours is not None and local_now is not None and not in_active_hours(sched.active_hours, local_now):
+        return False
     if sched.every is not None:
-        return (now - last_dt).total_seconds() >= sched.every
+        return True if last_dt is None else (now - last_dt).total_seconds() >= sched.every
     if local_now is not None:
         with suppress(ValueError, KeyError, TypeError):
-            return last_dt < prev_cron(sched.cron, local_now).astimezone(UTC)
-    return False
+            prev_utc = prev_cron(sched.cron, local_now).astimezone(UTC)
+            if sched.max_delay is not None and (now.astimezone(UTC) - prev_utc).total_seconds() > sched.max_delay:
+                return False
+            return True if last_dt is None else last_dt < prev_utc
+    return last_dt is None
 
 
 def due_schedules(
@@ -350,6 +394,19 @@ def due_schedules(
     )
 
 
+def _cron_next_wait(
+    sched: ScheduleSpec, last_dt: datetime | None, utc_now: datetime, local_now: datetime, win_wait: float
+) -> float:
+    next_wait = max(0.5, (next_cron(sched.cron, local_now).astimezone(UTC) - utc_now).total_seconds())
+    if win_wait <= 0:
+        return next_wait
+    prev_utc = prev_cron(sched.cron, local_now).astimezone(UTC)
+    pending = last_dt is None or last_dt < prev_utc
+    if pending and (sched.max_delay is None or ((utc_now - prev_utc).total_seconds() + win_wait) <= sched.max_delay):
+        return max(0.5, win_wait)
+    return max(next_wait, win_wait) if next_wait < win_wait else next_wait
+
+
 def next_schedule_delay(
     loop: _ScheduledLoop, state_doc: Mapping[str, object], now: datetime, *, tz_name: str = "UTC"
 ) -> float | None:
@@ -364,13 +421,15 @@ def next_schedule_delay(
     waits: list[float] = []
     for sched in loop.schedules:
         last_dt = parse_iso_utc(sched_anchor(state_doc, sched))
-        if last_dt is None or _is_sched_due(sched, last_dt, now, local_now):
+        if _is_sched_due(sched, last_dt, now, local_now):
             return 0.5
+        win_wait = active_hours_delay(sched.active_hours, utc_now, tz) if (sched.active_hours and tz) else 0.0
         if sched.every is not None:
-            waits.append(max(0.5, sched.every - (now - last_dt).total_seconds()))
+            base = 0.0 if last_dt is None else max(0.0, sched.every - (now - last_dt).total_seconds())
+            waits.append(max(0.5, base, win_wait))
         elif local_now is not None:
             with suppress(ValueError, KeyError, TypeError):
-                waits.append(max(0.5, (next_cron(sched.cron, local_now).astimezone(UTC) - utc_now).total_seconds()))
+                waits.append(_cron_next_wait(sched, last_dt, utc_now, local_now, win_wait))
     return min(waits, default=None)
 
 
@@ -383,15 +442,28 @@ def is_schedule_overdue(
     last_ok = parse_iso_utc(str(state_doc.get("last_success") or ""))
     utc_now = now.astimezone(UTC)
     tz = _cron_tz(loop.schedules, tz_name)
+    local_now = utc_now.astimezone(tz) if tz is not None else None
     for sched in loop.schedules:
+        if (
+            sched.active_hours is not None
+            and local_now is not None
+            and not in_active_hours(sched.active_hours, local_now)
+        ):
+            continue
         if (anchor := parse_iso_utc(sched_anchor(state_doc, sched)) or last_ok) is None:
             continue
         if sched.every is not None:
             if (utc_now - anchor).total_seconds() >= max(sched.every * 3, sched.every + 3600):
                 return True
-        elif tz is not None:
+        elif tz is not None and local_now is not None:
             with suppress(ValueError, KeyError, TypeError):
-                first_missed = next_cron(sched.cron, anchor.astimezone(tz)).astimezone(UTC)
-                if first_missed <= utc_now and (utc_now - first_missed).total_seconds() >= 7200:
-                    return True
+                if sched.max_delay is not None:
+                    prev_utc = prev_cron(sched.cron, local_now).astimezone(UTC)
+                    age = (utc_now - prev_utc).total_seconds()
+                    if anchor < prev_utc and 7200 <= age <= sched.max_delay:
+                        return True
+                else:
+                    first_missed = next_cron(sched.cron, anchor.astimezone(tz)).astimezone(UTC)
+                    if first_missed <= utc_now and (utc_now - first_missed).total_seconds() >= 7200:
+                        return True
     return False
