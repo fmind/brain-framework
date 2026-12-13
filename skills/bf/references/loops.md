@@ -7,6 +7,7 @@ Reference for authoring, running, debugging, and recovering Brain Framework loop
 - **Commands**: Literal `run:` argv (`shell=False`); omit `run:` only for zero-arg `<dir>/<name>{,.sh,.py}` scripts in `sensors/`, `routines/`, or `agents/`.
 - **Outputs & sources**: Explicit `ingest:` (`upsert` | `snapshot` | `{mode, schema, search}` targeting `memories/<loop>.jsonl`) is mutually exclusive with `emit:` and `mode: daemon`. Declare `bf ingest`-only memory streams under top-level `sources:` (`{description?, schema?, search?: exclude}`).
 - **Pools & daemons**: `concurrency:` pools accept integer `workers` (`1..32`) or `{workers?, timeout?}` objects (loops inherit their pool's `timeout:` when omitted). `mode: daemon` runs under `bf watch` and forbids `when:`, `window:`, `timeout:`, and `pool:`.
+- **Triggers & quiet hours**: `cron:` triggers accept optional `max_delay:` (`1s..7d`) to skip stale missed fires after downtime; schedule and event triggers accept optional `active_hours: "HH:MM-HH:MM"` (in brain `timezone:`) to defer routine runs outside the window while keeping unguarded urgent triggers active 24/7.
 - **Secrets**: Allowlist host or `.env` variables in per-loop `env_from:`; linker, proxy, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, and `BF_*` keys are blocked.
 
 ## Streams and Tokens

@@ -2,6 +2,14 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v37.1.0](https://github.com/fmind/brain-framework/releases/tag/v37.1.0) - 2026-12-13
+
+### Added
+
+- **Cron misfire skip (`max_delay`) and per-trigger quiet hours (`active_hours`)**:
+  - `cron:` schedule triggers in `bf.yaml` now accept an optional `max_delay` duration (`1s`..`7d`) so stale missed fires after sleep or downtime are skipped instead of running late or reporting overdue (rejected on `every:` triggers).
+  - Schedule and event triggers now accept an optional `active_hours: "HH:MM-HH:MM"` window evaluated in the brain's configured `timezone:` (supporting overnight wrap and DST transitions); schedule runs wait until the window opens without flagging overdue, and quiet-hour events stay pending without advancing the loop's cursor while urgent triggers without `active_hours` on the same loop continue firing 24/7.
+
 ## [v37.0.0](https://github.com/fmind/brain-framework/releases/tag/v37.0.0) - 2026-12-12
 
 A major release advancing `bf.yaml` to `version: 21`, introducing declarative read-only `views:`, per-pool `concurrency:` timeouts, `bf logs`, SQLite `SCHEMA_VERSION = 4` FTS5 skipping for excluded sources, notes-only cross-brain confinement, and black-box acceptance specs.
