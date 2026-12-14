@@ -81,6 +81,65 @@ class TestEnvironmentPrecedence:
         )
         assert Path(observed["brain"]).resolve() == fresh_brain.resolve()
 
+    @allure.severity(allure.severity_level.CRITICAL)
+    @allure.title(
+        "Named pool env_from inherits onto pooled loops, leaves unpooled loops isolated, and blocks unsafe keys"
+    )
+    def test_pool_env_from_inheritance_and_blocked_keys(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`concurrency.<pool>.env_from` MUST inherit onto loops with `pool: <name>`, union with loop `env_from:`, and reject blocked keys."""
+        allure.dynamic.parameter("pool_secret", "synth-pool-secret-777", mode=allure.parameter_mode.MASKED)
+        write_text(
+            fresh_brain,
+            ".env",
+            "POOL_TOKEN=synth-pool-secret-777\nLOOP_TOKEN=synth-loop-secret-888\nDEFAULT_TOKEN=synth-def-999\n",
+            mode=0o600,
+        )
+        script = (
+            "import json, os, sys; "
+            "print(f\"tok={os.environ.get('POOL_TOKEN', '')}\", file=sys.stderr); "
+            "print(json.dumps({'id': 'p1', 'title': 'Pool env', 'text': json.dumps("
+            "{'pool': os.environ.get('POOL_TOKEN'), 'loop': os.environ.get('LOOP_TOKEN'), "
+            "'default': os.environ.get('DEFAULT_TOKEN')})}))"
+        )
+        write_bf_yaml(
+            fresh_brain,
+            "concurrency:\n"
+            "  default: { workers: 4, env_from: [DEFAULT_TOKEN] }\n"
+            "  shared: { workers: 2, env_from: [POOL_TOKEN] }\n"
+            "loops:\n"
+            "  pooled:\n"
+            "    pool: shared\n"
+            f"    run: {py_run(script)}\n"
+            "    env_from: [LOOP_TOKEN]\n"
+            "    ingest: upsert\n"
+            "  unpooled:\n"
+            f"    run: {py_run(script)}\n"
+            "    ingest: upsert\n",
+        )
+
+        with allure.step("Verify bf check --strict passes and run pooled vs unpooled loops"):
+            assert bf_cli.ok_json("check", "--strict", brain=fresh_brain)["ok"] is True
+            bf_cli.ok("run", "pooled", "unpooled", brain=fresh_brain)
+
+        pooled_obs = json.loads(bf_cli.ok_json("read", "pooled:p1", brain=fresh_brain)["record"]["text"])
+        unpooled_obs = json.loads(bf_cli.ok_json("read", "unpooled:p1", brain=fresh_brain)["record"]["text"])
+        assert pooled_obs == {
+            "pool": "synth-pool-secret-777",
+            "loop": "synth-loop-secret-888",
+            "default": None,
+        }
+        assert unpooled_obs == {"pool": None, "loop": None, "default": None}
+
+        logs_out = bf_cli.ok_json("logs", "pooled", brain=fresh_brain)
+        assert "synth-pool-secret-777" not in json.dumps(logs_out)
+
+        with allure.step("Reject blocked environment variables in concurrency.<pool>.env_from"):
+            for blocked in ("PATH", "BF_CUSTOM", "UV_CACHE_DIR"):
+                write_bf_yaml(fresh_brain, f"concurrency:\n  shared:\n    env_from: [{blocked}]\n")
+                res = bf_cli.run("check", brain=fresh_brain)
+                assert res.returncode == 1
+                assert res.json()["ok"] is False
+
 
 @allure.story("Explicit duration units and 5-field cron")
 class TestDurationsAndCron:

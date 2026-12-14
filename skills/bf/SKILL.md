@@ -44,7 +44,7 @@ duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union
 
 - YAML 1.2 frontmatter (`type`, `status`, `created`, `updated`, `description`, optional `stale_after`, opt-in `review_aliases: true`). Keep dates in `created:`, not filenames.
 - Forbid computed keys (`id`, `ref`, `source`, `kind`, `text`, `headings`, `tasks`, `sha256`, `ingested_at`).
-- Space-separate heading attributes (`## Decision {#decision owner=product}`). Subdivide sections over ~100 lines or ~8 KiB with `###` `{#id}` anchors. Use explicit `{rel=...}` on prose evidence/dependency links (unmarked prose note/URL links default to lateral `rel=related-to` so `bf review` avoids cascade noise), `?rel=...` or `{to, meta}` in frontmatter `links:`.
+- Space-separate heading attributes (`## Decision {#decision owner=product}`). Subdivide sections over ~100 lines or ~8 KiB with `###` `{#id}` anchors. Use explicit `{rel=...}` on prose evidence/dependency links (unmarked prose note/URL links default to lateral `rel=related-to` skipped both ways in `bf review`; structural `rel=owner|part-of|depends-on` edges are outgoing-only so child/owned updates do not mark hubs stale), `?rel=...` or `{to, meta}` in frontmatter `links:`.
 - Verify with `bf build && bf check --only notes` (or `bf check --strict -f text`) and `evals/`. Never hand-edit `memories/*.jsonl`.
 
 ## 3. Loops, Daemons, and Recovery

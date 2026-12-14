@@ -497,6 +497,95 @@ class TestReviewAndStatus:
             assert "projects/related.md" in {r["ref"] for r in backlinks["items"]}
             bf_cli.ok("check", brain=fresh_brain)
 
+    @allure.title(
+        "Review skips incoming owner/part-of/depends-on hub noise while keeping outgoing dependencies and evidence"
+    )
+    def test_review_structural_edge_directionality(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Structural edges (`owner`, `part-of`, `depends-on`) MUST be one-way in `bf review` (skip incoming hub noise, keep outgoing)."""
+        write_note(fresh_brain, "concepts/team-hub.md", "# Team Hub\n", updated="2026-11-10")
+        write_note(fresh_brain, "concepts/umbrella.md", "# Umbrella\n", updated="2026-11-10")
+        write_note(fresh_brain, "concepts/platform.md", "# Platform\n", updated="2026-11-10")
+        write_note(fresh_brain, "concepts/audit-target.md", "# Audit Target\n", updated="2026-11-10")
+        write_note(fresh_brain, "concepts/upstream-api.md", "# Upstream API\n", updated="2026-11-22")
+
+        write_note(
+            fresh_brain,
+            "projects/child-owned.md",
+            "# Child Owned\n",
+            ntype="project",
+            status="active",
+            updated="2026-11-20",
+            extra_fm="links:\n  - bf:///concepts/team-hub.md?rel=owner\n",
+        )
+        write_note(
+            fresh_brain,
+            "projects/child-part.md",
+            "# Child Part\n",
+            ntype="project",
+            status="active",
+            updated="2026-11-20",
+            extra_fm="links:\n  - bf:///concepts/umbrella.md?rel=part-of\n",
+        )
+        write_note(
+            fresh_brain,
+            "projects/child-dep.md",
+            "# Child Dep\n",
+            ntype="project",
+            status="active",
+            updated="2026-11-20",
+            extra_fm="links:\n  - bf:///concepts/platform.md?rel=depends-on\n",
+        )
+        write_note(
+            fresh_brain,
+            "projects/child-ev.md",
+            "# Child Evidence\n",
+            ntype="project",
+            status="active",
+            updated="2026-11-20",
+            extra_fm="links:\n  - bf:///concepts/audit-target.md?rel=evidence\n",
+        )
+        write_note(
+            fresh_brain,
+            "projects/downstream-client.md",
+            "# Downstream Client\n",
+            ntype="project",
+            status="active",
+            updated="2026-11-10",
+            extra_fm="links:\n  - bf:///concepts/upstream-api.md?rel=depends-on\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        assert bf_cli.ok_json("check", "--strict", brain=fresh_brain)["ok"] is True
+
+        with allure.step("Run full and targeted bf review to verify structural directionality"):
+            rev = bf_cli.ok_json("review", brain=fresh_brain)
+            stale_by_ref = {entry["ref"]: entry for entry in rev["stale"]}
+            assert "concepts/team-hub.md" not in stale_by_ref
+            assert "concepts/umbrella.md" not in stale_by_ref
+            assert "concepts/platform.md" not in stale_by_ref
+            assert stale_by_ref["concepts/audit-target.md"]["newer"] == ["projects/child-ev.md"]
+            assert stale_by_ref["projects/downstream-client.md"]["newer"] == ["concepts/upstream-api.md"]
+
+            targeted = bf_cli.ok_json(
+                "review",
+                "--ref",
+                "concepts/team-hub.md",
+                "--ref",
+                "concepts/umbrella.md",
+                "--ref",
+                "concepts/platform.md",
+                "--ref",
+                "concepts/audit-target.md",
+                "--ref",
+                "projects/downstream-client.md",
+                brain=fresh_brain,
+            )
+            t_by_ref = {entry["ref"]: entry for entry in targeted["stale"]}
+            assert set(t_by_ref) == {"concepts/audit-target.md", "projects/downstream-client.md"}
+
+        with allure.step("Verify structural links remain queryable as backlinks"):
+            bl = bf_cli.ok_json("query", "--links-to", "concepts/team-hub.md", brain=fresh_brain)
+            assert "projects/child-owned.md" in {item["ref"] for item in bl["items"]}
+
     @allure.title("Incoming alias review is opt-in and excluded feeds skip incoming review churn")
     def test_identity_aliases_and_excluded_feeds_skip_incoming_churn(self, bf_cli: BfCli, fresh_brain: Path) -> None:
         """Incoming alias matching MUST be opt-in (`review_aliases: true`) and excluded sources MUST not cascade incoming `newer_evidence`."""

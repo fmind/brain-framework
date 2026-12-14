@@ -15,11 +15,12 @@ from bf.models import NOTES_FILE, Error, InputError, ScanLimitError, now_utc
 from bf.storage import Store, iter_jsonl, memory_file, valid_memory_sources
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
+_STRUCTURAL_RELS = frozenset(("owner", "part-of", "depends-on"))
 _SQL_REC_BY_REF = "SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = ? AND ref IN "
 _SQL_INC_BY_TO = (
     "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "
     "FROM links l JOIN records r ON r.ref = l.src_ref "
-    "WHERE r.kind = ? AND l.rel <> 'related-to' AND l.to_ref IN "
+    "WHERE r.kind = ? AND l.rel NOT IN ('depends-on', 'owner', 'part-of', 'related-to') AND l.to_ref IN "
 )
 
 
@@ -49,16 +50,29 @@ def _review_alias_ids(entry: Mapping[str, Any], brain_name: str) -> list[str]:
     ]
 
 
-def _is_related_link(lk: Mapping[str, Any]) -> bool:
+def _link_rel(lk: Mapping[str, Any]) -> str:
     meta = lk.get("meta")
-    rel = str(meta.get("rel") or "") if isinstance(meta, Mapping) else ""
+    return str(meta.get("rel") or "") if isinstance(meta, Mapping) else ""
+
+
+def _is_related_link(lk: Mapping[str, Any]) -> bool:
+    rel = _link_rel(lk)
     if rel == "related-to":
         return True
     return not rel and bool(lk.get("section")) and lk.get("kind") != "record"
 
 
+def _skips_review(lk: Mapping[str, Any], *, incoming: bool = False) -> bool:
+    return _is_related_link(lk) or (incoming and _link_rel(lk) in _STRUCTURAL_RELS)
+
+
 def _evidence_link_targets(
-    obj: Mapping[str, Any], brain_name: str, *, kinds: Collection[str] | None = None, skip_ref: str = ""
+    obj: Mapping[str, Any],
+    brain_name: str,
+    *,
+    kinds: Collection[str] | None = None,
+    skip_ref: str = "",
+    incoming: bool = False,
 ) -> Iterator[str]:
     if not isinstance(lks := obj.get("links"), list):
         return
@@ -67,7 +81,7 @@ def _evidence_link_targets(
             continue
         if kinds is not None and lk.get("kind") not in kinds:
             continue
-        if _is_related_link(lk):
+        if _skips_review(lk, incoming=incoming):
             continue
         for tgt in bf_refs.link_match_targets(str(lk.get("kind") or ""), to_v, brain_name):
             if tgt != skip_ref:
@@ -126,7 +140,7 @@ def _load_note_review_data(
                 note_entries.append(obj)
                 if upd := str(obj.get("updated") or obj.get("created") or ""):
                     st.note_time[ref_val] = models.ts_key(upd)
-                for tgt in _evidence_link_targets(obj, st.brain_name, skip_ref=ref_val):
+                for tgt in _evidence_link_targets(obj, st.brain_name, skip_ref=ref_val, incoming=True):
                     st.incoming.setdefault(tgt, set()).add(ref_val)
     except Error as err:
         st.problems.append(str(err))
@@ -195,7 +209,7 @@ def _process_memory_review_obj(obj: dict[str, Any], src: str, st: _ReviewState, 
         return
     matched_incoming = False
     if include_incoming and st.wanted_incoming:
-        for tgt in _evidence_link_targets(obj, st.brain_name):
+        for tgt in _evidence_link_targets(obj, st.brain_name, incoming=True):
             if tgt in st.wanted_incoming:
                 st.incoming.setdefault(tgt, set()).add(ref_val)
                 matched_incoming = True

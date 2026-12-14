@@ -90,8 +90,9 @@ Attach relationship metadata in three interchangeable ways:
 
 Relationship metadata also controls `bf review` staleness tracking:
 
-- **Evidence links (explicit `{rel=cites}`, `{rel=evidence}`, `{rel=depends-on}`, `{rel=follows}`, `{rel=part-of}`, `{rel=owner}`, frontmatter `links:` without `rel=related-to`, or memory `<source>:<id>` links)**: `bf review` flags `newer_evidence` whenever a linked note or record has a newer timestamp.
-- **Cross-navigation (`rel=related-to`, or unmarked inline prose links to notes/URLs)**: unmarked inline prose links to notes and URLs default to `rel=related-to` at build time; `bf query --links-to` and `bf check` still index and validate them, while `bf review` skips them so routine navigation links do not cascade `newer_evidence` staleness.
+- **Evidence links (explicit `{rel=cites}`, `{rel=evidence}`, `{rel=follows}`, unmarked frontmatter `links:`, or memory `<source>:<id>` links)**: `bf review` flags `newer_evidence` in both directions whenever a linked note or record has a newer timestamp.
+- **Structural links (`rel=owner`, `rel=part-of`, `rel=depends-on`)**: one-way (outgoing only) in `bf review`. Updating an upstream dependency, parent umbrella, or owner can flag the referencing note, while incoming structural edges from newer child, owned, or dependent notes do not mark the referenced target hub stale. `bf query --links-to` and `bf check` still index and validate them.
+- **Cross-navigation (`rel=related-to`, or unmarked inline prose links to notes/URLs)**: unmarked inline prose links to notes and URLs default to `rel=related-to` at build time; `bf query --links-to` and `bf check` still index and validate them, while `bf review` skips them in both directions so routine navigation links do not cascade `newer_evidence` staleness.
 
 ## Optional domain schemas
 

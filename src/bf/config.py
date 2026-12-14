@@ -486,19 +486,28 @@ def _parse_run(raw_run: object, label: str) -> tuple[str, ...]:
     return run
 
 
-def _parse_loop(name: str, raw: Mapping[str, object], *, pool_timeouts: Mapping[str, int] = _EMPTY_MAP) -> LoopSpec:
+def _parse_loop(
+    name: str,
+    raw: Mapping[str, object],
+    *,
+    pool_timeouts: Mapping[str, int] = _EMPTY_MAP,
+    pool_env_from: Mapping[str, tuple[str, ...]] = _EMPTY_MAP,
+) -> LoopSpec:
     label = f"bf.yaml loops.{name}"
     loop_mode: Literal["cycle", "daemon"] = "daemon" if raw.get("mode") == "daemon" else "cycle"
     schedules, events_list = _parse_when(raw.get("when"), f"{label}.when")
     ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
     own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
-    pool_name = str(raw.get("pool") or "default")
+    explicit_pool = str(raw.get("pool") or "")
+    pool_name = explicit_pool or "default"
     default_timeout = pool_timeouts.get(pool_name, pool_timeouts.get("default", 300))
     timeout_s = (
         models.parse_duration(raw["timeout"], f"{label}.timeout", maximum=86_400)
         if "timeout" in raw and raw["timeout"] is not None
         else default_timeout
     )
+    inherited_env = pool_env_from.get(explicit_pool, ()) if (loop_mode != "daemon" and explicit_pool) else ()
+    own_env_from = _parse_env_from(raw.get("env_from"), f"{label}.env_from")
     return LoopSpec(
         name=name,
         run=_parse_run(raw.get("run"), label),
@@ -516,7 +525,7 @@ def _parse_loop(name: str, raw: Mapping[str, object], *, pool_timeouts: Mapping[
         timeout=timeout_s,
         enabled=bool(raw.get("enabled", True)),
         env=MappingProxyType(_parse_env_map(raw.get("env"), f"{label}.env")),
-        env_from=_parse_env_from(raw.get("env_from"), f"{label}.env_from"),
+        env_from=tuple(dict.fromkeys((*inherited_env, *own_env_from))),
         pool=pool_name,
     )
 
@@ -533,10 +542,11 @@ def resolve_loop(store: Store, loop: LoopSpec) -> tuple[tuple[str, ...], str, Li
     return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout
 
 
-def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int]]:
+def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int], dict[str, tuple[str, ...]]]:
     if isinstance(raw, dict):
         pools: dict[str, int] = {}
         timeouts: dict[str, int] = {}
+        env_from: dict[str, tuple[str, ...]] = {}
         for raw_k, raw_v in raw.items():
             key = str(raw_k)
             if isinstance(raw_v, dict):
@@ -545,11 +555,13 @@ def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int]
                     timeouts[key] = models.parse_duration(
                         raw_v["timeout"], f"bf.yaml concurrency.{key}.timeout", maximum=86_400
                     )
+                if "env_from" in raw_v:
+                    env_from[key] = _parse_env_from(raw_v["env_from"], f"bf.yaml concurrency.{key}.env_from")
             else:
                 pools[key] = int(raw_v)
         default_cap = pools.get("default", 4)
-        return default_cap, {"default": default_cap, **pools}, timeouts
-    return (raw if type(raw) is int else 4), {}, {}
+        return default_cap, {"default": default_cap, **pools}, timeouts, env_from
+    return (raw if type(raw) is int else 4), {}, {}, {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -625,6 +637,7 @@ class Config:
     sources: Mapping[str, SourceSpec] = field(default_factory=lambda: _EMPTY_MAP)
     views: Mapping[str, ViewSpec] = field(default_factory=lambda: _EMPTY_MAP)
     pool_timeouts: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
+    pool_env_from: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _EMPTY_MAP)
 
     @property
     def source_schemas(self) -> dict[str, str]:
@@ -784,14 +797,20 @@ def _parse_config(raw: dict[str, object]) -> Config:
     views = MappingProxyType(_parse_views(raw.get("views")))
     check_cfg = _parse_check(raw.get("check"))
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
-    concurrency, raw_pools, raw_pool_timeouts = _parse_concurrency(raw.get("concurrency"))
+    concurrency, raw_pools, raw_pool_timeouts, raw_pool_env_from = _parse_concurrency(raw.get("concurrency"))
     pools = MappingProxyType(raw_pools)
     pool_timeouts = MappingProxyType(raw_pool_timeouts)
+    pool_env_from = MappingProxyType(raw_pool_env_from)
     base_env = MappingProxyType(_parse_env_map(raw.get("env"), "bf.yaml env"))
     raw_loops = rl if isinstance(rl := raw.get("loops"), dict) else {}
     loops = MappingProxyType(
         {
-            str(k): _parse_loop(str(k), v if isinstance(v, dict) else {}, pool_timeouts=pool_timeouts)
+            str(k): _parse_loop(
+                str(k),
+                v if isinstance(v, dict) else {},
+                pool_timeouts=pool_timeouts,
+                pool_env_from=pool_env_from,
+            )
             for k, v in raw_loops.items()
         }
     )
@@ -813,6 +832,7 @@ def _parse_config(raw: dict[str, object]) -> Config:
         sources,
         views,
         pool_timeouts,
+        pool_env_from,
     )
 
 

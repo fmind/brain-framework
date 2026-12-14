@@ -755,6 +755,158 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
         assert {"concepts/hub.md", "feed:m1"} <= nav_backlinks
 
 
+def test_review_structural_links_skip_incoming_hub_noise_and_keep_outgoing_direction(brain: Store) -> None:
+    """Incoming `owner`, `part-of`, and `depends-on` edges never mark target hubs stale, while outgoing edges still do."""
+    now = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+
+    brain.write(
+        "concepts/team-owner.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n"
+        b"review_aliases: true\naliases: [team:core]\n---\n\n# Team Owner\n",
+    )
+    brain.write(
+        "concepts/umbrella.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n---\n\n# Umbrella\n",
+    )
+    brain.write(
+        "concepts/platform.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n---\n\n# Platform\n",
+    )
+    brain.write(
+        "concepts/evidence-target.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n---\n\n# Evidence Target\n",
+    )
+    brain.write(
+        "concepts/newer-upstream.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-22\n---\n\n# Newer Upstream\n",
+    )
+
+    # Newer child/dependent notes pointing structurally to older hubs must NOT mark the hubs stale.
+    brain.write(
+        "projects/owned-app.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
+        b"links:\n  - bf:///concepts/team-owner.md?rel=owner\n---\n\n# Owned App\n",
+    )
+    brain.write(
+        "projects/sub-proj.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
+        b"links:\n  - bf:///concepts/umbrella.md?rel=part-of\n---\n\n# Sub Project\n",
+    )
+    brain.write(
+        "projects/consumer.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
+        b"links:\n  - bf:///concepts/platform.md?rel=depends-on\n---\n\n# Consumer\n",
+    )
+    brain.write(
+        "projects/citer.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
+        b"links:\n  - bf:///concepts/evidence-target.md?rel=evidence\n---\n\n# Citer\n",
+    )
+    brain.write(
+        "projects/lateral.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
+        b"links:\n  - bf:///concepts/team-owner.md?rel=related-to\n---\n\n# Lateral\n",
+    )
+
+    # Older notes pointing structurally to a newer upstream note MUST still flag newer_evidence on the referencing note.
+    brain.write(
+        "projects/older-dependent.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+        b"links:\n  - bf:///concepts/newer-upstream.md?rel=depends-on\n---\n\n# Older Dependent\n",
+    )
+    brain.write(
+        "projects/older-child.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+        b"links:\n  - bf:///concepts/newer-upstream.md?rel=part-of\n---\n\n# Older Child\n",
+    )
+    brain.write(
+        "projects/older-owned.md",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+        b"links:\n  - bf:///concepts/newer-upstream.md?rel=owner\n---\n\n# Older Owned\n",
+    )
+
+    records.ingest(
+        brain,
+        "feed",
+        json.dumps(
+            [
+                {
+                    "id": "r-owner",
+                    "title": "Owned Repo",
+                    "updated": "2026-11-21T10:00:00Z",
+                    "links": [
+                        {"to": "bf:///concepts/team-owner.md", "meta": {"rel": "owner"}},
+                        {"to": "team:core", "meta": {"rel": "owner"}},
+                    ],
+                },
+                {
+                    "id": "r-part",
+                    "title": "Sub Component",
+                    "updated": "2026-11-21T10:00:00Z",
+                    "links": [{"to": "bf:///concepts/umbrella.md", "meta": {"rel": "part-of"}}],
+                },
+                {
+                    "id": "r-dep",
+                    "title": "Downstream Service",
+                    "updated": "2026-11-21T10:00:00Z",
+                    "links": [{"to": "bf:///concepts/platform.md", "meta": {"rel": "depends-on"}}],
+                },
+                {
+                    "id": "r-ev",
+                    "title": "Fresh Audit",
+                    "updated": "2026-11-21T10:00:00Z",
+                    "links": [{"to": "bf:///concepts/evidence-target.md", "meta": {"rel": "evidence"}}],
+                },
+            ]
+        ).encode(),
+        now=now,
+    )
+
+    assert engine.build(brain)["ok"] is True
+    assert verify.validate(brain)["ok"] is True
+
+    target_refs = (
+        "concepts/team-owner.md",
+        "concepts/umbrella.md",
+        "concepts/platform.md",
+        "concepts/evidence-target.md",
+        "concepts/newer-upstream.md",
+        "projects/older-dependent.md",
+        "projects/older-child.md",
+        "projects/older-owned.md",
+    )
+
+    for use_index in (True, False):
+        if not use_index:
+            brain.delete(f".bf/cache/{index.INDEX_NAME}")
+        for rep in (review.review(brain, now=now), review.review(brain, now=now, refs=target_refs)):
+            assert rep["ok"] is True
+            stale_by_ref = {item["ref"]: item for item in rep["stale"]}
+
+            # Incoming owner / part-of / depends-on edges (from notes, aliases, or memories) do NOT flag target hubs.
+            assert "concepts/team-owner.md" not in stale_by_ref
+            assert "concepts/umbrella.md" not in stale_by_ref
+            assert "concepts/platform.md" not in stale_by_ref
+            assert "concepts/newer-upstream.md" not in stale_by_ref
+
+            # Incoming evidence edges still flag the target note.
+            assert stale_by_ref["concepts/evidence-target.md"]["reasons"] == ["newer_evidence"]
+            assert stale_by_ref["concepts/evidence-target.md"]["newer"] == ["feed:r-ev", "projects/citer.md"]
+
+            # Outgoing depends-on / part-of / owner edges still flag referencing notes when upstream target is newer.
+            for older_ref in ("projects/older-dependent.md", "projects/older-child.md", "projects/older-owned.md"):
+                assert stale_by_ref[older_ref]["reasons"] == ["newer_evidence"]
+                assert stale_by_ref[older_ref]["newer"] == ["concepts/newer-upstream.md"]
+
+        # Structural backlinks stay indexed and queryable via `bf query --links-to`.
+        owner_bl = {item["ref"] for item in query.query(brain, links_to="concepts/team-owner.md")["items"]}
+        assert {"projects/owned-app.md", "projects/lateral.md", "feed:r-owner"} <= owner_bl
+        umbrella_bl = {item["ref"] for item in query.query(brain, links_to="concepts/umbrella.md")["items"]}
+        assert {"projects/sub-proj.md", "feed:r-part"} <= umbrella_bl
+        platform_bl = {item["ref"] for item in query.query(brain, links_to="concepts/platform.md")["items"]}
+        assert {"projects/consumer.md", "feed:r-dep"} <= platform_bl
+
+
 def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
     created = engine.init_brain(tmp_path / "v20")
     store = Store(Path(created["path"]))

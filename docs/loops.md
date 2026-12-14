@@ -137,7 +137,7 @@ loops:
 ## 4. Coordinate pools and supporting files
 
 - **Zero hidden magic**: You can omit `run:` only for zero-argument scripts at `<dir>/<name>` (or `.sh`/`.py`) under `sensors/`, `routines/`, or `agents/`. Always declare `ingest:` explicitly on loops that write records to `memories/`.
-- **Concurrency pools and timeouts**: Map `concurrency:` to named pools (integer `workers` `1..32`, or `{workers?: 1..32, timeout?: Duration}`) and assign slow agent tasks with `pool:` so long runs never starve quick sensors and inherit their pool's default timeout automatically. Event triggers always dispatch ahead of schedules.
+- **Concurrency pools, timeouts, and `env_from`**: Map `concurrency:` to named pools (integer `workers` `1..32`, or `{workers?: 1..32, timeout?: Duration, env_from?: [VAR, ...]}`) and assign slow or shared-credential loops with `pool:` so long runs never starve quick sensors and inherit their pool's default timeout and `env_from:` allowlist automatically (unioned with loop-level `env_from:`, preserving order; loops without `pool:` never inherit pool `env_from:`, and pool `env_from:` enforces the same blocked-variable rules). Event triggers always dispatch ahead of schedules.
 - **Offline recovery**: `bf watch` backs off failing scheduled loops (`1m..6h`), event triggers (`10s..60s`), and daemons (`1s..5m`), and sweeps failed scheduled loops and daemons automatically after recovery, wake jumps, or `SIGUSR1` (see [Operations](operations.md)).
 - **Supporting folders**: Keep reusable API clients in `clients/` and prompt templates in `prompts/`.
 

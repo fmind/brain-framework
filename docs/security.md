@@ -10,7 +10,7 @@ Brain Framework enforces **fail-closed trust boundaries** across storage, retrie
 ## 1. Secret isolation and log redaction {#privacy-and-security-boundaries}
 
 - **No built-in LLMs or shell injection**: `bf` never calls model APIs directly and launches every loop with literal `argv` arrays (`shell=False`) inside an isolated process group.
-- **Per-loop secret allowlists**: Loops start with a minimal environment and receive host or `.env` (`0600`) secrets only when listed in that loop's own `env_from:`. Loader, proxy, TLS, git, and `BF_*` override variables are blocked outright.
+- **Per-loop secret allowlists**: Loops start with a minimal environment and receive host or `.env` (`0600`) secrets only when listed in that loop's `env_from:` (plus `concurrency.<pool>.env_from:` when the loop explicitly declares `pool: <pool>`). Loader, proxy, TLS, git, and `BF_*` override variables are blocked outright.
 - **Automatic log redaction**: Forwarded secrets and common credential patterns are redacted from `stderr` before writing to `logs/<loop>.jsonl`.
 
 See [Security and runtime rules](reference.md#security-and-runtime-rules) for the full environment precedence order and blocked variable lists.

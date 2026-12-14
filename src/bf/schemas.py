@@ -171,7 +171,7 @@ _BRAIN_PROPS: dict[str, Any] = {
     ),
     "concurrency": _desc(
         _CONCURRENCY_VAL,
-        "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m}}; omitted default pool defaults to 4 workers and 5m timeout).",
+        "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout).",
         default=4,
     ),
     "env": _desc(_ENV_MAP, "Shared explicit environment variables for loops (empty string unsets inherited keys)."),
@@ -240,10 +240,14 @@ _BRAIN_DEFS = {
                 "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
                 default="5m",
             ),
+            "env_from": _desc(
+                _ENV_FROM,
+                "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
+            ),
         },
         min_props=1,
         title="Pool",
-        desc="Named concurrency pool worker cap and/or default cycle timeout.",
+        desc="Named concurrency pool worker cap, default cycle timeout, and/or inherited env_from allowlist.",
     ),
     "ScheduleTrigger": {
         **_obj(
