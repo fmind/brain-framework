@@ -54,8 +54,10 @@ Instead of loading a long note into your terminal or agent context, jump straigh
 # Check metadata, heading outline, and per-section line/byte sizes on unfamiliar notes
 bf read projects/launch.md --outline --format text
 
-# Load one #anchor section as token-lean Markdown (strip URLs or filter matching blocks)
+# Load one #anchor section as token-lean Markdown (strip URLs, use lazy link IDs, or filter matching blocks)
 bf read "bf:///projects/launch.md#decision" --format text --no-urls
+bf read "bf:///projects/launch.md#decision" --format text --link-ids
+bf read "bf:///projects/launch.md#decision" --links 1,3 --format text
 bf read projects/launch.md --match "accessibility gate" --format text
 
 # Read raw Markdown with a byte cap
@@ -67,7 +69,7 @@ bf read "projects/launch.md#decision" "workspace:brief" --format text
 bf read "bf://team-brain/concepts/policy.md#retention" --format text
 ```
 
-- **JSON vs text/raw**: default `bf read` JSON omits derived and provenance note arrays (`headings`, `links`, `tasks`, `sources`, `sha256`; `--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text. Pass `--no-urls` to strip inline link targets and URL autolinks while preserving headings and code spans/fences, or `--match QUERY` for accent-folded block-level filtering (keeping matching paragraphs, list items, and table rows with their enclosing headings).
+- **JSON vs text/raw**: default `bf read` JSON omits derived and provenance note arrays (`headings`, `links`, `tasks`, `sources`, `sha256`; `--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text. Pass `--no-urls` to strip inline link targets and URL autolinks while preserving headings and code spans/fences, `--link-ids` to replace them with deterministic per-note `[label][N]` / `[N]` markers (and resolve only the IDs you need via `--links all` or `--links 1,4,10-12`), or `--match QUERY` for accent-folded block-level filtering (keeping matching paragraphs, list items, and table rows with their enclosing headings).
 - **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call.
 - **Size hints**: unanchored `bf query -f text` hits include `~size` on notes and memories so you can read small items directly or `--outline` large notes first.
 - **Read-only views (`views:`)**: declare named allowlists of `notes:` and `sources:` under `views:` in `bf.yaml` and pass `--view NAME` (or export `BF_VIEW=NAME`) to confine `bf query`, `bf read`, `bf review`, and `bf status` strictly to that slice without writing custom wrapper scripts.

@@ -121,6 +121,24 @@ def _append_match_body(lines: list[str], body: str, res: Mapping[str, Any], p: P
         lines.append(_dim_line(f"(no blocks matched {printable(str(match_q))!r})", p))
 
 
+def _format_links_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
+    p = ansi_codes(color)
+    anchor = printable(str(res.get("anchor") or ""))
+    ref_disp = f"{ref}#{anchor}" if anchor else ref
+    title = printable(str(res.get("title") or ""))
+    head = f"{p.bold}{title}{p.rst}  {p.cyn}{ref_disp}{p.rst}" if title else f"{p.cyn}{ref_disp}{p.rst}"
+    lines = [head]
+    links = res.get("links")
+    if isinstance(links, Mapping) and links:
+        lines.extend(f"  {p.cyn}[{printable(str(lid))}]{p.rst} {printable(str(tgt))}" for lid, tgt in links.items())
+    else:
+        lines.append(_dim_line("(no links matched)", p))
+    if isinstance(missing := res.get("missing_ids"), list) and missing:
+        miss_s = ", ".join(printable(str(i)) for i in missing)
+        lines.append(_dim_line(f"(missing ids: {miss_s})", p))
+    return "\n".join(lines) + "\n"
+
+
 def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
     p = ansi_codes(color)
     anchor = printable(str(res.get("anchor") or ""))
@@ -134,6 +152,8 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
         meta_parts.append(dt_part)
     if isinstance(h_meta := heading.get("meta"), Mapping):
         meta_parts.extend(f"{printable(str(k))}={printable(str(v))}" for k, v in h_meta.items() if v)
+    if lc := int(res.get("links_count") or 0):
+        meta_parts.append(f"links_count={lc}")
     if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
         meta_parts.append(f"matches={mc}")
     lines = [head]
@@ -147,11 +167,31 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
 def _format_file_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
     p = ansi_codes(color)
     lines = [f"{p.cyn}{ref}{p.rst}"]
+    meta_parts: list[str] = []
+    if lc := int(res.get("links_count") or 0):
+        meta_parts.append(f"links_count={lc}")
     if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
-        lines.append(_dim_line(f"matches={mc}", p))
+        meta_parts.append(f"matches={mc}")
+    if meta_parts:
+        lines.append(_dim_line("  ".join(meta_parts), p))
     body = strip_unsafe_text(str(res.get("text") or "")).rstrip()
     _append_match_body(lines, body, res, p)
     return "\n".join(lines) + "\n"
+
+
+def _record_meta_parts(res: Mapping[str, Any], rec: Mapping[str, Any], kind: str) -> list[str]:
+    meta_parts = [f"{key}={printable(str(val))}" for key in ("kind", "type", "status") if (val := rec.get(key))]
+    if dt_part := _date_meta_part(rec):
+        meta_parts.append(dt_part)
+    if isinstance(tags := rec.get("tags"), list) and tags:
+        meta_parts.append(f"tags={','.join(printable(str(t)) for t in tags)}")
+    if kind == "memory":
+        meta_parts.extend(_format_extra_fields(rec))
+    if lc := int(res.get("links_count") or 0):
+        meta_parts.append(f"links_count={lc}")
+    if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
+        meta_parts.append(f"matches={mc}")
+    return meta_parts
 
 
 def format_read_text(
@@ -161,35 +201,30 @@ def format_read_text(
     markdown_body: str | None = None,
     fm_links: Sequence[str] | None = None,
     no_urls: bool = False,
+    link_ids: bool = False,
 ) -> str:
     """Format a compact, calm human view for `bf read --format text`."""
     p = ansi_codes(color)
     kind, ref = str(res.get("kind") or ""), printable(str(res.get("ref") or ""))
     if kind == "outline":
         return _format_outline_text(res, ref, color=color)
+    if isinstance(res.get("links"), Mapping):
+        return _format_links_text(res, ref, color=color)
     if kind == "section":
         return _format_section_text(res, ref, color=color)
     if kind == "file":
         return _format_file_text(res, ref, color=color)
+    hide_urls = no_urls or link_ids
     rec: Mapping[str, Any] = raw_rec if isinstance(raw_rec := res.get("record"), Mapping) else {}
     title = printable(str(rec.get("title") or ref))
     lines = [f"{p.bold}{title}{p.rst}  {p.cyn}{ref}{p.rst}"]
-    meta_parts = [f"{key}={printable(str(val))}" for key in ("kind", "type", "status") if (val := rec.get(key))]
-    if dt_part := _date_meta_part(rec):
-        meta_parts.append(dt_part)
-    if isinstance(tags := rec.get("tags"), list) and tags:
-        meta_parts.append(f"tags={','.join(printable(str(t)) for t in tags)}")
-    if kind == "memory":
-        meta_parts.extend(_format_extra_fields(rec))
-    if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
-        meta_parts.append(f"matches={mc}")
-    if meta_parts:
+    if meta_parts := _record_meta_parts(res, rec, kind):
         lines.append(_dim_line("  ".join(meta_parts), p))
     if desc := rec.get("description"):
         lines.append(_dim_line(printable(str(desc)), p))
-    if not no_urls and (url := rec.get("url")):
+    if not hide_urls and (url := rec.get("url")):
         lines.append(_dim_line(f"url={printable(str(url))}", p))
-    if link_line := _format_links_line(fm_links if kind == "note" else rec.get("links"), p, no_urls=no_urls):
+    if link_line := _format_links_line(fm_links if kind == "note" else rec.get("links"), p, no_urls=hide_urls):
         lines.append(link_line)
     raw_body = markdown_body if (kind == "note" and markdown_body is not None) else rec.get("text")
     body = strip_unsafe_text(str(raw_body or "")).rstrip()
@@ -204,6 +239,7 @@ def format_read_batch_text(
     cap_item: Callable[[str], str] | None = None,
     note_extras: Mapping[str, tuple[str, Sequence[str]]] | None = None,
     no_urls: bool = False,
+    link_ids: bool = False,
 ) -> str:
     """Format a multi-target `bf read --format text` envelope with blank-line `---` dividers."""
     p = ansi_codes(color)
@@ -215,10 +251,14 @@ def format_read_batch_text(
         if entry.get("ok"):
             md_body, fm_lks = (
                 note_extras.get(str(entry.get("ref") or ""), (None, None))
-                if note_extras is not None and entry.get("kind") == "note"
+                if note_extras is not None
+                and entry.get("kind") == "note"
+                and not isinstance(entry.get("links"), Mapping)
                 else (None, None)
             )
-            rendered = format_read_text(entry, color=color, markdown_body=md_body, fm_links=fm_lks, no_urls=no_urls)
+            rendered = format_read_text(
+                entry, color=color, markdown_body=md_body, fm_links=fm_lks, no_urls=no_urls, link_ids=link_ids
+            )
             if cap_item is not None:
                 rendered = cap_item(rendered)
             chunks.append(rendered.rstrip("\n"))

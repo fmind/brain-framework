@@ -370,6 +370,8 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
         "outline": args.outline,
         "full": args.full,
         "no_urls": args.no_urls,
+        "link_ids": args.link_ids,
+        "links": args.links,
         "match": args.match,
     }
     reader.validate_read_many_args(targets, fmt=eff_fmt, **opts)
@@ -398,6 +400,8 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
             color=_use_color(args),
             outline=args.outline,
             no_urls=args.no_urls,
+            link_ids=args.link_ids,
+            links=args.links,
             match=args.match,
             view=view_arg,
         )

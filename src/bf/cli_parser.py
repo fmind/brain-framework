@@ -155,6 +155,17 @@ def _register_core_commands(sub: Any) -> None:
         help="Strip inline Markdown link targets and URL autolinks (preserving code spans/fences) for token-lean reads.",
     )
     a(
+        "--link-ids",
+        action="store_true",
+        help="Replace inline Markdown link targets and autolinks with deterministic [label][N] / [N] IDs for lazy lookup.",
+    )
+    a(
+        "--links",
+        default=None,
+        metavar="SPEC",
+        help="Resolve per-note link IDs: 'all' or comma-separated positive IDs/ranges (e.g. 1,4,10-12).",
+    )
+    a(
         "--match",
         default=None,
         metavar="QUERY",

@@ -535,3 +535,362 @@ def test_reader_filter_edge_cases_and_bundle_file_matching(tmp_path: Path) -> No
     assert reader.read_target(st, "actions/b/raw.txt", fmt="raw", no_urls=True).startswith("See Doc.")
     assert reader.read_target(st, "actions/b/index.md#s", fmt="raw", match="absent") == ""
     assert reader.read_target(st, "actions/b/index.md", fmt="json", no_urls=True)["kind"] == "note"
+
+
+def test_reader_filter_link_map_replace_and_spec_parser() -> None:
+    from bf.reader_filter import extract_link_map, extract_ref_defs, parse_link_spec, replace_markdown_urls_with_ids
+
+    assert extract_link_map("") == {}
+    assert extract_ref_defs("") == {}
+    assert replace_markdown_urls_with_ids("", {}) == ""
+    assert extract_link_map(r"[Esc](https://example.test/a\)b)") == {"1": r"https://example.test/a\)b"}
+
+    body = (
+        "# [Guide Home](https://example.test/home)\n\n"
+        'See [Design Doc](https://example.test/wiki/Spec_(v2) "Spec") and '
+        "[Welcome](../concepts/welcome.md#conventions){rel=cites} plus "
+        "[Angle](<https://example.test/a b>) and [Ref Doc][r1] and [r2][].\n\n"
+        "Duplicate [Home Again](https://example.test/home) and autolink <https://example.test/raw> "
+        "plus <http://example.test/plain> and <mailto:ops@example.test>.\n\n"
+        "![Architecture diagram](https://example.test/arch.png)\n\n"
+        "- [ ] Keep checkbox and [Task](https://example.test/task) and [`code`](https://example.test/c) and [Empty]()\n"
+        "- Inline code `[keep](https://example.test/in-code)` and `<https://example.test/in-code>` stay intact.\n\n"
+        "| Item | Link |\n"
+        "| :--- | :--- |\n"
+        "| Spec | [API](https://example.test/api) |\n\n"
+        "```markdown\n"
+        "See [Fenced](https://example.test/fenced) and <https://example.test/fenced2>.\n"
+        "```\n\n"
+        "~~~text\n"
+        "[Tilde](https://example.test/tilde)\n"
+        "~~~\n\n"
+        '[r1]: https://example.test/ref-one "Ref Title"\n'
+        "[r2]: <https://example.test/ref two>\n"
+        "[unused]: https://example.test/unused\n"
+    )
+
+    lmap = extract_link_map(body)
+    assert lmap == {
+        "1": "https://example.test/home",
+        "2": "https://example.test/wiki/Spec_(v2)",
+        "3": "../concepts/welcome.md#conventions",
+        "4": "https://example.test/a b",
+        "5": "https://example.test/ref-one",
+        "6": "https://example.test/ref two",
+        "7": "https://example.test/raw",
+        "8": "http://example.test/plain",
+        "9": "mailto:ops@example.test",
+        "10": "https://example.test/arch.png",
+        "11": "https://example.test/task",
+        "12": "https://example.test/c",
+        "13": "https://example.test/api",
+    }
+
+    replaced = replace_markdown_urls_with_ids(body, lmap)
+    assert "# [Guide Home][1]" in replaced
+    assert "See [Design Doc][2] and [Welcome][3] plus [Angle][4] and [Ref Doc][5] and [r2][6]." in replaced
+    assert "{rel=cites}" not in replaced
+    assert "Duplicate [Home Again][1] and autolink [7] plus [8] and [9]." in replaced
+    assert "![Architecture diagram][10]" in replaced
+    assert "- [ ] Keep checkbox and [Task][11] and [`code`][12] and [Empty]()" in replaced
+    assert "`[keep](https://example.test/in-code)`" in replaced
+    assert "`<https://example.test/in-code>`" in replaced
+    assert "| Spec | [API][13] |" in replaced
+    assert "See [Fenced](https://example.test/fenced) and <https://example.test/fenced2>." in replaced
+    assert "[Tilde](https://example.test/tilde)" in replaced
+    assert "[r1]:" not in replaced
+    assert "[unused]:" not in replaced
+
+    # Partial link_map preserves unmatched links verbatim.
+    partial = replace_markdown_urls_with_ids(
+        "Keep [A](https://example.test/a) and [B](https://example.test/b) and <https://example.test/c>.",
+        {"1": "https://example.test/a"},
+    )
+    assert partial == "Keep [A][1] and [B](https://example.test/b) and <https://example.test/c>."
+
+    # parse_link_spec valid inputs.
+    assert parse_link_spec("all") is None
+    assert parse_link_spec(" ALL ") is None
+    assert parse_link_spec("1") == {1}
+    assert parse_link_spec("1, 4, 10-12") == {1, 4, 10, 11, 12}
+    assert parse_link_spec("3-3,1,3") == {1, 3}
+    assert len(parse_link_spec("1-10000") or set()) == 10_000
+
+    # parse_link_spec invalid inputs raise ValueError.
+    for bad in (
+        "",
+        "   ",
+        "0",
+        "-1",
+        "0-3",
+        "5-2",
+        "1,",
+        ",1",
+        "1,,2",
+        "abc",
+        "all,1",
+        "1-2-3",
+        "1-10001",
+        "1-6000,6001-10001",
+    ):
+        with pytest.raises(ValueError, match=r"."):
+            parse_link_spec(bad)
+
+
+def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "link-ids"
+    sib = tmp_path / "sib-brain"
+    engine.init_brain(root, name="link-ids")
+    engine.init_brain(sib, name="sib-brain")
+    st = Store(root)
+    st_sib = Store(sib)
+    st.write(
+        "bf.yaml",
+        (
+            f"version: 21\nname: link-ids\nbrains:\n  sib: {sib}\nviews:\n  public:\n    notes: [concepts/guide.md]\n"
+        ).encode(),
+    )
+    st_sib.write(
+        "concepts/policy.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-12-01\n---\n# Policy\n\nRead [Rule](https://example.test/rule).\n",
+    )
+    st.write(
+        "concepts/guide.md",
+        (
+            b"---\n"
+            b"type: guide\n"
+            b"status: stable\n"
+            b"updated: 2026-12-01\n"
+            b"aliases: [guide-alias]\n"
+            b"url: https://example.test/guide\n"
+            b"links:\n"
+            b"  - bf:///concepts/welcome.md\n"
+            b"  - https://example.test/fm-ext\n"
+            b"---\n\n"
+            b"# [Guide Home](https://example.test/home)\n\n"
+            b"## Intro {#intro}\n\n"
+            b"See [Spec](https://example.test/spec) and [Ref][r1].\n\n"
+            b"## Details {#details}\n\n"
+            b"Repeat [Spec Again](https://example.test/spec) and [Secret](https://example.test/secret-url-only) "
+            b"plus [Ref Bottom][r1] and <https://example.test/auto>.\n\n"
+            b"```python\n"
+            b"# [Fenced](https://example.test/fenced)\n"
+            b"```\n\n"
+            b"[r1]: https://example.test/ref-one\n"
+        ),
+    )
+    st.write(
+        "concepts/empty.md",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-12-01\n---\n# Empty Note\n\nNo links here.\n",
+    )
+    st.write(
+        "actions/b/index.md",
+        b"---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# Bundle\n",
+    )
+    st.write("actions/b/raw.txt", b"Attachment [Doc](https://example.test/att).\n")
+    records.ingest(
+        st,
+        "memos",
+        encode([{"id": "m1", "title": "Memo", "text": "See [Memo Link](https://example.test/memo)."}]),
+    )
+    assert engine.build(st)["ok"] is True
+
+    # Write an unbuilt note AFTER bf build to confirm --links and --link-ids work on plain unbuilt .md files.
+    st.write(
+        "concepts/unbuilt.md",
+        b"# Unbuilt\n\nCheck [Fresh](https://example.test/fresh) and <https://example.test/fresh2>.\n",
+    )
+
+    # Full-note --link-ids in text mode: omits url= and external fm_links, keeps internal links, shows links_count=5.
+    txt = reader.read_target(st, "concepts/guide.md", fmt="text", link_ids=True)
+    assert "# [Guide Home][1]" in txt
+    assert "See [Spec][2] and [Ref][3]." in txt
+    assert "Repeat [Spec Again][2] and [Secret][4] plus [Ref Bottom][3] and [5]." in txt
+    assert "# [Fenced](https://example.test/fenced)" in txt
+    assert "[r1]:" not in txt
+    assert "url=https://example.test/guide" not in txt
+    assert "https://example.test/fm-ext" not in txt
+    assert "links=concepts/welcome.md" in txt
+    assert "links_count=5" in txt
+
+    # Full-note --link-ids in JSON and raw modes.
+    js = reader.read_target(st, "concepts/guide.md", fmt="json", link_ids=True)
+    assert js["links_count"] == 5
+    assert "[Guide Home][1]" in js["record"]["text"]
+    assert "headings" not in js["record"]
+    raw_lid = reader.read_target(st, "concepts/guide.md", fmt="raw", link_ids=True)
+    assert "url: https://example.test/guide" in raw_lid
+    assert "Repeat [Spec Again][2] and [Secret][4]" in raw_lid
+    assert "[r1]:" not in raw_lid
+
+    # #anchor section keeps canonical note-wide IDs (including [r1] defined at bottom of full note!).
+    sec_js = reader.read_target(st, "concepts/guide.md#details", fmt="json", link_ids=True)
+    assert sec_js["links_count"] == 4
+    assert "Repeat [Spec Again][2] and [Secret][4] plus [Ref Bottom][3] and [5]." in sec_js["text"]
+    sec_txt = reader.read_target(st, "concepts/guide.md#details", fmt="text", link_ids=True)
+    assert "links_count=4" in sec_txt
+    assert "[Ref Bottom][3]" in sec_txt
+    sec_raw = reader.read_target(st, "concepts/guide.md#details", fmt="raw", link_ids=True)
+    assert "[Ref Bottom][3]" in sec_raw
+
+    # --link-ids composes with --match: stripped URL tokens do not false-match, matched block keeps [label][N].
+    m_no_hit = reader.read_target(st, "concepts/guide.md#details", fmt="json", link_ids=True, match="secret-url-only")
+    assert m_no_hit["match_count"] == 0
+    assert m_no_hit["text"] == ""
+    m_hit = reader.read_target(st, "concepts/guide.md", fmt="json", link_ids=True, match="repeat")
+    assert m_hit["match_count"] == 1
+    assert "[Spec Again][2]" in m_hit["record"]["text"]
+    assert "[Ref Bottom][3]" in m_hit["record"]["text"]
+    m_raw = reader.read_target(st, "concepts/guide.md", fmt="raw", link_ids=True, match="repeat")
+    assert "[Spec Again][2]" in m_raw
+
+    # --links all on full note across json, text, raw.
+    all_js = reader.read_target(st, "concepts/guide.md", fmt="json", links="all")
+    assert all_js["ok"] is True
+    assert all_js["kind"] == "note"
+    assert all_js["ref"] == "concepts/guide.md"
+    assert all_js["links"] == {
+        "1": "https://example.test/home",
+        "2": "https://example.test/spec",
+        "3": "https://example.test/ref-one",
+        "4": "https://example.test/secret-url-only",
+        "5": "https://example.test/auto",
+    }
+    assert "missing_ids" not in all_js
+
+    all_txt = reader.read_target(st, "concepts/guide.md", fmt="text", links="all")
+    assert "Guide Home  concepts/guide.md\n" in all_txt
+    assert "  [1] https://example.test/home\n" in all_txt
+    assert "  [5] https://example.test/auto\n" in all_txt
+
+    all_raw = reader.read_target(st, "concepts/guide.md", fmt="raw", links="all")
+    assert all_raw == (
+        "[1] https://example.test/home\n"
+        "[2] https://example.test/spec\n"
+        "[3] https://example.test/ref-one\n"
+        "[4] https://example.test/secret-url-only\n"
+        "[5] https://example.test/auto\n"
+    )
+
+    # --links all on #anchor returns only section links with canonical note-wide IDs!
+    sec_links = reader.read_target(st, "concepts/guide.md#details", fmt="json", links="all")
+    assert sec_links["kind"] == "section"
+    assert sec_links["anchor"] == "details"
+    assert sec_links["links"] == {
+        "2": "https://example.test/spec",
+        "3": "https://example.test/ref-one",
+        "4": "https://example.test/secret-url-only",
+        "5": "https://example.test/auto",
+    }
+
+    # Specific IDs/ranges + missing IDs (on full note and on #anchor).
+    sub_js = reader.read_target(st, "concepts/guide.md#details", fmt="json", links="1,3-4,99")
+    assert sub_js["links"] == {
+        "1": "https://example.test/home",
+        "3": "https://example.test/ref-one",
+        "4": "https://example.test/secret-url-only",
+    }
+    assert sub_js["missing_ids"] == [99]
+
+    sub_txt = reader.read_target(st, "concepts/guide.md", fmt="text", links="1,99")
+    assert "  [1] https://example.test/home\n" in sub_txt
+    assert "  (missing ids: 99)\n" in sub_txt
+
+    none_txt = reader.read_target(st, "concepts/guide.md", fmt="text", links="99")
+    assert "(no links matched)" in none_txt
+    assert "(missing ids: 99)" in none_txt
+
+    empty_js = reader.read_target(st, "concepts/empty.md", fmt="json", links="all")
+    assert empty_js["links"] == {}
+    assert "missing_ids" not in empty_js
+    assert "(no links matched)" in reader.read_target(st, "concepts/empty.md", fmt="text", links="all")
+    assert reader.read_target(st, "concepts/empty.md", fmt="raw", links="all") == ""
+
+    # Works on unbuilt .md note, note alias, bundle attachment file, and cross-brain URI.
+    unbuilt = reader.read_target(st, "concepts/unbuilt.md", fmt="json", links="all")
+    assert unbuilt["links"] == {"1": "https://example.test/fresh", "2": "https://example.test/fresh2"}
+    assert reader.read_target(st, "guide-alias", fmt="json", links="1")["links"] == {"1": "https://example.test/home"}
+    assert reader.read_target(st, "actions/b/raw.txt", fmt="json", links="all")["links"] == {
+        "1": "https://example.test/att"
+    }
+    assert "links_count=1" in reader.read_target(st, "actions/b/raw.txt", fmt="text", link_ids=True)
+    with pytest.raises(Error, match="missing anchor"):
+        reader.read_target(st, "actions/b/raw.txt#missing", fmt="json", links="all")
+    assert reader.read_target(st, "bf://sib/concepts/policy.md", fmt="json", links="all")["links"] == {
+        "1": "https://example.test/rule"
+    }
+
+    # --max-bytes works cleanly with --links json and text (including tight envelope drop).
+    capped_js = reader.read_target(st, "concepts/guide.md", fmt="json", links="all", max_bytes=210)
+    assert capped_js["truncated"] is True
+    assert len(capped_js["links"]) < 5
+    tight_js = reader.read_target(st, "concepts/guide.md", fmt="json", links="99", max_bytes=120)
+    assert tight_js["truncated"] is True
+    assert "missing_ids" not in tight_js
+
+    # CLI batch reads, --view confinement, and raw missing-id stderr warning.
+    assert (
+        cli.run(
+            ["read", "concepts/guide.md", "concepts/unbuilt.md", "--links", "1", "-f", "text", "--brain", str(root)]
+        )
+        == 0
+    )
+    batch_txt = capsys.readouterr().out
+    assert "[1] https://example.test/home" in batch_txt
+    assert "[1] https://example.test/fresh" in batch_txt
+
+    assert (
+        cli.run(
+            [
+                "read",
+                "concepts/guide.md",
+                "concepts/unbuilt.md",
+                "--link-ids",
+                "-f",
+                "text",
+                "--brain",
+                str(root),
+            ]
+        )
+        == 0
+    )
+    batch_lid = capsys.readouterr().out
+    assert "[Guide Home][1]" in batch_lid
+    assert "[Fresh][1]" in batch_lid
+
+    assert cli.run(["read", "concepts/guide.md", "--links", "1,99", "-f", "raw", "--brain", str(root)]) == 0
+    raw_cap = capsys.readouterr()
+    assert raw_cap.out == "[1] https://example.test/home\n"
+    assert "99" in raw_cap.err
+
+    # --view allows allowlisted note and rejects out-of-view note with exit 2.
+    assert cli.run(["read", "concepts/guide.md", "--links", "1", "--view", "public", "--brain", str(root)]) == 0
+    capsys.readouterr()
+    assert cli.run(["read", "concepts/empty.md", "--links", "all", "--view", "public", "--brain", str(root)]) == 2
+    capsys.readouterr()
+    assert cli.run(["read", "concepts/empty.md", "--link-ids", "--view", "public", "--brain", str(root)]) == 2
+    capsys.readouterr()
+
+    # Memory record supports --link-ids, fails closed with exit 2 on --links.
+    mem_lid = reader.read_target(st, "memos:m1", fmt="json", link_ids=True)
+    assert "[Memo Link][1]" in mem_lid["record"]["text"]
+    assert cli.run(["read", "memos:m1", "--links", "all", "--brain", str(root)]) == 2
+    capsys.readouterr()
+
+    # All invalid combinations & malformed specs fail closed with exit 2.
+    for bad_args in (
+        ["read", "concepts/guide.md", "--link-ids", "--no-urls", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--link-ids", "--outline", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--link-ids", "--links", "all", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "all", "--outline", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "all", "--no-urls", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "all", "--match", "spec", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "all", "--full", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "0", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "5-2", "--brain", str(root)],
+        ["read", "concepts/guide.md", "--links", "1-10001", "--brain", str(root)],
+        ["read", "concepts/guide.md", "concepts/empty.md", "--links", "1", "-f", "raw", "--brain", str(root)],
+    ):
+        assert cli.run(bad_args) == 2, f"expected exit 2 for {bad_args}"
+        capsys.readouterr()

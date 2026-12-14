@@ -1,10 +1,10 @@
-"""Token-lean Markdown URL stripping (`--no-urls`) and block-level filtering (`--match`) for `bf read`."""
+"""Token-lean Markdown URL stripping (`--no-urls`), deterministic link IDs (`--link-ids`/`--links`), and block-level filtering (`--match`) for `bf read`."""
 
 from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from bf import index
@@ -12,8 +12,10 @@ from bf.index import WORD_RE
 from bf.markdown_syntax import parse_attr_block, step_fence
 from bf.query import fold_ascii
 
+MAX_LINK_SPEC_IDS = 10_000
+
 _AUTOLINK_RE = re.compile(r"<(?:https?://|mailto:)[^>\s]+>", re.IGNORECASE)
-_REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:[ \t]+\S")
+_REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:[ \t]+(\S.*)$")
 _ATTR_HEAD_RE = re.compile(r"^\{:?([^{}\r\n]+)\}")
 _ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
@@ -118,8 +120,66 @@ def _skip_link_attr(line: str, pos: int) -> int:
     return pos
 
 
-def _try_strip_link(line: str, start: int, ref_defs: set[str]) -> tuple[str, int] | None:
-    bracket = start + 1 if line[start] == "!" else start
+def _extract_inline_target(raw_inner: str) -> str:
+    """Extract the link destination from inside `(...)` or after `[id]:`, handling `<...>` and optional titles."""
+    inner = raw_inner.strip()
+    if not inner:
+        return ""
+    if inner.startswith("<"):
+        end_ang = inner.find(">", 1)
+        return inner[1:end_ang].strip() if end_ang != -1 else ""
+    depth, pos, n = 0, 0, len(inner)
+    while pos < n:
+        ch = inner[pos]
+        if ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch in " \t" and depth == 0:
+            return inner[:pos]
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        pos += 1
+    return inner
+
+
+def _parse_ref_def(line: str) -> tuple[str, str] | None:
+    if (m := _REF_DEF_RE.match(line)) is None:
+        return None
+    key = m.group(1).strip().lower()
+    target = _extract_inline_target(m.group(2))
+    return (key, target) if target else None
+
+
+def _split_md_lines(text: str) -> tuple[list[str], bool]:
+    had_trailing_nl = text.endswith("\n")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if had_trailing_nl and lines and lines[-1] == "":
+        lines.pop()
+    return lines, had_trailing_nl
+
+
+def _collect_ref_defs(lines: Sequence[str]) -> dict[str, str]:
+    ref_defs: dict[str, str] = {}
+    fence = ""
+    for ln in lines:
+        fence, in_fence = step_fence(fence, ln)
+        if not in_fence and (parsed := _parse_ref_def(ln)) is not None:
+            ref_defs.setdefault(parsed[0], parsed[1])
+    return ref_defs
+
+
+def extract_ref_defs(markdown_body: str) -> dict[str, str]:
+    """Collect `[id]: target` reference link definitions outside code fences (first definition wins)."""
+    if not markdown_body:
+        return {}
+    return _collect_ref_defs(_split_md_lines(markdown_body)[0])
+
+
+def _try_parse_link(line: str, start: int, ref_defs: Mapping[str, str]) -> tuple[bool, str, str, int] | None:
+    is_img = line[start] == "!"
+    bracket = start + 1 if is_img else start
     close_b = _find_bracket_close(line, bracket)
     if close_b == -1:
         return None
@@ -129,15 +189,16 @@ def _try_strip_link(line: str, start: int, ref_defs: set[str]) -> tuple[str, int
         close_p = _scan_inline_dest(line, after)
         if close_p == -1:
             return None
-        return label, _skip_link_attr(line, close_p + 1)
+        target = _extract_inline_target(line[after + 1 : close_p])
+        return is_img, label, target, _skip_link_attr(line, close_p + 1)
     if after < len(line) and line[after] == "[" and (ref_end := line.find("]", after + 1)) != -1:
         ref_key = (line[after + 1 : ref_end] or label).strip().lower()
         if ref_key in ref_defs:
-            return label, _skip_link_attr(line, ref_end + 1)
+            return is_img, label, ref_defs[ref_key], _skip_link_attr(line, ref_end + 1)
     return None
 
 
-def _strip_line_urls(line: str, ref_defs: set[str]) -> str:
+def _strip_line_urls(line: str, ref_defs: Mapping[str, str]) -> str:
     out: list[str] = []
     pos, n = 0, len(line)
     while pos < n:
@@ -154,32 +215,26 @@ def _strip_line_urls(line: str, ref_defs: set[str]) -> str:
             elif prev_space and (pos == n or line[pos] in _PUNCT_AFTER):
                 out[-1] = out[-1][:-1]
         elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
-            hit := _try_strip_link(line, pos, ref_defs)
+            hit := _try_parse_link(line, pos, ref_defs)
         ) is not None:
-            out.append(hit[0])
-            pos = hit[1]
+            out.append(hit[1])
+            pos = hit[3]
         else:
             out.append(ch)
             pos += 1
     return "".join(out).rstrip() if out else ""
 
 
-def strip_markdown_urls(text: str) -> str:
-    """Strip inline Markdown link targets, reference definitions, and URL autolinks while preserving code spans/fences."""
+def _rewrite_md_lines(
+    text: str,
+    line_fn: Callable[[str, Mapping[str, str]], str],
+    *,
+    ref_defs: Mapping[str, str] | None = None,
+) -> str:
     if not text:
         return text
-    had_trailing_nl = text.endswith("\n")
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if had_trailing_nl and lines and lines[-1] == "":
-        lines.pop()
-
-    ref_defs: set[str] = set()
-    fence = ""
-    for ln in lines:
-        fence, in_fence = step_fence(fence, ln)
-        if not in_fence and (m := _REF_DEF_RE.match(ln)):
-            ref_defs.add(m.group(1).strip().lower())
-
+    lines, had_trailing_nl = _split_md_lines(text)
+    defs = ref_defs if ref_defs is not None else _collect_ref_defs(lines)
     out_lines: list[str] = []
     fence = ""
     dropped_ref = False
@@ -195,12 +250,165 @@ def strip_markdown_urls(text: str) -> str:
                 dropped_ref = False
                 continue
             dropped_ref = False
-            out_lines.append(_strip_line_urls(ln, ref_defs))
+            out_lines.append(line_fn(ln, defs))
 
     while out_lines and not out_lines[-1].strip() and dropped_ref:
         out_lines.pop()
     result = "\n".join(out_lines)
     return f"{result}\n" if had_trailing_nl and result else result
+
+
+def strip_markdown_urls(text: str) -> str:
+    """Strip inline Markdown link targets, reference definitions, and URL autolinks while preserving code spans/fences."""
+    return _rewrite_md_lines(text, _strip_line_urls)
+
+
+def _iter_line_targets(line: str, ref_defs: Mapping[str, str]) -> Iterator[str]:
+    pos, n = 0, len(line)
+    while pos < n:
+        ch = line[pos]
+        if ch == "`":
+            pos = _scan_code_span(line, pos)
+        elif ch == "<" and (m := _AUTOLINK_RE.match(line, pos)):
+            yield m.group(0)[1:-1]
+            pos = m.end()
+        elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
+            hit := _try_parse_link(line, pos, ref_defs)
+        ) is not None:
+            if hit[2]:
+                yield hit[2]
+            pos = hit[3]
+        else:
+            pos += 1
+
+
+def _iter_body_targets(markdown_body: str, *, ref_defs: Mapping[str, str] | None = None) -> Iterator[str]:
+    if not markdown_body:
+        return
+    lines, _ = _split_md_lines(markdown_body)
+    defs = ref_defs if ref_defs is not None else _collect_ref_defs(lines)
+    fence = ""
+    for ln in lines:
+        fence, in_fence = step_fence(fence, ln)
+        if not in_fence and not _REF_DEF_RE.match(ln):
+            yield from _iter_line_targets(ln, defs)
+
+
+def extract_link_map(markdown_body: str) -> dict[str, str]:
+    """Assign deterministic 1-based string IDs (`"1"`..`"N"`) in first-appearance order across `markdown_body`, deduplicating targets."""
+    seen: set[str] = set()
+    link_map: dict[str, str] = {}
+    for target in _iter_body_targets(markdown_body):
+        if target not in seen:
+            seen.add(target)
+            link_map[str(len(link_map) + 1)] = target
+    return link_map
+
+
+def extract_used_link_ids(
+    markdown_body: str,
+    link_map: Mapping[str, str],
+    *,
+    ref_defs: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return the subset of `link_map` appearing in `markdown_body`, keeping canonical note-wide IDs in order."""
+    target_to_id: dict[str, str] = {}
+    for lid, tgt in link_map.items():
+        target_to_id.setdefault(tgt, lid)
+    used = {
+        lid
+        for target in _iter_body_targets(markdown_body, ref_defs=ref_defs)
+        if (lid := target_to_id.get(target)) is not None
+    }
+    return {lid: tgt for lid, tgt in link_map.items() if lid in used}
+
+
+def _replace_line_urls_with_ids(line: str, ref_defs: Mapping[str, str], target_to_id: Mapping[str, str]) -> str:
+    out: list[str] = []
+    pos, n = 0, len(line)
+    while pos < n:
+        ch = line[pos]
+        if ch == "`":
+            end = _scan_code_span(line, pos)
+            out.append(line[pos:end])
+            pos = end
+        elif ch == "<" and (m := _AUTOLINK_RE.match(line, pos)):
+            lid = target_to_id.get(m.group(0)[1:-1])
+            out.append(f"[{lid}]" if lid is not None else m.group(0))
+            pos = m.end()
+        elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
+            hit := _try_parse_link(line, pos, ref_defs)
+        ) is not None:
+            is_img, label, target, end_pos = hit
+            lid = target_to_id.get(target) if target else None
+            out.append(f"{'!' if is_img else ''}[{label}][{lid}]" if lid is not None else line[pos:end_pos])
+            pos = end_pos
+        else:
+            out.append(ch)
+            pos += 1
+    return "".join(out).rstrip() if out else ""
+
+
+def replace_markdown_urls_with_ids(
+    markdown_body: str,
+    link_map: Mapping[str, str],
+    *,
+    ref_defs: Mapping[str, str] | None = None,
+) -> str:
+    """Replace Markdown link targets, reference links, and autolinks with `[label][N]` / `![alt][N]` / `[N]` using `link_map`."""
+    if not markdown_body:
+        return markdown_body
+    target_to_id: dict[str, str] = {}
+    for lid, tgt in link_map.items():
+        target_to_id.setdefault(tgt, lid)
+    return _rewrite_md_lines(
+        markdown_body,
+        lambda ln, defs: _replace_line_urls_with_ids(ln, defs, target_to_id),
+        ref_defs=ref_defs,
+    )
+
+
+def _parse_pos_int(raw: str, tok: str) -> int:
+    if not (raw.isascii() and raw.isdigit()):
+        raise ValueError(f"invalid link ID {tok!r}; expected positive integer or start-end range")
+    val = int(raw)
+    if val < 1:
+        raise ValueError(f"link ID must be >= 1, got {tok!r}")
+    return val
+
+
+def _parse_link_token(tok: str) -> range:
+    if "-" not in tok:
+        num = _parse_pos_int(tok, tok)
+        return range(num, num + 1)
+    parts = tok.split("-")
+    if len(parts) != 2:
+        raise ValueError(f"invalid link ID range {tok!r}")
+    lo, hi = _parse_pos_int(parts[0], tok), _parse_pos_int(parts[1], tok)
+    if lo > hi:
+        raise ValueError(f"reversed link ID range {tok!r}: start exceeds end")
+    if hi - lo + 1 > MAX_LINK_SPEC_IDS:
+        raise ValueError(f"link ID range {tok!r} exceeds maximum of {MAX_LINK_SPEC_IDS:,} IDs")
+    return range(lo, hi + 1)
+
+
+def parse_link_spec(spec: str) -> set[int] | None:
+    """Parse `--links SPEC` (`'all'` -> `None`, or positive IDs/ranges like `'1,4,10-12'`), raising `ValueError` on invalid specs."""
+    raw = spec.strip()
+    if not raw:
+        raise ValueError("--links must be 'all' or comma-separated positive IDs/ranges (e.g. 1,4,10-12)")
+    if raw.lower() == "all":
+        return None
+    ids: set[int] = set()
+    for part in raw.split(","):
+        tok = part.strip()
+        if not tok:
+            raise ValueError(f"empty item in --links spec {spec!r}")
+        rng = _parse_link_token(tok)
+        if len(ids) + len(rng) > MAX_LINK_SPEC_IDS and len(ids | set(rng)) > MAX_LINK_SPEC_IDS:
+            raise ValueError(f"--links selection exceeds maximum of {MAX_LINK_SPEC_IDS:,} IDs")
+        ids.update(rng)
+    return ids
 
 
 def _is_table_start(lines: Sequence[str], idx: int) -> bool:

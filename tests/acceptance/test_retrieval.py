@@ -247,6 +247,107 @@ class TestBoundedReadingAndOutlines:
         assert bf_cli.run("read", "concepts/guide.md", "--outline", "--no-urls", brain=fresh_brain).returncode == 2
         assert bf_cli.run("read", "concepts/guide.md", "--outline", "--match", "pro", brain=fresh_brain).returncode == 2
 
+    @allure.title("Link-IDs and lazy --links resolution preserve canonical per-note IDs and fail closed")
+    def test_read_link_ids_and_lazy_links_resolution(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf read --link-ids` and `--links SPEC` MUST assign canonical note-wide IDs, preserve code, honor views, and fail closed."""
+        write_bf_yaml(fresh_brain, "views:\n  scoped:\n    notes: [concepts/links.md]\n")
+        write_note(
+            fresh_brain,
+            "concepts/links.md",
+            (
+                "# Links Guide\n\n"
+                "## First {#first}\n\n"
+                "See [Alpha](https://example.test/alpha) and [Ref][r1] and `keep [Code](https://example.test/code)`.\n\n"
+                "## Second {#second}\n\n"
+                "Repeat [Alpha Again](https://example.test/alpha) plus [Beta](https://example.test/beta-only) "
+                "and <https://example.test/auto>.\n\n"
+                "```markdown\n"
+                "[Fenced](https://example.test/fenced)\n"
+                "```\n\n"
+                "[r1]: https://example.test/ref-one\n"
+            ),
+            created="2026-10-05",
+            updated="2026-10-05",
+            extra_fm="url: https://example.test/links-guide\n",
+        )
+        bf_cli.ok(
+            "ingest",
+            "workspace",
+            stdin=json.dumps([{"id": "m1", "title": "Memo", "text": "See [M](https://example.test/m)."}]),
+            brain=fresh_brain,
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        write_note(
+            fresh_brain,
+            "concepts/unbuilt.md",
+            "# Unbuilt\n\nRead [Fresh](https://example.test/fresh).\n",
+            created="2026-10-05",
+            updated="2026-10-05",
+        )
+
+        with allure.step("Read with --link-ids across full note, #anchor, and --match"):
+            full_txt = bf_cli.ok("read", "concepts/links.md", "-f", "text", "--link-ids", brain=fresh_brain).stdout
+            assert "[Alpha][1]" in full_txt
+            assert "[Ref][2]" in full_txt
+            assert "[Alpha Again][1]" in full_txt
+            assert "[Beta][3]" in full_txt
+            assert "[4]" in full_txt
+            assert "`keep [Code](https://example.test/code)`" in full_txt
+            assert "[Fenced](https://example.test/fenced)" in full_txt
+            assert "url=https://example.test/links-guide" not in full_txt
+
+            sec_js = bf_cli.ok_json("read", "concepts/links.md#second", "--link-ids", brain=fresh_brain)
+            assert "[Alpha Again][1]" in sec_js["text"]
+            assert "[Beta][3]" in sec_js["text"]
+
+            no_url_match = bf_cli.ok_json(
+                "read", "concepts/links.md#second", "--link-ids", "--match", "beta-only", brain=fresh_brain
+            )
+            assert no_url_match["match_count"] == 0
+            matched = bf_cli.ok_json("read", "concepts/links.md", "--link-ids", "--match", "repeat", brain=fresh_brain)
+            assert matched["match_count"] == 1
+            assert "[Alpha Again][1]" in matched["record"]["text"]
+
+        with allure.step("Resolve --links all, ranges, missing IDs, #anchor scoping, and unbuilt notes"):
+            sec_all = bf_cli.ok_json("read", "concepts/links.md#second", "--links", "all", brain=fresh_brain)
+            assert sec_all["links"] == {
+                "1": "https://example.test/alpha",
+                "3": "https://example.test/beta-only",
+                "4": "https://example.test/auto",
+            }
+            sub = bf_cli.ok_json("read", "concepts/links.md", "--links", "1,3-4,99", brain=fresh_brain)
+            assert sub["links"] == {
+                "1": "https://example.test/alpha",
+                "3": "https://example.test/beta-only",
+                "4": "https://example.test/auto",
+            }
+            assert sub["missing_ids"] == [99]
+            txt_sub = bf_cli.ok("read", "concepts/links.md", "--links", "1,99", "-f", "text", brain=fresh_brain).stdout
+            assert "  [1] https://example.test/alpha\n" in txt_sub
+            assert "(missing ids: 99)" in txt_sub
+            raw_sub = bf_cli.ok("read", "concepts/links.md", "--links", "1,3", "-f", "raw", brain=fresh_brain).stdout
+            assert raw_sub == "[1] https://example.test/alpha\n[3] https://example.test/beta-only\n"
+            unbuilt = bf_cli.ok_json("read", "concepts/unbuilt.md", "--links", "all", brain=fresh_brain)
+            assert unbuilt["links"] == {"1": "https://example.test/fresh"}
+
+        with allure.step("Verify --view confinement and fail-closed exit 2 on invalid combinations"):
+            assert bf_cli.ok_json("read", "concepts/links.md", "--links", "1", "--view", "scoped", brain=fresh_brain)[
+                "links"
+            ] == {"1": "https://example.test/alpha"}
+            for bad in (
+                ("read", "concepts/unbuilt.md", "--links", "all", "--view", "scoped"),
+                ("read", "concepts/links.md", "--link-ids", "--no-urls"),
+                ("read", "concepts/links.md", "--link-ids", "--outline"),
+                ("read", "concepts/links.md", "--link-ids", "--links", "all"),
+                ("read", "concepts/links.md", "--links", "all", "--outline"),
+                ("read", "concepts/links.md", "--links", "all", "--no-urls"),
+                ("read", "concepts/links.md", "--links", "all", "--match", "alpha"),
+                ("read", "concepts/links.md", "--links", "all", "--full"),
+                ("read", "concepts/links.md", "--links", "5-2"),
+                ("read", "workspace:m1", "--links", "all"),
+            ):
+                assert bf_cli.run(*bad, brain=fresh_brain).returncode == 2
+
     @allure.title("Bounded --max-bytes read preserves valid JSON envelope")
     def test_bounded_read_preserves_envelope(self, bf_cli: BfCli, fresh_brain: Path) -> None:
         """`bf read --max-bytes` MUST stay within the requested byte budget while emitting a valid JSON envelope."""
