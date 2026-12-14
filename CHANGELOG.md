@@ -2,6 +2,16 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v37.4.0](https://github.com/fmind/brain-framework/releases/tag/v37.4.0) - 2026-12-14
+
+### Added
+
+- **Pool-level `env_from:` inheritance under `concurrency:`**: named pools in `bf.yaml` (`version: 21`) now accept an optional `env_from:` list validated with the same blocked-variable rules as loop `env_from:`; cycle loops declaring `pool: <name>` inherit their pool's `env_from:` unioned (deduplicated, preserving order) with any loop-level `env_from:`, while unpooled loops and `mode: daemon` loops stay isolated.
+
+### Changed
+
+- **One-way structural edge directionality in `bf review`**: incoming structural edges (`owner`, `part-of`, `depends-on`) from newer child, owned, or dependent notes/memories no longer mark the target hub or upstream note stale under `newer_evidence` (outgoing `owner`, `part-of`, and `depends-on` links plus explicit evidence links continue triggering `newer_evidence`, and all backlinks remain queryable via `bf query --links-to`).
+
 ## [v37.3.0](https://github.com/fmind/brain-framework/releases/tag/v37.3.0) - 2026-12-14
 
 ### Added
