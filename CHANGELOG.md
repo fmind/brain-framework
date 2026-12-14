@@ -2,6 +2,14 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v37.3.0](https://github.com/fmind/brain-framework/releases/tag/v37.3.0) - 2026-12-14
+
+### Added
+
+- **Lazy per-note link IDs (`bf read --link-ids` and `bf read --links SPEC`)**:
+  - `bf read --link-ids` replaces inline Markdown link targets, reference links, and URL autolinks with deterministic note-wide `[label][N]` markers (`1..N` in first-appearance order, deduplicated per note, preserving code fences/spans, checkboxes, headings, and tables) across `--format text`, `--format raw`, and `--format json`, composing cleanly with `#anchor`, `--match`, `--max-bytes`, and `--view`.
+  - `bf read --links SPEC` resolves either `all` links in scope (note or `#anchor` section, preserving canonical note-wide IDs) or specific comma-separated IDs and ranges (such as `1,4,10-12`) straight from plain `.md` files (including unbuilt notes), reporting any unknown IDs cleanly without re-reading the note body.
+
 ## [v37.2.0](https://github.com/fmind/brain-framework/releases/tag/v37.2.0) - 2026-12-14
 
 ### Added
