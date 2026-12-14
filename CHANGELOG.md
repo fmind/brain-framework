@@ -2,6 +2,21 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v37.2.0](https://github.com/fmind/brain-framework/releases/tag/v37.2.0) - 2026-12-14
+
+### Added
+
+- **Token-lean reads (`bf read --no-urls` and `bf read --match QUERY`)**:
+  - `bf read --no-urls` strips inline Markdown link targets, reference link definitions, and URL autolinks (while preserving fenced code blocks, inline code spans, checkboxes, headings, and tables) across `--format text`, `--format raw`, and `--format json` for compact Q&A reads without modifying source notes.
+  - `bf read --match QUERY` extracts only Markdown blocks (paragraphs, list items, fenced code blocks, and matching table rows with their header) that match accent-folded, case-insensitive query terms, keeping deduplicated enclosing headings in document order and composing cleanly with `--no-urls` and `--max-bytes`.
+- **Closed-action query toggle (`bf query --all-statuses`)**:
+  - `bf query` now excludes `actions/` notes with `status` in `done` or `cancelled` by default so completed action logs do not outrank durable concepts or active projects; pass `--all-statuses`, `--status <value>`, or `--scope actions` (`actions/...`) to include them.
+
+### Changed
+
+- **Compact `bf read -f json` omits `sources` by default**: heavy frontmatter `sources` provenance arrays are now omitted from default compact JSON output alongside `headings`, `links`, `tasks`, and `sha256` (pass `--full` to include them).
+- **Lateral default for unmarked inline prose links in `bf review`**: unmarked non-record inline Markdown links now default to `rel=related-to` so normal cross-references do not cascade `newer_evidence` staleness; explicit non-`related-to` links (`{rel=evidence}`, `{rel=depends-on}`, frontmatter `links:`, and `<source>:<id>` record links) continue triggering `newer_evidence`.
+
 ## [v37.1.0](https://github.com/fmind/brain-framework/releases/tag/v37.1.0) - 2026-12-13
 
 ### Added
