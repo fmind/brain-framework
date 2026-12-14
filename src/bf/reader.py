@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
-from bf import config, markdown, models, refs, render_read
+from bf import config, index, markdown, markdown_syntax, models, refs, render_read
 from bf.models import MAX_NOTE, Error, InputError, as_input, clean, terminal
+from bf.query import fold_ascii
+from bf.reader_filter import filter_matching_blocks, strip_markdown_urls
 from bf.reader_io import ReadCtx as _ReadCtx
 from bf.reader_io import find_by_alias, lookup_direct_record
 from bf.render_text import cap_ansi_bytes as _cap_text_bytes
@@ -15,8 +18,19 @@ from bf.render_text import cap_raw_bytes as _cap_raw_bytes
 from bf.storage import Store
 
 MAX_READ_TARGETS = 100
-_COMPACT_NOTE_OMIT = frozenset(("headings", "links", "tasks", "sha256"))
-_DROP_RECORD_KEYS = ("text", "links", "headings", "tasks", "attributes", "description", "aliases", "tags", "sha256")
+_COMPACT_NOTE_OMIT = frozenset(("headings", "links", "tasks", "sha256", "sources"))
+_DROP_RECORD_KEYS = (
+    "text",
+    "links",
+    "headings",
+    "tasks",
+    "sources",
+    "attributes",
+    "description",
+    "aliases",
+    "tags",
+    "sha256",
+)
 
 
 def _binary_search_slice(cand: dict[str, Any], holder: dict[str, Any], key: str, max_bytes: int) -> bool:
@@ -99,30 +113,78 @@ class _ReadOpts:
     full: bool = False
     note_extras: dict[str, tuple[str, list[str]]] | None = None
     view: config.ViewSpec | None = None
+    no_urls: bool = False
+    match: str = ""
 
 
 def _with_view(out: dict[str, Any], opts: _ReadOpts) -> dict[str, Any]:
     return {**out, "view": opts.view.name} if opts.view is not None else out
 
 
+def _transform_body(body: str, opts: _ReadOpts) -> tuple[str, int | None]:
+    out = strip_markdown_urls(body) if opts.no_urls else body
+    if opts.match:
+        matched, count = filter_matching_blocks(out, opts.match)
+        return matched, count
+    return out, None
+
+
+def _emit_no_match_raw(opts: _ReadOpts) -> str:
+    if opts.warn_raw_trunc:
+        sys.stderr.write(f"bf: no blocks matched {models.printable(opts.match)!r}\n")
+    return ""
+
+
+def _with_match_meta(env: dict[str, Any], opts: _ReadOpts, match_cnt: int | None) -> dict[str, Any]:
+    if opts.match and match_cnt is not None:
+        env["match"] = opts.match
+        env["match_count"] = match_cnt
+    return env
+
+
+def _compact_note(comp: dict[str, Any], *, full: bool) -> dict[str, Any]:
+    return comp if full else {k: v for k, v in comp.items() if k not in _COMPACT_NOTE_OMIT}
+
+
 def _compile_note_envelope(cfg: config.Config, to: str, raw_bytes: bytes, opts: _ReadOpts) -> dict[str, Any]:
+    match_cnt: int | None = None
     if opts.note_extras is not None:
         comp, md_body, fm_links = markdown.compile_note_text_view(to, raw_bytes, brain_name=cfg.name)
-        opts.note_extras[to] = (md_body, fm_links)
+        md_out, match_cnt = _transform_body(md_body, opts)
+        opts.note_extras[to] = (md_out, fm_links)
+        rec = _compact_note(comp, full=opts.full)
+    elif opts.match:
+        comp, md_body, _ = markdown.compile_note_text_view(to, raw_bytes, brain_name=cfg.name)
+        md_out, match_cnt = _transform_body(md_body, opts)
+        rec = {**_compact_note(comp, full=opts.full), "text": md_out}
     else:
         comp = markdown.compile_note(to, raw_bytes, brain_name=cfg.name)
+        rec = _compact_note(comp, full=opts.full)
+        if opts.no_urls and isinstance(rec.get("text"), str):
+            rec = {**rec, "text": strip_markdown_urls(rec["text"])}
     out = _with_view(
-        {
-            "ok": True,
-            "brain": cfg.name,
-            "kind": "note",
-            "ref": to,
-            "path": to,
-            "record": comp if opts.full else {k: v for k, v in comp.items() if k not in _COMPACT_NOTE_OMIT},
-        },
+        {"ok": True, "brain": cfg.name, "kind": "note", "ref": to, "path": to, "record": rec},
         opts,
     )
-    return _cap_json_bytes(out, opts.max_bytes)
+    return _cap_json_bytes(_with_match_meta(out, opts, match_cnt), opts.max_bytes)
+
+
+def _read_raw_note_file(to: str, raw_bytes: bytes, text: str, *, is_note: bool, opts: _ReadOpts) -> str:
+    if opts.match:
+        body = markdown_syntax.split_frontmatter(to, raw_bytes, parse_yaml=False)[1] if is_note else text
+        filtered, match_cnt = _transform_body(models.strip_unsafe_text(body), opts)
+        if match_cnt == 0:
+            return _emit_no_match_raw(opts)
+        return _cap_raw_bytes(f"{filtered}\n", opts.max_bytes, warn=opts.warn_raw_trunc)
+    if opts.no_urls:
+        if is_note:
+            raw_body = markdown_syntax.split_frontmatter(to, raw_bytes, parse_yaml=False)[1]
+            fm_prefix = text[: len(text) - len(raw_body)]
+            cleaned = models.strip_unsafe_text(fm_prefix) + strip_markdown_urls(models.strip_unsafe_text(raw_body))
+        else:
+            cleaned = strip_markdown_urls(models.strip_unsafe_text(text))
+        return _cap_raw_bytes(cleaned, opts.max_bytes, warn=opts.warn_raw_trunc)
+    return _cap_raw_bytes(models.strip_unsafe_text(text), opts.max_bytes, warn=opts.warn_raw_trunc)
 
 
 def _resolve_note_path(store: Store, to: str, view: config.ViewSpec | None) -> str:
@@ -152,21 +214,36 @@ def _read_note_file(store: Store, cfg: config.Config, to: str, *, anchor: str, o
         if not is_note:
             raise Error(f"{to}: missing anchor #{anchor}")
         sec = markdown.compile_note_section(to, raw_bytes, anchor, brain_name=cfg.name)
+        sec_text, match_cnt = _transform_body(str(sec["text"]), opts)
         if opts.fmt == "raw":
-            return _cap_raw_bytes(str(sec["text"]), opts.max_bytes, warn=opts.warn_raw_trunc)
-        return _cap_json_bytes(
-            _with_view({"ok": True, "brain": cfg.name, "kind": "section", "ref": to, "path": to, **sec}, opts),
-            opts.max_bytes,
+            if opts.match and match_cnt == 0:
+                return _emit_no_match_raw(opts)
+            return _cap_raw_bytes(sec_text, opts.max_bytes, warn=opts.warn_raw_trunc)
+        sec_env = _with_view(
+            {"ok": True, "brain": cfg.name, "kind": "section", "ref": to, "path": to, **sec, "text": sec_text}, opts
         )
+        return _cap_json_bytes(_with_match_meta(sec_env, opts, match_cnt), opts.max_bytes)
     if opts.fmt == "raw" or not is_note:
-        text = models.strip_unsafe_text(raw_bytes.decode("utf-8").removeprefix("\ufeff"))
+        raw_text = raw_bytes.decode("utf-8").removeprefix("\ufeff")
         if opts.fmt == "raw":
-            return _cap_raw_bytes(text, opts.max_bytes, warn=opts.warn_raw_trunc)
-        return _cap_json_bytes(
-            _with_view({"ok": True, "brain": cfg.name, "kind": "file", "ref": to, "path": to, "text": text}, opts),
-            opts.max_bytes,
+            return _read_raw_note_file(to, raw_bytes, raw_text, is_note=is_note, opts=opts)
+        file_text, match_cnt = _transform_body(models.strip_unsafe_text(raw_text), opts)
+        file_env = _with_view(
+            {"ok": True, "brain": cfg.name, "kind": "file", "ref": to, "path": to, "text": file_text}, opts
         )
+        return _cap_json_bytes(_with_match_meta(file_env, opts, match_cnt), opts.max_bytes)
     return _compile_note_envelope(cfg, to, raw_bytes, opts)
+
+
+def _validate_match_opt(match: str | None) -> str:
+    if match is None:
+        return ""
+    if not (stripped := match.strip()):
+        raise InputError("--match must be nonempty")
+    cleaned = as_input(clean, stripped, "--match")
+    if not index.parse_query_clauses(cleaned, fold=fold_ascii):
+        raise InputError("--match must contain at least one search term")
+    return cleaned
 
 
 def validate_read_args(
@@ -176,6 +253,8 @@ def validate_read_args(
     max_bytes: int | None = None,
     outline: bool = False,
     full: bool = False,
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> str:
     """Validate brain-independent `bf read` arguments and return the stripped, control-free target."""
     if fmt not in {"json", "raw", "text"}:
@@ -184,10 +263,15 @@ def validate_read_args(
         raise InputError("--outline cannot be combined with --full")
     if outline and fmt == "raw":
         raise InputError("--outline cannot be combined with --format raw")
+    if outline and no_urls:
+        raise InputError("--no-urls cannot be combined with --outline")
+    if outline and match is not None:
+        raise InputError("--match cannot be combined with --outline")
     if full and fmt != "json":
         raise InputError("--full applies only to --format json")
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise InputError("--max-bytes must be at least 1")
+    _validate_match_opt(match)
     if not (target := raw_target.strip()):
         raise InputError("target is required; use bf status for brain overview")
     target = as_input(clean, target, "target")
@@ -203,6 +287,8 @@ def validate_read_many_args(
     max_bytes: int | None = None,
     outline: bool = False,
     full: bool = False,
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> list[str]:
     """Validate brain-independent multi-target `bf read` arguments and return deduplicated targets in order."""
     if not raw_targets:
@@ -211,7 +297,10 @@ def validate_read_many_args(
         raise InputError(f"too many targets ({len(raw_targets)}); maximum is {MAX_READ_TARGETS}")
     if len(raw_targets) > 1 and fmt == "raw":
         raise InputError("--format raw supports only a single target; use --format json or --format text")
-    cleaned = [validate_read_args(raw, fmt=fmt, max_bytes=max_bytes, outline=outline, full=full) for raw in raw_targets]
+    cleaned = [
+        validate_read_args(raw, fmt=fmt, max_bytes=max_bytes, outline=outline, full=full, no_urls=no_urls, match=match)
+        for raw in raw_targets
+    ]
     return list(dict.fromkeys(cleaned))
 
 
@@ -243,13 +332,17 @@ def _format_record_output(
         )
         return _cap_json_bytes(env, opts.max_bytes)
     if opts.fmt == "raw":
-        return _cap_raw_bytes(
-            models.strip_unsafe_text(str(hr.get("text") or "")), opts.max_bytes, warn=opts.warn_raw_trunc
-        )
-    return _cap_json_bytes(
-        _with_view({"ok": True, "brain": cfg.name, "kind": rk, "ref": rr, "path": hp, "record": hr}, opts),
-        opts.max_bytes,
-    )
+        raw_txt, match_cnt = _transform_body(models.strip_unsafe_text(str(hr.get("text") or "")), opts)
+        if opts.match and match_cnt == 0:
+            return _emit_no_match_raw(opts)
+        return _cap_raw_bytes(raw_txt, opts.max_bytes, warn=opts.warn_raw_trunc)
+    rec_out = hr
+    match_cnt: int | None = None
+    if opts.no_urls or opts.match:
+        rec_txt, match_cnt = _transform_body(models.strip_unsafe_text(str(hr.get("text") or "")), opts)
+        rec_out = {**hr, "text": rec_txt}
+    rec_env = _with_view({"ok": True, "brain": cfg.name, "kind": rk, "ref": rr, "path": hp, "record": rec_out}, opts)
+    return _cap_json_bytes(_with_match_meta(rec_env, opts, match_cnt), opts.max_bytes)
 
 
 def _read_cross_brain(
@@ -271,6 +364,8 @@ def _read_cross_brain(
         outline=opts.outline,
         full=opts.full,
         note_extras=opts.note_extras,
+        no_urls=opts.no_urls,
+        match=opts.match,
     )
     resolved = _resolve_note_path(sib, rest, None)
     if not refs.is_cross_brain_note_path(resolved):
@@ -337,6 +432,8 @@ def read_target(
     outline: bool = False,
     full: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> str: ...
 @overload
 def read_target(
@@ -350,6 +447,8 @@ def read_target(
     outline: bool = False,
     full: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> dict[str, Any]: ...
 @overload
 def read_target(
@@ -363,6 +462,8 @@ def read_target(
     outline: bool = False,
     full: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> dict[str, Any] | str: ...
 def read_target(
     store: Store,
@@ -375,25 +476,46 @@ def read_target(
     outline: bool = False,
     full: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> dict[str, Any] | str:
     """Strictly read-only allowlisted resolver for notes, `#anchor` sections, `source:id` records, aliases, or `bf://` URIs."""
-    target = validate_read_args(raw_target, fmt=fmt, max_bytes=max_bytes, outline=outline, full=full)
+    target = validate_read_args(
+        raw_target, fmt=fmt, max_bytes=max_bytes, outline=outline, full=full, no_urls=no_urls, match=match
+    )
+    clean_match = _validate_match_opt(match)
     cfg = config.load(store)
     active_view = config.resolve_view(cfg, view)
     with _ReadCtx(brain_name=cfg.name, view=active_view) as ctx:
         if fmt == "text":
             extras: dict[str, tuple[str, list[str]]] = {}
             opts_t = _ReadOpts(
-                fmt="json", max_bytes=None, warn_raw_trunc=False, outline=outline, note_extras=extras, view=active_view
+                fmt="json",
+                max_bytes=None,
+                warn_raw_trunc=False,
+                outline=outline,
+                note_extras=extras,
+                view=active_view,
+                no_urls=no_urls,
+                match=clean_match,
             )
             res_doc = _read_one(store, cfg, ctx, target, opts_t)
             if not isinstance(res_doc, dict):
                 raise Error("unexpected non-dict read envelope")
             md_body, fm_lks = extras.get(str(res_doc.get("ref") or ""), (None, None))
-            rendered = render_read.format_read_text(res_doc, color=color, markdown_body=md_body, fm_links=fm_lks)
+            rendered = render_read.format_read_text(
+                res_doc, color=color, markdown_body=md_body, fm_links=fm_lks, no_urls=no_urls
+            )
             return _cap_text_bytes(rendered, max_bytes, color=color, warn=warn_raw_trunc)
         opts = _ReadOpts(
-            fmt=fmt, max_bytes=max_bytes, warn_raw_trunc=warn_raw_trunc, outline=outline, full=full, view=active_view
+            fmt=fmt,
+            max_bytes=max_bytes,
+            warn_raw_trunc=warn_raw_trunc,
+            outline=outline,
+            full=full,
+            view=active_view,
+            no_urls=no_urls,
+            match=clean_match,
         )
         return _read_one(store, cfg, ctx, target, opts)
 
@@ -407,8 +529,13 @@ def _read_targets_with_extras(
     full: bool = False,
     collect_extras: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, tuple[str, list[str]]]]:
-    targets = validate_read_many_args(raw_targets, fmt="json", max_bytes=max_bytes, outline=outline, full=full)
+    targets = validate_read_many_args(
+        raw_targets, fmt="json", max_bytes=max_bytes, outline=outline, full=full, no_urls=no_urls, match=match
+    )
+    clean_match = _validate_match_opt(match)
     cfg = config.load(store)
     active_view = config.resolve_view(cfg, view)
     extras: dict[str, tuple[str, list[str]]] | None = {} if collect_extras else None
@@ -420,6 +547,8 @@ def _read_targets_with_extras(
         full=full,
         note_extras=extras,
         view=active_view,
+        no_urls=no_urls,
+        match=clean_match,
     )
     results: list[dict[str, Any]] = []
     found_cnt = missing_cnt = 0
@@ -456,9 +585,20 @@ def read_targets(
     outline: bool = False,
     full: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> dict[str, Any]:
     """Read multiple targets in order sharing config and SQLite cache, preserving missing targets as per-item errors."""
-    batch, _ = _read_targets_with_extras(store, raw_targets, max_bytes=max_bytes, outline=outline, full=full, view=view)
+    batch, _ = _read_targets_with_extras(
+        store,
+        raw_targets,
+        max_bytes=max_bytes,
+        outline=outline,
+        full=full,
+        view=view,
+        no_urls=no_urls,
+        match=match,
+    )
     return batch
 
 
@@ -471,14 +611,25 @@ def read_targets_text(
     color: bool = False,
     outline: bool = False,
     view: str = "",
+    no_urls: bool = False,
+    match: str | None = None,
 ) -> tuple[bool, str]:
     """Read and render multiple targets for `--format text` with optional per-target `--max-bytes`."""
     batch, extras = _read_targets_with_extras(
-        store, raw_targets, max_bytes=None, outline=outline, collect_extras=True, view=view
+        store,
+        raw_targets,
+        max_bytes=None,
+        outline=outline,
+        collect_extras=True,
+        view=view,
+        no_urls=no_urls,
+        match=match,
     )
     cap = (
         (lambda txt: _cap_text_bytes(txt, max_bytes, color=color, warn=warn_raw_trunc))
         if max_bytes is not None
         else None
     )
-    return bool(batch["ok"]), render_read.format_read_batch_text(batch, color=color, cap_item=cap, note_extras=extras)
+    return bool(batch["ok"]), render_read.format_read_batch_text(
+        batch, color=color, cap_item=cap, note_extras=extras, no_urls=no_urls
+    )

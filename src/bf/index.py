@@ -67,6 +67,7 @@ class QuerySpec:
     until_key: str = ""
     links_to: tuple[str, ...] = ()
     exclude: frozenset[str] = frozenset()
+    exclude_closed_actions: bool = False
     limit: int | None = 20
 
 
@@ -499,6 +500,8 @@ def _build_search_where(spec: QuerySpec) -> tuple[list[str], list[Any]] | None:
         placeholders = ", ".join("?" for _ in excl)
         where.append(f"r.source NOT IN ({placeholders})")
         params.extend(excl)
+    if spec.exclude_closed_actions:
+        where.append("NOT (r.kind = 'note' AND r.source = 'actions' AND r.status IN ('done', 'cancelled'))")
     return where, params
 
 

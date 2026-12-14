@@ -34,6 +34,52 @@ class TestRankedSearchAndBacklinks:
         assert default_q["excluded_count"] >= 1
         assert [r["ref"] for r in all_q["items"]] == ["rss-feeds:1"]
 
+    @allure.title("Closed actions are hidden by default until scoped, status-filtered, or --all-statuses is passed")
+    def test_closed_actions_hidden_until_requested(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf query` MUST skip `actions/` notes with `status: done|cancelled` unless `-s actions`, `--status`, or `--all-statuses` is set."""
+        write_note(
+            fresh_brain,
+            "actions/open-item.md",
+            "# Open item\n\nClosedActionNeedle active.\n",
+            ntype="action",
+            status="open",
+        )
+        write_note(
+            fresh_brain,
+            "actions/done-item.md",
+            "# Done item\n\nClosedActionNeedle finished.\n",
+            ntype="action",
+            status="done",
+        )
+        write_note(
+            fresh_brain,
+            "actions/cancelled-item.md",
+            "# Cancelled item\n\nClosedActionNeedle dropped.\n",
+            ntype="action",
+            status="cancelled",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        default_refs = {r["ref"] for r in bf_cli.ok_json("query", "ClosedActionNeedle", brain=fresh_brain)["items"]}
+        assert default_refs == {"actions/open-item.md"}
+
+        scoped_refs = {
+            r["ref"] for r in bf_cli.ok_json("query", "ClosedActionNeedle", "-s", "actions", brain=fresh_brain)["items"]
+        }
+        assert scoped_refs == {"actions/open-item.md", "actions/done-item.md", "actions/cancelled-item.md"}
+
+        status_refs = {
+            r["ref"]
+            for r in bf_cli.ok_json("query", "ClosedActionNeedle", "--status", "done", brain=fresh_brain)["items"]
+        }
+        assert status_refs == {"actions/done-item.md"}
+
+        all_refs = {
+            r["ref"]
+            for r in bf_cli.ok_json("query", "ClosedActionNeedle", "--all-statuses", brain=fresh_brain)["items"]
+        }
+        assert all_refs == {"actions/open-item.md", "actions/done-item.md", "actions/cancelled-item.md"}
+
     @allure.title("Upper date bound filters dated records across FTS5 and JSONL fallback and rejects inverted ranges")
     def test_since_until_date_bounds_and_inverted_range(self, bf_cli: BfCli, fresh_brain: Path) -> None:
         """`--since`/`--until` MUST include records in `[since, until]`, exclude undated records, and exit `2` when inverted."""
@@ -144,9 +190,9 @@ class TestBoundedReadingAndOutlines:
         first = payload["headings"][0]
         assert {"level", "id", "title", "lines", "bytes"} <= set(first)
 
-    @allure.title("Compact note JSON omits derived arrays unless --full is requested")
+    @allure.title("Compact note JSON omits derived and provenance arrays unless --full is requested")
     def test_compact_note_json_vs_full(self, bf_cli: BfCli, fresh_brain: Path) -> None:
-        """Default `bf read` JSON MUST omit `headings`, `links`, `tasks`, and `sha256` unless `--full` is passed."""
+        """Default `bf read` JSON MUST omit `headings`, `links`, `tasks`, `sources`, and `sha256` unless `--full` is passed."""
         write_note(
             fresh_brain,
             "projects/rich.md",
@@ -155,14 +201,51 @@ class TestBoundedReadingAndOutlines:
             status="active",
             created="2026-10-05",
             updated="2026-10-05",
+            extra_fm="sources:\n  - resource: workspace:brief\n    via: manual\n",
         )
         bf_cli.ok("build", brain=fresh_brain)
         compact = bf_cli.ok_json("read", "projects/rich.md", brain=fresh_brain)["record"]
         full = bf_cli.ok_json("read", "projects/rich.md", "--full", brain=fresh_brain)["record"]
 
-        for field in ("headings", "links", "tasks", "sha256"):
+        for field in ("headings", "links", "tasks", "sources", "sha256"):
             assert field not in compact
             assert field in full
+
+    @allure.title("No-urls and match filter token-lean reads while preserving code, headings, and table headers")
+    def test_read_no_urls_and_match_filtering(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf read --no-urls` MUST strip link targets outside code, and `--match` MUST filter blocks with enclosing headings."""
+        write_note(
+            fresh_brain,
+            "concepts/guide.md",
+            (
+                "# Guide\n\n"
+                "## Café Pricing {#pricing}\n\n"
+                "Read [Spec](https://example.test/spec) and `keep [code](https://example.test/code)`.\n\n"
+                "| Tier | Price |\n"
+                "| :--- | :--- |\n"
+                "| Pro | $20 |\n"
+                "| Free | $0 |\n"
+            ),
+            created="2026-10-05",
+            updated="2026-10-05",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        no_url = bf_cli.ok("read", "concepts/guide.md", "-f", "text", "--no-urls", brain=fresh_brain).stdout
+        assert "Read Spec and `keep [code](https://example.test/code)`." in no_url
+        assert "https://example.test/spec" not in no_url
+
+        matched = bf_cli.ok_json("read", "concepts/guide.md", "--match", "cafe pro", brain=fresh_brain)
+        assert matched["match_count"] == 1
+        assert "## Café Pricing {#pricing}" in matched["record"]["text"]
+        assert "| Tier | Price |" in matched["record"]["text"]
+        assert "| Pro | $20 |" in matched["record"]["text"]
+        assert "| Free |" not in matched["record"]["text"]
+
+        zero = bf_cli.ok_json("read", "concepts/guide.md", "--match", "absent-needle", brain=fresh_brain)
+        assert (zero["match_count"], zero["record"]["text"]) == (0, "")
+        assert bf_cli.run("read", "concepts/guide.md", "--outline", "--no-urls", brain=fresh_brain).returncode == 2
+        assert bf_cli.run("read", "concepts/guide.md", "--outline", "--match", "pro", brain=fresh_brain).returncode == 2
 
     @allure.title("Bounded --max-bytes read preserves valid JSON envelope")
     def test_bounded_read_preserves_envelope(self, bf_cli: BfCli, fresh_brain: Path) -> None:
@@ -277,6 +360,19 @@ class TestReviewAndStatus:
         )
         write_note(
             fresh_brain,
+            "concepts/newer-hub.md",
+            "# Newer Hub\n",
+            updated="2026-11-20",
+        )
+        write_note(
+            fresh_brain,
+            "projects/prose-nav.md",
+            "# Prose Nav\n\nCasual link to [Hub](../concepts/newer-hub.md).\n",
+            ntype="project",
+            status="active",
+        )
+        write_note(
+            fresh_brain,
             "projects/future-ok.md",
             "# Future ok\n\nSee [Event](events:future-event){rel=cites}.\n",
             ntype="project",
@@ -291,6 +387,7 @@ class TestReviewAndStatus:
             stale_by_ref = {entry["ref"]: entry for entry in rev["stale"]}
             assert "newer_evidence" in stale_by_ref["projects/cited.md"]["reasons"]
             assert "projects/related.md" not in stale_by_ref
+            assert "projects/prose-nav.md" not in stale_by_ref
             assert "newer_evidence" not in stale_by_ref.get("projects/future-ok.md", {}).get("reasons", [])
             assert tree_snapshot(fresh_brain) == before
 

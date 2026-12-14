@@ -15,6 +15,7 @@ from bf.models import MAX_NOTE, NOTE_DIRS, NOTES_FILE, Error, InputError, as_inp
 from bf.storage import Store, iter_jsonl, memory_file, relative, valid_memory_sources
 
 _MAX_SCOPES = 100
+_CLOSED_ACTION_STATUSES = frozenset(("done", "cancelled"))
 
 
 def fold_ascii(value: str) -> str:
@@ -179,6 +180,13 @@ def _matches_filters(
         return False, ""
     if (spec.rtype and str(rec.get("type") or "") != spec.rtype) or (
         spec.status and str(rec.get("status") or "") != spec.status
+    ):
+        return False, ""
+    if (
+        spec.exclude_closed_actions
+        and rk == "note"
+        and rs == "actions"
+        and str(rec.get("status") or "") in _CLOSED_ACTION_STATUSES
     ):
         return False, ""
     if spec.tag and spec.tag not in (rec.get("tags") or ()):
@@ -531,6 +539,7 @@ def query(
     links_to: str = "",
     exclude: Iterable[str] = (),
     all_sources: bool = False,
+    all_statuses: bool = False,
     limit: int = 20,
     all_items: bool = False,
     view: str = "",
@@ -569,15 +578,19 @@ def query(
                 "items": [],
             }
         resolved_scopes = restricted
+        explicit_actions_scope = any(sk == "note" and ss == "actions" for sk, ss, _ in raw_resolved)
         default_excl: list[str] = []
     else:
         mem_sources = valid_memory_sources(store)
         resolved_scopes = _resolve_scopes(raw_scopes, kind, cfg, mem_sources)
+        explicit_actions_scope = any(sk == "note" and ss == "actions" for sk, ss, _ in resolved_scopes)
         _, has_broad_mem, explicit_mems = _scope_coverage(resolved_scopes)
         default_excl = []
         if cfg.search_exclude and not all_sources and has_broad_mem:
             default_excl = sorted(set(cfg.search_exclude) - explicit_mems)
             excl_set.update(default_excl)
+
+    exclude_closed_actions = not all_statuses and not status.strip() and not explicit_actions_scope and kind != "memory"
 
     _, has_broad_mem_f, explicit_mems_f = _scope_coverage(resolved_scopes)
     targeted_mems = (set(mem_sources) if has_broad_mem_f else (explicit_mems_f & set(mem_sources))) - excl_set
@@ -598,6 +611,7 @@ def query(
             until_key=until_key,
             links_to=links_to_cands,
             exclude=frozenset(excl_set),
+            exclude_closed_actions=exclude_closed_actions,
             limit=None if all_items else limit,
         )
         con, fresh_meta, stale_idx = _check_scoped_index(rctx, store, resolved_scopes, mem_sources, excl_set, cfg)

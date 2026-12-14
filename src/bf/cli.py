@@ -365,7 +365,13 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
     targets: list[str] = args.targets
     eff_fmt = args.format
     view_arg = getattr(args, "active_view", "")
-    opts: dict[str, Any] = {"max_bytes": args.max_bytes, "outline": args.outline, "full": args.full}
+    opts: dict[str, Any] = {
+        "max_bytes": args.max_bytes,
+        "outline": args.outline,
+        "full": args.full,
+        "no_urls": args.no_urls,
+        "match": args.match,
+    }
     reader.validate_read_many_args(targets, fmt=eff_fmt, **opts)
     store = config.select(brain_arg)
     if len(targets) == 1:
@@ -391,6 +397,8 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
             warn_raw_trunc=True,
             color=_use_color(args),
             outline=args.outline,
+            no_urls=args.no_urls,
+            match=args.match,
             view=view_arg,
         )
         _write_text(rendered)
@@ -431,6 +439,7 @@ def _cmd_query(args: argparse.Namespace, brain_arg: str) -> int:
         config.select(brain_arg),
         args.query,
         all_sources=args.all_sources,
+        all_statuses=args.all_statuses,
         view=getattr(args, "active_view", ""),
         **q_kw,
     )

@@ -121,6 +121,7 @@ def _register_core_commands(sub: Any) -> None:
         action="store_true",
         help="Include sources excluded via sources.<name>.search or loops.<name>.ingest.search.",
     )
+    a("--all-statuses", action="store_true", help="Include closed actions/ notes (status: done or cancelled).")
     _add_view_opt(sp)
     _add_limit(sp, "all_items", 20, "results")
     _add_format(sp, ("json", "jsonl", "text"))
@@ -146,7 +147,18 @@ def _register_core_commands(sub: Any) -> None:
     rgrp.add_argument(
         "--full",
         action="store_true",
-        help="Include full compiled note arrays (headings, links, tasks, sha256) in JSON output.",
+        help="Include full compiled note arrays (headings, links, tasks, sources, sha256) in JSON output.",
+    )
+    a(
+        "--no-urls",
+        action="store_true",
+        help="Strip inline Markdown link targets and URL autolinks (preserving code spans/fences) for token-lean reads.",
+    )
+    a(
+        "--match",
+        default=None,
+        metavar="QUERY",
+        help="Filter blocks matching QUERY terms (accent-folded, case-insensitive, keeping enclosing headings).",
     )
     a("--max-bytes", type=int, metavar="N", help="Maximum UTF-8 response size in bytes (per target in batch reads).")
     _add_view_opt(sp)

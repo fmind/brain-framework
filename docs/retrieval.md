@@ -20,7 +20,7 @@ bf review --ref projects/launch.md -f text
 ```
 
 - **`bf status`** summarizes counts, unbuilt notes, orphans, and attention loops (omitting healthy loops unless `--loops` is passed). Use `--watch` for a live dashboard or `--check` to exit `1` on attention.
-- **`bf review`** lists stale notes (newer linked evidence or past `stale_after`, ignoring `rel=related-to` and excluded incoming feeds; incoming alias matching is opt-in via `review_aliases: true`) alongside open tasks. Pass `--ref REF` to scope to named notes in O(1).
+- **`bf review`** lists stale notes (newer linked evidence — explicit `{rel=...}` links, frontmatter `links:`, or memory `<source>:<id>` links — or past `stale_after`, ignoring `rel=related-to`, unmarked inline prose note/URL links, and excluded incoming feeds; incoming alias matching is opt-in via `review_aliases: true`) alongside open tasks. Pass `--ref REF` to scope to named notes in O(1).
 
 ## 2. Search and follow backlinks (`bf query`)
 
@@ -37,13 +37,14 @@ bf query --links-to workspace:brief --format text
 bf query --kind note -s concepts -s projects --status active
 bf query --kind memory --type session --since 2026-09-01 --until 2026-10-31 --format jsonl
 
-# Include noisy bulk feeds excluded by default
+# Include noisy bulk feeds or closed actions/ notes excluded by default
 bf query "security advisory" --all-sources --format text
+bf query "launch checklist" --all-statuses --format text
 ```
 
-!!! tip "Keep noisy feeds out of routine searches"
+!!! tip "Keep noisy feeds and closed actions out of routine searches"
 
-    Set `search: exclude` directly on `sources.<name>` (for `bf ingest`-only sources) or `loops.<name>.ingest` in `bf.yaml`. Excluded sources skip FTS5 tokenization to keep `.bf/cache/index.sqlite3` lean and BM25 rankings sharp, while remaining queryable anytime via `--scope <source>`, `--all-sources`, or structured filters.
+    Set `search: exclude` directly on `sources.<name>` (for `bf ingest`-only sources) or `loops.<name>.ingest` in `bf.yaml`. Excluded sources skip FTS5 tokenization to keep `.bf/cache/index.sqlite3` lean and BM25 rankings sharp, while remaining queryable anytime via `--scope <source>`, `--all-sources`, or structured filters. Routine queries also skip closed `actions/` notes (`status: done` or `cancelled`) unless you pass `-s actions`, `--status`, or `--all-statuses`.
 
 ## 3. Read progressively (`bf read`)
 
@@ -53,8 +54,9 @@ Instead of loading a long note into your terminal or agent context, jump straigh
 # Check metadata, heading outline, and per-section line/byte sizes on unfamiliar notes
 bf read projects/launch.md --outline --format text
 
-# Load one #anchor section as lossless, sanitized Markdown (with parent status & date)
-bf read "bf:///projects/launch.md#decision" --format text
+# Load one #anchor section as token-lean Markdown (strip URLs or filter matching blocks)
+bf read "bf:///projects/launch.md#decision" --format text --no-urls
+bf read projects/launch.md --match "accessibility gate" --format text
 
 # Read raw Markdown with a byte cap
 bf read concepts/welcome.md --format raw --max-bytes 2000
@@ -65,7 +67,7 @@ bf read "projects/launch.md#decision" "workspace:brief" --format text
 bf read "bf://team-brain/concepts/policy.md#retention" --format text
 ```
 
-- **JSON vs text/raw**: default `bf read` JSON omits derived note arrays (`--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text.
+- **JSON vs text/raw**: default `bf read` JSON omits derived and provenance note arrays (`headings`, `links`, `tasks`, `sources`, `sha256`; `--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text. Pass `--no-urls` to strip inline link targets and URL autolinks while preserving headings and code spans/fences, or `--match QUERY` for accent-folded block-level filtering (keeping matching paragraphs, list items, and table rows with their enclosing headings).
 - **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call.
 - **Size hints**: unanchored `bf query -f text` hits include `~size` on notes and memories so you can read small items directly or `--outline` large notes first.
 - **Read-only views (`views:`)**: declare named allowlists of `notes:` and `sources:` under `views:` in `bf.yaml` and pass `--view NAME` (or export `BF_VIEW=NAME`) to confine `bf query`, `bf read`, `bf review`, and `bf status` strictly to that slice without writing custom wrapper scripts.

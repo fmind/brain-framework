@@ -54,6 +54,28 @@ class TestNormalizedLinks:
         if form == "prose-attr":
             assert edge["section"] == "decision"
 
+    @allure.title(
+        "Unmarked inline prose note and URL links default to lateral rel=related-to while record links stay evidence"
+    )
+    def test_unmarked_prose_non_record_links_default_to_related_to(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Unmarked inline prose links to notes and URLs MUST default to `rel=related-to` while memory record links stay unmarked."""
+        rec = json.dumps({"id": "brief", "title": "Website brief", "text": "One page."})
+        bf_cli.ok("ingest", "workspace", stdin=rec, brain=fresh_brain)
+        write_note(
+            fresh_brain,
+            "projects/nav.md",
+            "# Nav\n\nSee [Welcome](../concepts/welcome.md), [Docs](https://example.test/docs), and [Brief](workspace:brief).\n",
+            ntype="project",
+            status="active",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        notes = {row["ref"]: row for row in read_jsonl(fresh_brain / "memories" / "_notes.jsonl")}
+        by_to = {lk["to"]: lk for lk in notes["projects/nav.md"]["links"]}
+        assert by_to["concepts/welcome.md"]["meta"] == {"rel": "related-to"}
+        assert by_to["https://example.test/docs"]["meta"] == {"rel": "related-to"}
+        assert "meta" not in by_to["workspace:brief"]
+
 
 @allure.story("Link confinement and cross-brain trust boundary")
 class TestLinkConfinement:

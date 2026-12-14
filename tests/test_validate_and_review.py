@@ -462,7 +462,8 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     brain.write(
         "concepts/newer-note.md",
         b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-14\n---\n\n# Newer {#top}\n\n"
-        b"See [overdue](../projects/overdue.md), [self](#top), and [repo](https://example.com/acme/web#readme).\n",
+        b"See [overdue](../projects/overdue.md){rel=cites}, [self](#top), "
+        b"and [repo](https://example.com/acme/web#readme){rel=cites}.\n",
     )
     brain.write("memories/broken.jsonl", b"{bad\n")
     brain.write("memories/notes.jsonl", b"{}\n")
@@ -738,15 +739,16 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
         assert "concepts/older-nav.md" not in stale_by_ref
         assert "concepts/hub.md" not in stale_by_ref
 
-        # `cites`, `depends-on`, `follows`, and unmarked links still trigger `newer_evidence`.
+        # Explicit `cites`, `depends-on`, `follows`, and memory `<source>:<id>` links trigger `newer_evidence`,
+        # while unmarked inline prose note links default to lateral `related-to`.
         assert stale_by_ref["projects/cited-note.md"]["reasons"] == ["newer_evidence"]
         assert stale_by_ref["projects/cited-note.md"]["newer"] == ["concepts/hub.md", "feed:m1", "feed:m2"]
         assert stale_by_ref["projects/unmarked-note.md"]["reasons"] == ["newer_evidence"]
-        assert stale_by_ref["projects/unmarked-note.md"]["newer"] == ["concepts/hub.md", "feed:m2"]
+        assert stale_by_ref["projects/unmarked-note.md"]["newer"] == ["feed:m2"]
 
-        # `bf query --links-to` keeps returning `related-to` links in both SQLite and JSONL fallback.
+        # `bf query --links-to` keeps returning both explicit and defaulted `related-to` links in SQLite and JSONL fallback.
         hub_backlinks = {item["ref"] for item in query.query(brain, links_to="concepts/hub.md")["items"]}
-        assert "concepts/older-nav.md" in hub_backlinks
+        assert {"concepts/older-nav.md", "projects/unmarked-note.md"} <= hub_backlinks
         m1_backlinks = {item["ref"] for item in query.query(brain, links_to="feed:m1")["items"]}
         assert {"concepts/older-nav.md", "projects/cited-note.md"} <= m1_backlinks
         nav_backlinks = {item["ref"] for item in query.query(brain, links_to="concepts/older-nav.md")["items"]}
@@ -1684,7 +1686,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
             b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
             b"review_aliases: true\n"
             b"aliases: [repo:acme/a]\n---\n\n# Target A\n\n"
-            b"See [ticket](jira:T-1) and [newer](../concepts/newer.md).\n\n"
+            b"See [ticket](jira:T-1) and [newer](../concepts/newer.md){rel=depends-on}.\n\n"
             b"- [ ] Open task 1\n- [ ] Open task 2\n"
         ),
     )

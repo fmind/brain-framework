@@ -49,6 +49,14 @@ def _review_alias_ids(entry: Mapping[str, Any], brain_name: str) -> list[str]:
     ]
 
 
+def _is_related_link(lk: Mapping[str, Any]) -> bool:
+    meta = lk.get("meta")
+    rel = str(meta.get("rel") or "") if isinstance(meta, Mapping) else ""
+    if rel == "related-to":
+        return True
+    return not rel and bool(lk.get("section")) and lk.get("kind") != "record"
+
+
 def _evidence_link_targets(
     obj: Mapping[str, Any], brain_name: str, *, kinds: Collection[str] | None = None, skip_ref: str = ""
 ) -> Iterator[str]:
@@ -59,8 +67,7 @@ def _evidence_link_targets(
             continue
         if kinds is not None and lk.get("kind") not in kinds:
             continue
-        meta = lk.get("meta")
-        if isinstance(meta, Mapping) and str(meta.get("rel") or "") == "related-to":
+        if _is_related_link(lk):
             continue
         for tgt in bf_refs.link_match_targets(str(lk.get("kind") or ""), to_v, brain_name):
             if tgt != skip_ref:

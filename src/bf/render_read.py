@@ -44,15 +44,17 @@ def _dim_line(text: str, p: Palette) -> str:
     return f"  {p.dim}{text}{p.rst}"
 
 
-def _format_links_line(links: object, p: Palette, *, cap: int = 8) -> str:
+def _format_links_line(links: object, p: Palette, *, cap: int = 8, no_urls: bool = False) -> str:
     if not isinstance(links, Sequence) or isinstance(links, str) or not links:
         return ""
     targets: list[str] = []
     for item in links:
-        if isinstance(item, str) and item:
-            targets.append(printable(item))
-        elif isinstance(item, Mapping) and isinstance(to_v := item.get("to"), str) and to_v:
-            targets.append(printable(to_v))
+        raw_to = item if isinstance(item, str) else (item.get("to") if isinstance(item, Mapping) else "")
+        if not isinstance(raw_to, str) or not raw_to:
+            continue
+        if no_urls and raw_to.lower().startswith(("https://", "http://", "mailto:")):
+            continue
+        targets.append(printable(raw_to))
     if not targets:
         return ""
     extra = f" (+{len(targets) - cap} more)" if len(targets) > cap else ""
@@ -112,6 +114,13 @@ def _format_outline_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     return "\n".join(lines) + "\n"
 
 
+def _append_match_body(lines: list[str], body: str, res: Mapping[str, Any], p: Palette) -> None:
+    if body:
+        lines.extend(["", body])
+    elif match_q := res.get("match"):
+        lines.append(_dim_line(f"(no blocks matched {printable(str(match_q))!r})", p))
+
+
 def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
     p = ansi_codes(color)
     anchor = printable(str(res.get("anchor") or ""))
@@ -125,11 +134,23 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
         meta_parts.append(dt_part)
     if isinstance(h_meta := heading.get("meta"), Mapping):
         meta_parts.extend(f"{printable(str(k))}={printable(str(v))}" for k, v in h_meta.items() if v)
+    if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
+        meta_parts.append(f"matches={mc}")
     lines = [head]
     if meta_parts:
         lines.append(_dim_line("  ".join(meta_parts), p))
-    if body := strip_unsafe_text(str(res.get("text") or "")).rstrip():
-        lines.extend(["", body])
+    body = strip_unsafe_text(str(res.get("text") or "")).rstrip()
+    _append_match_body(lines, body, res, p)
+    return "\n".join(lines) + "\n"
+
+
+def _format_file_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
+    p = ansi_codes(color)
+    lines = [f"{p.cyn}{ref}{p.rst}"]
+    if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
+        lines.append(_dim_line(f"matches={mc}", p))
+    body = strip_unsafe_text(str(res.get("text") or "")).rstrip()
+    _append_match_body(lines, body, res, p)
     return "\n".join(lines) + "\n"
 
 
@@ -139,6 +160,7 @@ def format_read_text(
     color: bool = False,
     markdown_body: str | None = None,
     fm_links: Sequence[str] | None = None,
+    no_urls: bool = False,
 ) -> str:
     """Format a compact, calm human view for `bf read --format text`."""
     p = ansi_codes(color)
@@ -148,8 +170,7 @@ def format_read_text(
     if kind == "section":
         return _format_section_text(res, ref, color=color)
     if kind == "file":
-        body = strip_unsafe_text(str(res.get("text") or "")).rstrip()
-        return f"{p.cyn}{ref}{p.rst}\n\n{body}\n" if body else f"{p.cyn}{ref}{p.rst}\n"
+        return _format_file_text(res, ref, color=color)
     rec: Mapping[str, Any] = raw_rec if isinstance(raw_rec := res.get("record"), Mapping) else {}
     title = printable(str(rec.get("title") or ref))
     lines = [f"{p.bold}{title}{p.rst}  {p.cyn}{ref}{p.rst}"]
@@ -160,17 +181,19 @@ def format_read_text(
         meta_parts.append(f"tags={','.join(printable(str(t)) for t in tags)}")
     if kind == "memory":
         meta_parts.extend(_format_extra_fields(rec))
+    if res.get("match") and (mc := int(res.get("match_count") or 0)) > 0:
+        meta_parts.append(f"matches={mc}")
     if meta_parts:
         lines.append(_dim_line("  ".join(meta_parts), p))
     if desc := rec.get("description"):
         lines.append(_dim_line(printable(str(desc)), p))
-    if url := rec.get("url"):
+    if not no_urls and (url := rec.get("url")):
         lines.append(_dim_line(f"url={printable(str(url))}", p))
-    if link_line := _format_links_line(fm_links if kind == "note" else rec.get("links"), p):
+    if link_line := _format_links_line(fm_links if kind == "note" else rec.get("links"), p, no_urls=no_urls):
         lines.append(link_line)
     raw_body = markdown_body if (kind == "note" and markdown_body is not None) else rec.get("text")
-    if body := strip_unsafe_text(str(raw_body or "")).rstrip():
-        lines.extend(["", body])
+    body = strip_unsafe_text(str(raw_body or "")).rstrip()
+    _append_match_body(lines, body, res, p)
     return "\n".join(lines) + "\n"
 
 
@@ -180,6 +203,7 @@ def format_read_batch_text(
     color: bool = False,
     cap_item: Callable[[str], str] | None = None,
     note_extras: Mapping[str, tuple[str, Sequence[str]]] | None = None,
+    no_urls: bool = False,
 ) -> str:
     """Format a multi-target `bf read --format text` envelope with blank-line `---` dividers."""
     p = ansi_codes(color)
@@ -194,7 +218,7 @@ def format_read_batch_text(
                 if note_extras is not None and entry.get("kind") == "note"
                 else (None, None)
             )
-            rendered = format_read_text(entry, color=color, markdown_body=md_body, fm_links=fm_lks)
+            rendered = format_read_text(entry, color=color, markdown_body=md_body, fm_links=fm_lks, no_urls=no_urls)
             if cap_item is not None:
                 rendered = cap_item(rendered)
             chunks.append(rendered.rstrip("\n"))

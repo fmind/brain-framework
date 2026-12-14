@@ -262,8 +262,14 @@ def compile_note_for_check(
     fm_specs = _parse_frontmatter_links(path, fm.pop("links", None))
     links: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
-    for target, link_meta, sec in [*fm_specs, *raw_links]:
+    for target, link_meta, sec in fm_specs:
         parsed = refs.parse_link(path, target, brain_name, section=sec, attr_meta=link_meta)
+        refs.add_link(seen, links, parsed)
+    for target, link_meta, sec in raw_links:
+        parsed = refs.parse_link(path, target, brain_name, section=sec, attr_meta=link_meta)
+        # Unmarked inline prose links (non-record) default to lateral cross-navigation so bf review avoids cascade noise.
+        if parsed["kind"] != "record" and "rel" not in parsed["meta"]:
+            parsed["meta"] = {**parsed["meta"], "rel": "related-to"}
         refs.add_link(seen, links, parsed)
 
     comp = {
