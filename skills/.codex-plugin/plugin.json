@@ -1,0 +1,35 @@
+{
+  "name": "bf",
+  "version": "37.4.0",
+  "description": "Agent skill for Brain Framework (bf): query and author plain-file Markdown notes, inspect JSONL memories, and operate offline knowledge loops.",
+  "author": {
+    "name": "Médéric Hurier",
+    "url": "https://github.com/fmind"
+  },
+  "homepage": "https://fmind.github.io/brain-framework/",
+  "repository": "https://github.com/fmind/brain-framework",
+  "license": "MIT",
+  "keywords": [
+    "bf",
+    "brain-framework",
+    "knowledge",
+    "second-brain",
+    "agent-skills"
+  ],
+  "skills": "./",
+  "interface": {
+    "displayName": "Brain Framework",
+    "shortDescription": "Query, author, and operate a plain-file Brain Framework brain",
+    "longDescription": "Use the bf skill to orient with bf status and bf review, search Markdown notes and JSONL memories with bf query and bf read, author linked notes validated by bf build and bf check, and operate scheduled or event-driven loops.",
+    "developerName": "Médéric Hurier",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Skills"
+    ],
+    "defaultPrompt": [
+      "Check bf status and review stale notes in this brain.",
+      "Search this brain and read the relevant note sections."
+    ],
+    "websiteURL": "https://fmind.github.io/brain-framework/"
+  }
+}

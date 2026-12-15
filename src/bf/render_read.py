@@ -17,6 +17,7 @@ _MEMORY_CORE_KEYS = frozenset(
         "title",
         "type",
         "status",
+        "superseded_by",
         "created",
         "updated",
         "tags",
@@ -82,7 +83,9 @@ def _format_outline_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     title = printable(str(res.get("title") or ref))
     lines = [f"{p.bold}{title}{p.rst}  {p.cyn}{ref}{p.rst}"]
     meta_parts = [f"kind={printable(str(tk))}" for tk in (res.get("target_kind"),) if tk]
-    meta_parts.extend(f"{key}={printable(str(val))}" for key in ("type", "status") if (val := res.get(key)))
+    meta_parts.extend(
+        f"{key}={printable(str(val))}" for key in ("type", "status", "superseded_by") if (val := res.get(key))
+    )
     if dt_part := _date_meta_part(res):
         meta_parts.append(dt_part)
     total_lines = int(res.get("lines") or 0)
@@ -148,6 +151,8 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     meta_parts: list[str] = []
     if st := res.get("status"):
         meta_parts.append(f"status={printable(str(st))}")
+    if sup := res.get("superseded_by"):
+        meta_parts.append(f"superseded_by={printable(str(sup))}")
     if dt_part := _date_meta_part(res):
         meta_parts.append(dt_part)
     if isinstance(h_meta := heading.get("meta"), Mapping):
@@ -180,7 +185,9 @@ def _format_file_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
 
 
 def _record_meta_parts(res: Mapping[str, Any], rec: Mapping[str, Any], kind: str) -> list[str]:
-    meta_parts = [f"{key}={printable(str(val))}" for key in ("kind", "type", "status") if (val := rec.get(key))]
+    meta_parts = [
+        f"{key}={printable(str(val))}" for key in ("kind", "type", "status", "superseded_by") if (val := rec.get(key))
+    ]
     if dt_part := _date_meta_part(rec):
         meta_parts.append(dt_part)
     if isinstance(tags := rec.get("tags"), list) and tags:

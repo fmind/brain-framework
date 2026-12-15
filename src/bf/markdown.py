@@ -50,6 +50,7 @@ _OMIT_OPT = frozenset(
         "aliases",
         "entity",
         "stale_after",
+        "superseded_by",
         "description",
         "links",
         "headings",
@@ -215,6 +216,23 @@ def _normalize_frontmatter_fields(path: str, fm: dict[str, Any]) -> None:
         fm["stale_after"] = models.validate_stale_after(fm["stale_after"], f"{path}: stale_after")
 
 
+def _normalize_superseded_by(path: str, raw: object, brain_name: str) -> tuple[str, dict[str, Any]] | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or not (target := raw.strip()):
+        raise Error(f"{path}: superseded_by must be a non-empty note path or bf:// URI")
+    parsed = refs.parse_link(path, target, brain_name, section="", attr_meta={"rel": "superseded-by"})
+    is_valid_target = parsed["kind"] == "brain" or (
+        parsed["kind"] == "note" and note_role(str(parsed["to"])) is not None
+    )
+    if not is_valid_target:
+        raise Error(f"{path}: superseded_by must target a note under concepts/, projects/, or actions/")
+    if parsed["kind"] == "note" and parsed["to"] == path:
+        raise Error(f"{path}: superseded_by cannot point to itself")
+    norm = f"{parsed['to']}#{parsed['anchor']}" if parsed["anchor"] else str(parsed["to"])
+    return norm, parsed
+
+
 def _parse_frontmatter_links(path: str, fm_links: object) -> list[tuple[str, dict[str, str], str]]:
     if fm_links is None:
         return []
@@ -258,10 +276,15 @@ def compile_note_for_check(
     title = clean((fm_title.strip() if isinstance(fm_title, str) else "") or h1_title, f"{path}: title")
     tags = refs.normalize_tags(fm.pop("tags"), path) if "tags" in fm and fm["tags"] is not None else []
     _normalize_frontmatter_fields(path, fm)
+    superseded = _normalize_superseded_by(path, fm.pop("superseded_by", None), brain_name)
+    if superseded is not None:
+        fm["superseded_by"] = superseded[0]
 
     fm_specs = _parse_frontmatter_links(path, fm.pop("links", None))
     links: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
+    if superseded is not None:
+        refs.add_link(seen, links, superseded[1])
     for target, link_meta, sec in fm_specs:
         parsed = refs.parse_link(path, target, brain_name, section=sec, attr_meta=link_meta)
         refs.add_link(seen, links, parsed)
@@ -327,7 +350,7 @@ def compile_note_section(path: str, data: bytes, anchor: str, *, brain_name: str
     """Validate and extract `#anchor` from an authored Markdown note in a single frontmatter + AST pass."""
     comp, body, parsed_headings, _ = compile_note_for_check(path, data, brain_name=brain_name)
     sec = _section_from_parsed(path, body, parsed_headings, anchor)
-    for key in ("status", "updated", "created"):
+    for key in ("status", "superseded_by", "updated", "created"):
         if val := comp.get(key):
             sec[key] = val
     return sec
@@ -336,6 +359,7 @@ def compile_note_section(path: str, data: bytes, anchor: str, *, brain_name: str
 OUTLINE_META_KEYS = (
     "type",
     "status",
+    "superseded_by",
     "created",
     "updated",
     "stale_after",

@@ -320,6 +320,7 @@ _RECORD_PROPS: dict[str, Any] = {
     "entity": _desc(_str(4096, min_len=1), "Canonical entity URI or source:id alias."),
     "type": _desc(_str(128, min_len=1), "Domain subtype (e.g. guide, project, issue, usage)."),
     "status": _desc(_str(128, min_len=1), "Lifecycle status (e.g. draft, stable, active, open, done)."),
+    "superseded_by": _desc(_str(4096, min_len=1), "Replacement note path or bf:// URI when status is deprecated."),
     "description": _desc(_str(16384), "Short description of the note or record."),
     "ref": _desc(_str(4200, min_len=1), "Universal brain-local reference (note path or source:id)."),
     "source": _desc(_NAME_REF, "Owning source name (note dir or memories/<source>.jsonl)."),

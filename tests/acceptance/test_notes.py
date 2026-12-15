@@ -122,3 +122,121 @@ class TestHygieneWarnings:
         assert any("#oversized" in p for p in problems), problems
         assert not any("#parent" in p for p in problems), problems
         assert not any("#compact" in p for p in problems), problems
+
+
+@allure.story("Deprecation forwarding via superseded_by")
+class TestSupersededBy:
+    @allure.title("Deprecated note superseded_by normalizes, surfaces in read/query, and never cascades review")
+    def test_superseded_by_roundtrip_and_non_cascade(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`superseded_by` MUST normalize note paths, surface in `read`/`query`, index `--links-to`, and skip incoming `review` staleness."""
+        write_note(
+            fresh_brain,
+            "concepts/replacement.md",
+            "# Replacement Guide\n\n## Current {#current}\n\nActive guidance.\n",
+            updated="2026-11-01",
+        )
+        write_note(
+            fresh_brain,
+            "concepts/legacy.md",
+            "# Legacy Guide\n\n## Details {#details}\n\nRetired legacy guidance needle-alpha.\n",
+            status="deprecated",
+            updated="2026-12-10",
+            extra_fm="superseded_by: replacement.md\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        bf_cli.ok("check", "--strict", brain=fresh_brain)
+
+        with allure.step("Surface normalized superseded_by across compiled note, read, outline, section, and query"):
+            notes_rows = {row["ref"]: row for row in read_jsonl(fresh_brain / "memories" / "_notes.jsonl")}
+            assert notes_rows["concepts/legacy.md"]["superseded_by"] == "concepts/replacement.md"
+
+            note_txt = bf_cli.ok("read", "concepts/legacy.md", "-f", "text", brain=fresh_brain).stdout
+            assert "superseded_by=concepts/replacement.md" in note_txt
+
+            outline_json = bf_cli.ok_json("read", "concepts/legacy.md", "--outline", brain=fresh_brain)
+            assert outline_json["superseded_by"] == "concepts/replacement.md"
+            outline_txt = bf_cli.ok("read", "concepts/legacy.md", "--outline", "-f", "text", brain=fresh_brain).stdout
+            assert "superseded_by=concepts/replacement.md" in outline_txt
+
+            sec_json = bf_cli.ok_json("read", "concepts/legacy.md#details", brain=fresh_brain)
+            assert sec_json["superseded_by"] == "concepts/replacement.md"
+            sec_txt = bf_cli.ok("read", "concepts/legacy.md#details", "-f", "text", brain=fresh_brain).stdout
+            assert "superseded_by=concepts/replacement.md" in sec_txt
+
+            q_json = bf_cli.ok_json("query", "needle-alpha", brain=fresh_brain)
+            assert q_json["items"][0]["superseded_by"] == "concepts/replacement.md"
+            q_txt = bf_cli.ok("query", "needle-alpha", "-f", "text", brain=fresh_brain).stdout
+            assert "deprecated -> concepts/replacement.md" in q_txt
+
+            backlinks = bf_cli.ok_json("query", "--links-to", "concepts/replacement.md", brain=fresh_brain)
+            assert {it["ref"] for it in backlinks["items"]} == {"concepts/legacy.md"}
+
+        with allure.step("Ensure newer deprecated note never flags replacement stale in bf review (full and --ref)"):
+            rev_full = bf_cli.ok_json("review", brain=fresh_brain)
+            assert rev_full["stale"] == []
+            rev = bf_cli.ok_json("review", "--ref", "concepts/replacement.md", brain=fresh_brain)
+            assert rev["stale"] == []
+
+        with allure.step("Accept valid #anchor target in superseded_by and reject missing #anchor"):
+            write_note(
+                fresh_brain,
+                "concepts/legacy.md",
+                "# Legacy Guide\n\nBody.\n",
+                status="deprecated",
+                updated="2026-12-10",
+                extra_fm="superseded_by: replacement.md#current\n",
+            )
+            bf_cli.ok("build", brain=fresh_brain)
+            bf_cli.ok("check", "--strict", brain=fresh_brain)
+            notes_rows2 = {row["ref"]: row for row in read_jsonl(fresh_brain / "memories" / "_notes.jsonl")}
+            assert notes_rows2["concepts/legacy.md"]["superseded_by"] == "concepts/replacement.md#current"
+
+            write_note(
+                fresh_brain,
+                "concepts/legacy.md",
+                "# Legacy Guide\n\nBody.\n",
+                status="deprecated",
+                updated="2026-12-10",
+                extra_fm="superseded_by: replacement.md#missing-anchor\n",
+            )
+            bf_cli.ok("build", brain=fresh_brain)
+            bad_anc = bf_cli.run("check", brain=fresh_brain)
+            assert bad_anc.returncode == 1
+            assert any("missing-anchor" in p for p in bad_anc.json()["problems"])
+
+    @allure.title("superseded_by warns on non-deprecated status and fails on broken, self, or non-note targets")
+    def test_superseded_by_validation_guards(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf check` MUST warn when `superseded_by` is set on a non-deprecated note and fail on invalid or broken targets."""
+        write_note(
+            fresh_brain,
+            "concepts/live-with-fwd.md",
+            "# Live\n\nBody.\n",
+            status="stable",
+            extra_fm="superseded_by: welcome.md\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        chk = bf_cli.ok_json("check", brain=fresh_brain)
+        assert any("superseded_by" in p and "deprecated" in p for p in chk["problems"]), chk["problems"]
+        assert bf_cli.run("check", "--strict", brain=fresh_brain).returncode == 1
+
+        write_note(
+            fresh_brain,
+            "concepts/live-with-fwd.md",
+            "# Live\n\nBody.\n",
+            status="deprecated",
+            extra_fm="superseded_by: missing.md\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        broken = bf_cli.run("check", brain=fresh_brain)
+        assert broken.returncode == 1
+        assert any("concepts/missing.md" in p for p in broken.json()["problems"])
+
+        for bad_target in ("live-with-fwd.md", "https://example.com/new", "../AGENTS.md"):
+            write_note(
+                fresh_brain,
+                "concepts/live-with-fwd.md",
+                "# Live\n\nBody.\n",
+                status="deprecated",
+                extra_fm=f"superseded_by: {bad_target}\n",
+            )
+            assert bf_cli.run("build", brain=fresh_brain).returncode == 1, bad_target

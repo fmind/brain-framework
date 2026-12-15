@@ -15,12 +15,12 @@ from bf.models import NOTES_FILE, Error, InputError, ScanLimitError, now_utc
 from bf.storage import Store, iter_jsonl, memory_file, valid_memory_sources
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
-_STRUCTURAL_RELS = frozenset(("owner", "part-of", "depends-on"))
+_STRUCTURAL_RELS = frozenset(("owner", "part-of", "depends-on", "superseded-by"))
 _SQL_REC_BY_REF = "SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = ? AND ref IN "
 _SQL_INC_BY_TO = (
     "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "
     "FROM links l JOIN records r ON r.ref = l.src_ref "
-    "WHERE r.kind = ? AND l.rel NOT IN ('depends-on', 'owner', 'part-of', 'related-to') AND l.to_ref IN "
+    "WHERE r.kind = ? AND l.rel NOT IN ('depends-on', 'owner', 'part-of', 'related-to', 'superseded-by') AND l.to_ref IN "
 )
 
 

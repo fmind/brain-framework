@@ -137,6 +137,12 @@
       "minLength": 1,
       "type": "string"
     },
+    "superseded_by": {
+      "description": "Replacement note path or bf:// URI when status is deprecated.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string"
+    },
     "tags": {
       "description": "Unique tags without whitespace or slashes.",
       "items": { "maxLength": 128, "minLength": 1, "pattern": "^[^/\\\\\\s]+$", "type": "string" },

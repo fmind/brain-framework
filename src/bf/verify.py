@@ -325,6 +325,11 @@ def _warn_note_hygiene(
             "note",
             f"{ref}: warning: frontmatter uses retired 'summary' without 'description'; rename to 'description'",
         )
+    if item.get("superseded_by") and item.get("status") != "deprecated":
+        issues.warn(
+            "note",
+            f"{ref}: warning: superseded_by is only meaningful when status is 'deprecated'",
+        )
     _check_leaf_sections(ref, body, parsed_headings, opts, issues)
 
 

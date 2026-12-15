@@ -109,6 +109,7 @@ def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", sc
     opt = {
         "type": rec.get("type"),
         "status": rec.get("status"),
+        "superseded_by": rec.get("superseded_by"),
         "updated": rec.get("updated") or rec.get("created"),
         "score": score,
         "description": desc,

@@ -48,6 +48,7 @@ description: Open standards governing agent protocols and tool integrations.
 ```
 
 - **Freshness tracking**: `updated` (or `created` if omitted) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp. Incoming `entity:`/`aliases:` matching is opt-in: set `review_aliases: true` only on notes that should flag `newer_evidence` from incoming alias mentions.
+- **Deprecation forwarding (`superseded_by`)**: When retiring or moving a note, keep the file with `status: deprecated` and set `superseded_by` to the replacement note path or `bf://` URI. `bf build` normalizes it and registers a `rel=superseded-by` link, `bf check` validates the target (warning if `status` is not `deprecated`), and `bf query`/`bf read` surface the forwarding target without cascading `bf review` staleness onto the replacement.
 - **Custom metadata**: Any extra frontmatter fields you add pass straight into the compiled JSONL record so you can filter or query them with `jq` and DuckDB.
 
 !!! note "Reserved computed keys"
@@ -91,7 +92,7 @@ Attach relationship metadata in three interchangeable ways:
 Relationship metadata also controls `bf review` staleness tracking:
 
 - **Evidence links (explicit `{rel=cites}`, `{rel=evidence}`, `{rel=follows}`, unmarked frontmatter `links:`, or memory `<source>:<id>` links)**: `bf review` flags `newer_evidence` in both directions whenever a linked note or record has a newer timestamp.
-- **Structural links (`rel=owner`, `rel=part-of`, `rel=depends-on`)**: one-way (outgoing only) in `bf review`. Updating an upstream dependency, parent umbrella, or owner can flag the referencing note, while incoming structural edges from newer child, owned, or dependent notes do not mark the referenced target hub stale. `bf query --links-to` and `bf check` still index and validate them.
+- **Structural links (`rel=owner`, `rel=part-of`, `rel=depends-on`, `rel=superseded-by`)**: one-way (outgoing only) in `bf review`. Updating an upstream dependency, parent umbrella, or owner can flag the referencing note, while incoming structural edges from newer child, owned, dependent, or deprecated notes do not mark the referenced target hub stale. `bf query --links-to` and `bf check` still index and validate them.
 - **Cross-navigation (`rel=related-to`, or unmarked inline prose links to notes/URLs)**: unmarked inline prose links to notes and URLs default to `rel=related-to` at build time; `bf query --links-to` and `bf check` still index and validate them, while `bf review` skips them in both directions so routine navigation links do not cascade `newer_evidence` staleness.
 
 ## Optional domain schemas

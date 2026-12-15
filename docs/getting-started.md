@@ -165,8 +165,9 @@ curl -fsSL --create-dirs -o ~/.agents/skills/bf/SKILL.md \
 curl -fsSL --create-dirs -o ~/.agents/skills/bf/references/loops.md \
   "https://raw.githubusercontent.com/fmind/brain-framework/refs/tags/${BF_TAG}/skills/bf/references/loops.md"
 
-# Or install via the skills CLI
+# Or install via the skills CLI or native harness plugin commands
 npx skills add fmind/brain-framework --skill bf
+agy plugin install https://github.com/fmind/brain-framework
 ```
 
 ## Next steps

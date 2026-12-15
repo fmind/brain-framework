@@ -287,7 +287,10 @@ def format_query_text(res: dict[str, Any], *, color: bool = False) -> str:
             title = printable(str(it.get("title") or ""))
             snip = printable(str(it.get("snippet") or it.get("description") or ""))
             anc = f"#{printable(str(it['anchor']))}" if it.get("anchor") else ""
-            badge_parts = [x for x in (printable(str(it["status"])) if it.get("status") else "", _short_date(it)) if x]
+            status_s = printable(str(it["status"])) if it.get("status") else ""
+            if sup := it.get("superseded_by"):
+                status_s = f"{status_s} -> {printable(str(sup))}" if status_s else f"-> {printable(str(sup))}"
+            badge_parts = [x for x in (status_s, _short_date(it)) if x]
             if not anc and isinstance(sz := it.get("bytes"), int) and sz > 0:
                 badge_parts.append(f"~{fmt_bytes(sz)}")
             badge = f"  {p.dim}[{', '.join(badge_parts)}]{p.rst}" if badge_parts else ""
