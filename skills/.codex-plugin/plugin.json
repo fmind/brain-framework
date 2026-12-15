@@ -1,6 +1,6 @@
 {
   "name": "bf",
-  "version": "37.4.0",
+  "version": "37.5.0",
   "description": "Agent skill for Brain Framework (bf): query and author plain-file Markdown notes, inspect JSONL memories, and operate offline knowledge loops.",
   "author": {
     "name": "Médéric Hurier",

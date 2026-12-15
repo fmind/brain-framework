@@ -2,6 +2,13 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v37.5.0](https://github.com/fmind/brain-framework/releases/tag/v37.5.0) - 2026-12-15
+
+### Added
+
+- **Deprecation forwarding (`superseded_by`)**: authored notes now support an optional `superseded_by` frontmatter target (relative note path, brain-root path, or `bf://` URI, with optional `#anchor`) validated against authored note paths, normalized and indexed as an outgoing-only `rel=superseded-by` link (so retiring a note never flags its replacement stale in `bf review`), warned by `bf check` when set without `status: deprecated`, and surfaced across `bf query` (`[deprecated -> <target>, ...]`) and `bf read` (full note, `--outline`, and `#anchor` sections).
+- **Native AI harness plugin manifests**: added `.antigravity-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `skills/.claude-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and `skills/.codex-plugin/plugin.json` for direct plugin installation of `/bf`, plus deterministic conflict-resolution guidance in `skills/bf/SKILL.md`.
+
 ## [v37.4.0](https://github.com/fmind/brain-framework/releases/tag/v37.4.0) - 2026-12-14
 
 ### Added
