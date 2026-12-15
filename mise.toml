@@ -12,7 +12,7 @@ lychee = "0.24.2"
 python = "3.14.10"
 shellcheck = "0.11.0"
 typos = "1.52.2"
-"aqua:astral-sh/uv" = "0.13.10"
+uv = "0.13.10"
 
 [settings]
 aqua.cosign = true
