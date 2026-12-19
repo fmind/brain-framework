@@ -240,3 +240,102 @@ class TestSupersededBy:
                 extra_fm=f"superseded_by: {bad_target}\n",
             )
             assert bf_cli.run("build", brain=fresh_brain).returncode == 1, bad_target
+
+
+@allure.story("OKF v0.3 metadata, provenance, and trust tiers")
+class TestOkfV03Metadata:
+    @allure.title("resource, sources, generated, verified, and natural slugs work end-to-end")
+    def test_okf_v03_fields_and_trust_tiers(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """OKF v0.3 `resource`, `sources`, `generated`, `verified`, `license`, and `/` paths integrate with check/query/review."""
+        write_note(
+            fresh_brain,
+            "concepts/spec.md",
+            "# Spec\n\n## Current\n\nNatural heading slug.\n\n## Custom Label {#custom-id}\n\nAlias anchor.\n",
+            updated="2026-11-01",
+            extra_fm="license: CC-BY-4.0\n",
+        )
+        write_note(
+            fresh_brain,
+            "concepts/human-verified.md",
+            "# Human Verified\n\nBody.\n",
+            updated="2026-11-10",
+            extra_fm=(
+                "resource: /evals/smoke.py\n"
+                "generated:\n  by: agent/coder\n  at: 2026-11-10T10:00:00Z\n"
+                "verified:\n  - by: human:alice\n    at: 2026-11-10T12:00:00Z\n"
+                "sources:\n"
+                "  - id: core-spec\n"
+                "    resource: /concepts/spec.md#current\n"
+                "    last_modified: 2026-11-12T00:00:00Z\n"
+            ),
+        )
+        write_note(
+            fresh_brain,
+            "concepts/machine-verified.md",
+            "# Machine Verified\n\nBody.\n",
+            updated="2026-11-10",
+            extra_fm=(
+                "generated:\n  by: process:nightly\n  at: 2026-11-10T10:00:00Z\n"
+                "verified:\n  - by: process:ci\n    at: 2026-11-11T00:00:00Z\n"
+            ),
+        )
+        write_note(
+            fresh_brain,
+            "concepts/stale-verification.md",
+            "# Stale Verification\n\nBody.\n",
+            extra_fm=(
+                "generated:\n  by: agent/coder\n  at: 2026-11-15T10:00:00Z\n"
+                "verified:\n  - by: human:alice\n    at: 2026-11-10T12:00:00Z\n"
+            ),
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        bf_cli.ok("check", "--strict", brain=fresh_brain)
+
+        assert (
+            bf_cli.ok_json("read", "concepts/human-verified.md", "--outline", brain=fresh_brain)["trust"]
+            == "human-reviewed"
+        )
+        assert (
+            bf_cli.ok_json("read", "concepts/machine-verified.md", "--outline", brain=fresh_brain)["trust"]
+            == "machine-confirmed"
+        )
+        assert (
+            bf_cli.ok_json("read", "concepts/stale-verification.md", "--outline", brain=fresh_brain)["trust"]
+            == "unverified"
+        )
+        assert "Natural heading slug." in bf_cli.ok_json("read", "concepts/spec.md#current", brain=fresh_brain)["text"]
+        assert "Alias anchor." in bf_cli.ok_json("read", "concepts/spec.md#custom-id", brain=fresh_brain)["text"]
+
+        bl = bf_cli.ok_json("query", "--links-to", "concepts/spec.md", brain=fresh_brain)
+        assert "concepts/human-verified.md" in {it["ref"] for it in bl["items"]}
+        since_hits = bf_cli.ok_json("query", "--kind", "note", "--since", "2026-11-14", brain=fresh_brain)
+        assert "concepts/stale-verification.md" in {it["ref"] for it in since_hits["items"]}
+
+        rev = bf_cli.ok_json("review", brain=fresh_brain)
+        stale_by_ref = {it["ref"]: it for it in rev["stale"]}
+        assert "core-spec" in stale_by_ref["concepts/human-verified.md"]["newer"]
+
+        write_note(
+            fresh_brain,
+            "concepts/bad-resource.md",
+            "# Bad Resource\n",
+            extra_fm="resource: /missing-file.txt\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        assert bf_cli.run("check", brain=fresh_brain).returncode == 1
+
+    @allure.title("superseded_by accepts OKF leading-slash bundle-root path")
+    def test_superseded_by_accepts_leading_slash_path(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`superseded_by` MUST accept OKF v0.3 leading-slash paths like `/concepts/replacement.md#current`."""
+        write_note(fresh_brain, "concepts/replacement.md", "# Replacement\n\n## Current\n\nActive.\n")
+        write_note(
+            fresh_brain,
+            "concepts/old.md",
+            "# Old\n",
+            status="deprecated",
+            extra_fm="superseded_by: /concepts/replacement.md#current\n",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+        bf_cli.ok("check", "--strict", brain=fresh_brain)
+        ol = bf_cli.ok_json("read", "concepts/old.md", "--outline", brain=fresh_brain)
+        assert ol["superseded_by"] == "concepts/replacement.md#current"

@@ -6,7 +6,7 @@ import errno
 import json
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -217,7 +217,8 @@ def unbuilt_note_dirs(
 
 
 def _schema_fingerprint(store: Store, cfg: config.Config) -> str:
-    parts: list[str] = [__version__, cfg.name, ",".join(DEFAULT_NOTES)]
+    sibs = ",".join(f"{k}={v}" for k, v in sorted(cfg.brains.items()))
+    parts: list[str] = [__version__, cfg.name, ",".join(DEFAULT_NOTES), f"brains:{sibs}"]
     for path in (f"schemas/{f}.json" for f in DEFAULT_NOTES):
         try:
             parts.append(f"{path}:{digest(store.read(path, models.MAX_SCHEMA))}")
@@ -262,6 +263,7 @@ def _compile_one_note(
     problems: list[str],
     *,
     can_reuse: bool,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> None:
     try:
         raw = store.read(path, models.MAX_NOTE)
@@ -271,7 +273,7 @@ def _compile_one_note(
             acc.note_count += 1
             acc.reused += 1
             return
-        compiled = markdown.compile_note(path, raw, brain_name=cfg.name)
+        compiled = markdown.compile_note(path, raw, brain_name=cfg.name, sibling_roots=sibling_roots)
         note_errs = schemas.validate_core_record(compiled, path)
         if user_val is not None:
             note_errs.extend(schemas.validate_instance(user_val, compiled, path))
@@ -373,6 +375,7 @@ def build(store: Store, *, dry_run: bool = False, now: datetime | None = None) -
             problems.append(str(err))
 
     cur_sig = _schema_fingerprint(store, cfg)
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
     index_warning = ""
     with nullcontext() if dry_run else writer(store, wait=30.0, name=index.CORPUS_LOCK):
         _, notes_stale, stored_sig = index.index_freshness(
@@ -388,7 +391,9 @@ def build(store: Store, *, dry_run: bool = False, now: datetime | None = None) -
                 _preserve_failed_folder(store, acc, folder, folder_paths)
                 continue
             for path in folder_paths:
-                _compile_one_note(store, cfg, acc, path, dir_vals.get(folder), problems, can_reuse=can_reuse)
+                _compile_one_note(
+                    store, cfg, acc, path, dir_vals.get(folder), problems, can_reuse=can_reuse, sibling_roots=sib_roots
+                )
 
         removed = sum(1 for ref in acc.existing if ref not in acc.desired)
         if not dry_run:

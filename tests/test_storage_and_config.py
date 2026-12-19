@@ -840,7 +840,7 @@ def test_cron_edge_cases_wrap_around_and_config_errors(tmp_path: Path) -> None:
 
     with pytest.raises(Error, match="valid URL"):
         refs.validate_url("https://[bad")
-    with pytest.raises(Error, match="invalid bf:// URI"):
+    with pytest.raises(Error, match="bf:// URIs are not supported"):
         refs.parse_link("concepts/x.md", "bf://[bad/concepts/a.md", "x")
 
     assert cron.resolve_tz("UTC") is UTC

@@ -31,7 +31,7 @@ Wait+Screen@10s /__M1__/
 Type@0ms `printf '%s\n' '{"id":"brief","title":"Website brief","type":"doc","text":"Visitors need one clear product page before signup.","created":"2026-11-10T09:00:00Z","updated":"2026-11-10T09:00:00Z"}' | bf ingest workspace >/dev/null && printf '__M''2__\n'`
 Enter
 Wait+Screen@10s /__M2__/
-Type@0ms `printf '%s\n' '---' 'type: project' 'status: active' 'created: 2026-11-12' 'updated: 2026-11-15' 'tags: [launch, web]' 'description: Launch a single-page product site.' '---' '' '# Launch site' '' '## Decision {#decision owner=product}' '' 'Ship one product page ([brief](workspace:brief){rel=cites}).' '' '- [ ] Draft hero copy.' > projects/launch.md && clear && printf '__M''3__\n'`
+Type@0ms `printf '%s\n' '---' 'type: project' 'status: active' 'created: 2026-11-12' 'updated: 2026-11-15' 'tags: [launch, web]' 'description: Launch a single-page product site.' '---' '' '# Launch site' '' '## Decision {#decision owner=product}' '' 'Ship one product page ([brief](workspace:brief)).' '' '- [ ] Draft hero copy.' > projects/launch.md && clear && printf '__M''3__\n'`
 Enter
 Wait+Screen@10s /__M3__/
 Type@0ms `printf '%s\n' '#!/usr/bin/env python3' 'import json' 'print(json.dumps({"id": "gh-42", "title": "Launch checklist", "type": "issue", "created": "2026-11-20T10:00:00Z"}))' > sensors/github-issues.py && chmod +x sensors/github-issues.py && printf '__M''4__\n'`

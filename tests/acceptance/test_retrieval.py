@@ -448,16 +448,17 @@ class TestReviewAndStatus:
         write_note(
             fresh_brain,
             "projects/cited.md",
-            "# Cited\n\nSee [Evidence](events:fresh-cite){rel=cites}.\n",
+            "# Cited\n\nSee [Evidence](events:fresh-cite).\n",
             ntype="project",
             status="active",
         )
         write_note(
             fresh_brain,
             "projects/related.md",
-            "# Related\n\nSee [Related](events:fresh-cite){rel=related-to}.\n",
+            "# Related\n\nSummary.\n",
             ntype="project",
             status="active",
+            extra_fm="links:\n  - { to: 'events:fresh-cite', rel: related-to }\n",
         )
         write_note(
             fresh_brain,
@@ -475,7 +476,7 @@ class TestReviewAndStatus:
         write_note(
             fresh_brain,
             "projects/future-ok.md",
-            "# Future ok\n\nSee [Event](events:future-event){rel=cites}.\n",
+            "# Future ok\n\nSee [Event](events:future-event).\n",
             ntype="project",
             status="active",
             updated=today,
@@ -515,7 +516,7 @@ class TestReviewAndStatus:
             ntype="project",
             status="active",
             updated="2026-11-20",
-            extra_fm="links:\n  - bf:///concepts/team-hub.md?rel=owner\n",
+            extra_fm="links:\n  - { to: '/concepts/team-hub.md', rel: owner }\n",
         )
         write_note(
             fresh_brain,
@@ -524,7 +525,7 @@ class TestReviewAndStatus:
             ntype="project",
             status="active",
             updated="2026-11-20",
-            extra_fm="links:\n  - bf:///concepts/umbrella.md?rel=part-of\n",
+            extra_fm="links:\n  - { to: '/concepts/umbrella.md', rel: part-of }\n",
         )
         write_note(
             fresh_brain,
@@ -533,7 +534,7 @@ class TestReviewAndStatus:
             ntype="project",
             status="active",
             updated="2026-11-20",
-            extra_fm="links:\n  - bf:///concepts/platform.md?rel=depends-on\n",
+            extra_fm="links:\n  - { to: '/concepts/platform.md', rel: depends-on }\n",
         )
         write_note(
             fresh_brain,
@@ -542,7 +543,7 @@ class TestReviewAndStatus:
             ntype="project",
             status="active",
             updated="2026-11-20",
-            extra_fm="links:\n  - bf:///concepts/audit-target.md?rel=evidence\n",
+            extra_fm="links:\n  - { to: '/concepts/audit-target.md', rel: evidence }\n",
         )
         write_note(
             fresh_brain,
@@ -551,7 +552,7 @@ class TestReviewAndStatus:
             ntype="project",
             status="active",
             updated="2026-11-10",
-            extra_fm="links:\n  - bf:///concepts/upstream-api.md?rel=depends-on\n",
+            extra_fm="links:\n  - { to: '/concepts/upstream-api.md', rel: depends-on }\n",
         )
         bf_cli.ok("build", brain=fresh_brain)
         assert bf_cli.ok_json("check", "--strict", brain=fresh_brain)["ok"] is True
@@ -643,7 +644,7 @@ class TestReviewAndStatus:
                         "text": "Chatter",
                         "created": "2026-11-20T10:00:00Z",
                         "updated": "2026-11-20T10:00:00Z",
-                        "links": ["bf:///projects/tracked.md"],
+                        "links": ["/projects/tracked.md"],
                     }
                 ]
             ),
@@ -726,3 +727,79 @@ class TestDisposableFts5Cache:
             assert q["count"] >= 1
             assert st["index_stale"] is True
             assert tree_snapshot(fresh_brain) == before
+
+
+@allure.story("Token-lean progressive reads (--meta, --shallow, normalized --links)")
+class TestTokenLeanReads:
+    @allure.title("bf read --meta, --shallow, and normalized --links support progressive token-lean inspection")
+    def test_meta_shallow_and_normalized_links(self, bf_cli: BfCli, fresh_brain: Path, tmp_path: Path) -> None:
+        """`--meta` returns frontmatter only, `--shallow` stops at child headings, and `--links` resolves relative paths."""
+        sib = tmp_path / "sib-lean"
+        bf_cli.ok("init", str(sib), "--name", "sib-lean")
+        write_note(sib, "concepts/ext.md", "# Ext\n\n## Rule\n\nExternal rule.\n")
+        bf_cli.ok("build", brain=sib)
+        rel_sib = Path("..") / sib.name
+        write_bf_yaml(fresh_brain, f"brains:\n  sib-lean: {sib}\n")
+
+        write_note(
+            fresh_brain,
+            "concepts/guide.md",
+            "# Guide\n\nOverview.\n\n## Parent\n\nParent intro line.\n\n### Child One\n\nChild detail.\n\n### Child Two\n\nMore detail.\n",
+            updated="2026-12-01",
+            extra_fm=(
+                "x-owner: platform\n"
+                "ok: spoofed\n"
+                "generated:\n  by: agent/bot\n  at: 2026-12-01T08:00:00Z\n"
+                "verified:\n  - by: human:bob\n    at: 2026-12-02T08:00:00Z\n"
+            ),
+        )
+        write_note(
+            fresh_brain,
+            "projects/hub.md",
+            f"# Hub\n\nSee [Guide](../concepts/guide.md#parent), [Local](#here), [Ext](../{rel_sib}/concepts/ext.md#rule), and [Web](https://example.test/doc).\n\n## Here\n\nBody.\n",
+            ntype="project",
+            status="active",
+        )
+        bf_cli.ok("build", brain=fresh_brain)
+
+        with allure.step("Read metadata only with --meta"):
+            meta = bf_cli.ok_json("read", "concepts/guide.md", "--meta", brain=fresh_brain)
+            assert meta["ok"] is True
+            assert meta["kind"] == "meta"
+            assert meta["target_kind"] == "note"
+            assert meta["metadata"]["x-owner"] == "platform"
+            assert meta["metadata"]["trust"] == "human-reviewed"
+            assert "text" not in meta
+            assert "headings" not in meta
+            meta_txt = bf_cli.ok("read", "concepts/guide.md", "--meta", "-f", "text", brain=fresh_brain).stdout
+            assert "trust=human-reviewed" in meta_txt
+            assert "x-owner=platform" in meta_txt
+            assert bf_cli.run("read", "concepts/guide.md#parent", "--meta", brain=fresh_brain).returncode == 2
+            assert bf_cli.run("read", "concepts/guide.md", "--meta", "-f", "raw", brain=fresh_brain).returncode == 2
+
+        with allure.step("Read parent section shallowly without child subheading bodies"):
+            sh = bf_cli.ok_json("read", "concepts/guide.md#parent", "--shallow", brain=fresh_brain)
+            assert sh["shallow"] is True
+            assert "Parent intro line." in sh["text"]
+            assert "Child detail." not in sh["text"]
+            assert [h["id"] for h in sh["subheadings"]] == ["child-one", "child-two"]
+            sh_txt = bf_cli.ok("read", "concepts/guide.md#parent", "--shallow", "-f", "text", brain=fresh_brain).stdout
+            assert "#child-one" in sh_txt
+            assert "Child detail." not in sh_txt
+
+            sh_note = bf_cli.ok_json("read", "concepts/guide.md", "--shallow", brain=fresh_brain)
+            assert sh_note["shallow"] is True
+            assert "Overview." in sh_note["record"]["text"]
+            assert "Parent intro line." not in sh_note["record"]["text"]
+            assert [h["id"] for h in sh_note["subheadings"]] == ["parent", "child-one", "child-two"]
+
+        with allure.step("Normalize relative links returned by --links so they pass straight to bf read"):
+            links = bf_cli.ok_json("read", "projects/hub.md", "--links", "all", brain=fresh_brain)["links"]
+            assert links == {
+                "1": "concepts/guide.md#parent",
+                "2": "projects/hub.md#here",
+                "3": f"{rel_sib}/concepts/ext.md#rule",
+                "4": "https://example.test/doc",
+            }
+            for target_id in ("1", "2", "3"):
+                bf_cli.ok_json("read", links[target_id], brain=fresh_brain)

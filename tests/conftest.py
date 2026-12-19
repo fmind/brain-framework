@@ -186,7 +186,7 @@ def brain(tmp_path: Path) -> Store:
                     "text": "The team chose offline JSONL retrieval.",
                     "created": "2026-08-31T12:00:00Z",
                     "updated": "2026-08-31T12:00:00Z",
-                    "links": ["bf:///projects/offline.md"],
+                    "links": ["/projects/offline.md"],
                 },
                 {
                     "id": "lunch",
@@ -202,7 +202,7 @@ def brain(tmp_path: Path) -> Store:
         "projects/offline.md",
         b"---\ntype: project\nstatus: active\ncreated: 2026-09-01\nupdated: 2026-09-01\ntags: [retention]\n---\n\n"
         b"# Offline retrieval\n\n"
-        b"Keep stored reads offline. Decided in [the meeting](meetings:decision-1){rel=cites}.\n"
+        b"Keep stored reads offline. Decided in [the meeting](meetings:decision-1).\n"
         b"{: #summary confidence=high}\n\n"
         b"## Decision {#decision owner=alice}\n\n"
         b"Provider retention cannot guarantee historical evidence, so the team keeps durable JSONL records.\n\n"

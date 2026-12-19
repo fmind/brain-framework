@@ -75,24 +75,25 @@ def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_ht
         b"owner: platform\n"
         b"tags: [mcp, ai, 2026, mcp]\n"
         b"links:\n"
-        b"  - bf:///projects/launch.md\n"
-        b"  - bf:///projects/launch.md\n"
+        b"  - /projects/launch.md\n"
+        b"  - /projects/launch.md\n"
         b"  - to: github:acme/agent-protocol#1\n"
         b"    meta:\n"
         b"      rel: implements\n"
         b"  - to: https://github.com/example/agent-protocol\n"
-        b"    meta:\n"
-        b"      rel: depends-on\n"
+        b"    rel: depends-on\n"
         b"  - to: urn:gcp:folder:123456789\n"
         b"    meta:\n"
         b"      rel: part-of\n"
+        b"  - to: aaif.md#mcp\n"
+        b"    rel: depends-on\n"
         b"sources:\n"
         b"  - resource: jira:WEB-1\n"
         b"---\n\n"
         b"# Agent Protocol\n\n"
         b"Lead claim for R&D (`a < b && c > d`) with a footnote[^1], "
-        b"[inline link](aaif.md#mcp){rel=depends-on}, "
-        b"and [duplicate](../concepts/aaif.md#mcp){rel=depends-on}.\n\n"
+        b"[inline link](aaif.md#mcp), "
+        b"and [duplicate](../concepts/aaif.md#mcp).\n\n"
         b"<div>Raw HTML block with A &amp; B</div>\n\n"
         b"## [MCP](https://modelcontextprotocol.io) {#mcp .protocol update-date=2026-11-15 creator=Anthropic}\n\n"
         b"| Name | Value |\n"
@@ -107,7 +108,7 @@ def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_ht
         b"  {: #t1 due=2026-12-01}\n"
         b"- [x] Finished task\n\n"
         b"> - [ ] Quoted checkbox is not a note task\n\n"
-        b"[^1]: Footnote citing [evidence](demo:retention){rel=cites}.\n"
+        b"[^1]: Footnote citing [evidence](demo:retention).\n"
     )
     compiled = markdown.compile_note("concepts/protocol.md", raw, brain_name="demo-brain")
     assert "id" not in compiled
@@ -134,7 +135,7 @@ def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_ht
 
     links = {(lnk["to"], lnk.get("anchor", "")): lnk for lnk in compiled["links"]}
     assert links[("projects/launch.md", "")]["kind"] == "note"
-    assert ("jira:WEB-1", "") not in links
+    assert links[("jira:WEB-1", "")]["meta"] == {"rel": "cites"}
     assert links[("github:acme/agent-protocol", "1")]["meta"] == {"rel": "implements"}
     assert links[("https://github.com/example/agent-protocol", "")] == {
         "to": "https://github.com/example/agent-protocol",
@@ -150,13 +151,19 @@ def test_compile_note_extracts_frontmatter_headings_links_tasks_and_unescapes_ht
         "to": "concepts/aaif.md",
         "kind": "note",
         "anchor": "mcp",
-        "meta": {"rel": "depends-on"},
+        "meta": {"rel": "related-to"},
         "section": "agent-protocol",
     }
+    assert any(
+        lnk["to"] == "concepts/aaif.md"
+        and lnk.get("anchor") == "mcp"
+        and lnk.get("meta") == {"rel": "depends-on"}
+        and not lnk.get("section")
+        for lnk in compiled["links"]
+    )
     assert links[("demo:retention", "")] == {
         "to": "demo:retention",
         "kind": "record",
-        "meta": {"rel": "cites"},
         "section": "agent-protocol",
     }
     assert compiled["tasks"] == [
@@ -213,12 +220,14 @@ def test_compile_note_supports_task_and_link_attr_meta() -> None:
         b"type: guide\n"
         b"status: stable\n"
         b"links:\n"
-        b"  - to: bf:///concepts/prior.md\n"
+        b"  - to: /concepts/prior.md\n"
         b"    meta:\n"
         b"      rel: supersedes\n"
+        b"  - to: demo:retention\n"
+        b"    rel: cites\n"
         b"---\n\n"
         b"# Attrs Note\n\n"
-        b"See [evidence](demo:retention){rel=cites}.\n\n"
+        b"See [evidence](demo:retention).\n\n"
         b"- [ ] Ship release.\n"
         b"  {: priority=p0}\n"
     )
@@ -229,7 +238,8 @@ def test_compile_note_supports_task_and_link_attr_meta() -> None:
     ]
     assert compiled["links"] == [
         {"to": "concepts/prior.md", "kind": "note", "meta": {"rel": "supersedes"}},
-        {"to": "demo:retention", "kind": "record", "meta": {"rel": "cites"}, "section": "attrs-note"},
+        {"to": "demo:retention", "kind": "record", "meta": {"rel": "cites"}},
+        {"to": "demo:retention", "kind": "record", "section": "attrs-note"},
     ]
     assert markdown.anchor_ids("concepts/dprint.md", raw) == {"attrs-note"}
     assert markdown.compiled_anchors(compiled) == {"attrs-note"}
@@ -288,8 +298,20 @@ def test_compile_note_fallbacks_and_custom_user_metadata() -> None:
             "frontmatter links must be a list",
         ),
         ("concepts/badrecfm.md", b"---\nlinks: [concepts:welcome]\n---\n# Hi\n", "invalid record reference"),
-        ("concepts/badprosebf.md", b"# Hi\n\nSee [bad](bf:///concepts:welcome).\n", "invalid record reference"),
-        ("concepts/badrecid.md", b"# Hi\n\nSee [bad](bf:///jira:).\n", "invalid record reference"),
+        ("concepts/badprosebf.md", b"# Hi\n\nSee [bad](bf:///concepts:welcome).\n", "bf:// URIs are not supported"),
+        (
+            "concepts/badinlineattr.md",
+            b"# Hi\n\nSee [x](../concepts/welcome.md){rel=cites}.\n",
+            "inline link attributes",
+        ),
+        (
+            "concepts/badrelconflict.md",
+            b"---\nlinks:\n  - to: /concepts/a.md\n    rel: cites\n    meta:\n      rel: owner\n---\n# Hi\n",
+            "conflicting",
+        ),
+        ("concepts/badslashprose.md", b"# Hi\n\nSee [x](/concepts/welcome.md).\n", "relative paths"),
+        ("concepts/badrootprose.md", b"# Hi\n\nSee [x](concepts/welcome.md).\n", "relative paths"),
+        ("concepts/badrecid.md", b"# Hi\n\nSee [bad](jira:).\n", "invalid record reference"),
         (
             "concepts/badhttpsfrag.md",
             b"# Hi\n\nSee [bad](doc:HTTPS://example.com/spec#).\n",
@@ -312,30 +334,50 @@ def test_parse_link_variants_and_rejections() -> None:
     act = refs.parse_link("projects/web.md", "../actions/2026-11-15_go", "my-brain")
     assert act["to"] == "actions/2026-11-15_go"
 
-    bf_concept = refs.parse_link("projects/web.md", "bf:///concepts/aaif.md#mcp", "my-brain", attr_meta={"rel": "uses"})
-    assert bf_concept == {
+    sib_roots = {"team-brain": "../team-brain", "my-brain": "../self-alias"}
+    slash_concept = refs.parse_link(
+        "projects/web.md", "/concepts/aaif.md#mcp", "my-brain", attr_meta={"rel": "uses"}, sibling_roots=sib_roots
+    )
+    assert slash_concept == {
         "to": "concepts/aaif.md",
         "kind": "note",
         "anchor": "mcp",
         "meta": {"rel": "uses"},
         "section": "",
     }
-    with pytest.raises(Error, match="bf:///concepts/"):
-        refs.parse_link("projects/web.md", "bf://concepts/aaif.md", "my-brain")
-    with pytest.raises(Error, match="bf:///memories/"):
-        refs.parse_link("projects/web.md", "bf://memories/jira.jsonl", "my-brain")
-
-    extless = refs.parse_link("projects/web.md", "bf:///concepts/aaif#mcp", "my-brain")
+    extless = refs.parse_link("projects/web.md", "/concepts/aaif#mcp", "my-brain")
     assert (extless["to"], extless["kind"], extless["anchor"]) == ("concepts/aaif", "note", "mcp")
 
-    bf_self_rec = refs.parse_link("projects/web.md", "bf://my-brain/jira:WEB-1", "my-brain")
-    assert (bf_self_rec["to"], bf_self_rec["kind"]) == ("jira:WEB-1", "record")
-
-    bf_other = refs.parse_link("projects/web.md", "bf://team-brain/actions/2026-11-15_sync/index.md#done", "my-brain")
-    assert (bf_other["to"], bf_other["kind"], bf_other["anchor"]) == (
-        "bf://team-brain/actions/2026-11-15_sync/index.md",
+    rel_other = refs.parse_link(
+        "projects/web.md",
+        "../../team-brain/actions/2026-11-15_sync/index.md#done",
+        "my-brain",
+        sibling_roots=sib_roots,
+    )
+    assert (rel_other["to"], rel_other["kind"], rel_other["anchor"]) == (
+        "team-brain/actions/2026-11-15_sync/index.md",
         "brain",
         "done",
+    )
+    rel_self = refs.parse_link(
+        "projects/web.md",
+        "../../self-alias/concepts/aaif.md",
+        "my-brain",
+        sibling_roots=sib_roots,
+    )
+    assert (rel_self["to"], rel_self["kind"], rel_self["anchor"]) == ("concepts/aaif.md", "note", "")
+
+    cli_other = refs.parse_link(
+        "target",
+        "team-brain/concepts/shared.md#top",
+        "my-brain",
+        relative_base=False,
+        sibling_roots={"team-brain": "../team-brain"},
+    )
+    assert (cli_other["to"], cli_other["kind"], cli_other["anchor"]) == (
+        "team-brain/concepts/shared.md",
+        "brain",
+        "top",
     )
 
     urn_url = refs.parse_link("projects/web.md", "urn:ietf:rfc:3986", "my-brain", require_uri=True)
@@ -354,20 +396,20 @@ def test_parse_link_variants_and_rejections() -> None:
 
     repo_link = refs.parse_link("projects/web.md", "../README.md#operations", "my-brain")
     assert (repo_link["to"], repo_link["kind"], repo_link["anchor"]) == ("README.md", "note", "operations")
-    yaml_link = refs.parse_link("projects/web.md", "bf:///bf.yaml", "my-brain", require_uri=True)
+    yaml_link = refs.parse_link("projects/web.md", "/bf.yaml", "my-brain", require_uri=True)
     assert (yaml_link["to"], yaml_link["kind"]) == ("bf.yaml", "note")
 
     assert not refs.is_allowed_note_path("concepts")
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/Logs/a.jsonl", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team-brain/Memories/a.jsonl", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "team-brain/Logs/a.jsonl", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "team-brain/Memories/a.jsonl", "anchor": ""})
 
     for tracked_dotfile, expected_to in (
         ("../.env.example", ".env.example"),
         ("../.vale.ini", ".vale.ini"),
         ("../.agents/skills/demo.md", ".agents/skills/demo.md"),
         ("../.github/workflows/ci.yml", ".github/workflows/ci.yml"),
-        ("bf:///.env.example", ".env.example"),
-        ("bf:///.agents/README.md", ".agents/README.md"),
+        ("/.env.example", ".env.example"),
+        ("/.agents/README.md", ".agents/README.md"),
     ):
         parsed_dot = refs.parse_link("projects/web.md", tracked_dotfile, "my-brain")
         assert (parsed_dot["to"], parsed_dot["kind"]) == (expected_to, "note")
@@ -375,12 +417,9 @@ def test_parse_link_variants_and_rejections() -> None:
     for bad_target, match in (
         ("https://example.com/" + "a" * 8200, "exceeds 8192"),
         ("concepts/bi\u202edi.md", "invisible"),
-        ("bf://my-brain/concepts/%E2%80%AE.md", "invisible"),
         ("concepts/%00bad.md", "control characters"),
         ("concepts/%0abad.md", "control characters"),
         ("concepts/%20bad.md", "invalid Markdown link target"),
-        ("bf:///concepts/%20bad.md", "expected bf:///path"),
-        ("bf://%00bad/concepts/x.md", "control characters"),
         ("../.env", "non-private brain file"),
         ("../.env.local", "non-private brain file"),
         ("../.env.prod", "non-private brain file"),
@@ -391,43 +430,37 @@ def test_parse_link_variants_and_rejections() -> None:
         ("../.ssh/id_ed25519", "non-private brain file"),
         ("../.tls.key", "non-private brain file"),
         ("../logs/events.jsonl", "non-private brain file"),
-        ("bf:///logs/events.jsonl", "non-private brain file"),
-        ("bf:///.env", "non-private brain file"),
+        ("/logs/events.jsonl", "non-private brain file"),
+        ("/.env", "non-private brain file"),
         ("../memories/gmail.jsonl", "non-private brain file"),
         ("../Memories/gmail.jsonl", "non-private brain file"),
-        ("bf:///memories/gmail.jsonl", "non-private brain file"),
-        ("bf://team-brain/.env", "invalid path in bf://"),
-        ("bf://team-brain/.env.example", "invalid path in bf://"),
-        ("bf://team-brain/logs/events.jsonl", "private or runtime paths"),
-        ("bf://team-brain/Logs/events.jsonl", "private or runtime paths"),
-        ("bf://team-brain/Memories/mail.jsonl", "private or runtime paths"),
+        ("/memories/gmail.jsonl", "non-private brain file"),
+        ("bf://concepts/aaif.md", "bf:// URIs are not supported"),
+        ("bf:///concepts/aaif.md", "bf:// URIs are not supported"),
+        ("bf://team-brain/concepts/a.md", "bf:// URIs are not supported"),
+        ("bf:concepts/x.md", "bf:// URIs are not supported"),
         ("javascript:alert(1)", "unsupported link scheme"),
-        ("bf:concepts/x.md", "invalid bf:// URI"),
-        ("bf://my-brain/concepts/x.md#", "empty # fragment"),
-        ("bf://my-brain/concepts/../secret.md", "invalid path in bf://"),
         ("BAD+SCHEME:123", "invalid record reference"),
         ("jira: has space", "invalid record reference"),
         ("jira:WEB-1#", "invalid record reference"),
         ("concepts/has space.md", "invalid Markdown link target"),
         ("concepts/x.md#", "trailing #"),
         ("concepts/%FF.md", "invalid UTF-8 percent-encoding"),
-        ("/etc/passwd", "invalid relative or brain-root link path"),
-        ("concepts//x.md", "invalid relative or brain-root link path"),
+        ("/../etc/passwd", "must not contain . or .."),
+        ("//etc/passwd", "invalid"),
+        ("concepts//x.md", "invalid"),
         ("concepts/../x.md", "must not contain . or .."),
         ("../../escape.md", "leaves the brain"),
-        ("concepts/x.md?", "invalid link query"),
-        ("bf:///concepts/x.md?", "invalid link query"),
-        ("concepts/x.md?bad", "invalid link query"),
-        ("concepts/x.md?rel=", "must be nonempty"),
-        ("concepts/x.md?1bad=", "unique identifiers"),
-        ("concepts/x.md?1bad=a", "unique identifiers"),
-        ("concepts/x.md?rel=a&rel=b", "unique identifiers"),
-        ("concepts/x.md?rel=a&rel=", "unique identifiers"),
-        ("concepts/%20bad.md?rel=a", "invalid Markdown link target"),
-        ("jira:?rel=a", "record id must be nonempty"),
+        ("concepts/x.md?", "query parameters"),
+        ("/concepts/x.md?rel=cites", "query parameters"),
+        ("jira:WEB-1?rel=blocks", "query parameters"),
+        ("jira:?rel=a", "query parameters"),
     ):
         with pytest.raises(Error, match=match):
             refs.parse_link("projects/web.md", bad_target, "my-brain")
+
+    with pytest.raises(Error, match="relative paths instead of leading '/'"):
+        refs.parse_link("projects/web.md", "/etc/passwd", "my-brain", allow_root_slash=False)
 
     with pytest.raises(Error, match="control characters"):
         refs.parse_link("projects/web.md", "concepts/x.md", "my-brain", section="bad\nsec")
@@ -435,41 +468,35 @@ def test_parse_link_variants_and_rejections() -> None:
         refs.parse_link("projects/web.md", "concepts/x.md", "my-brain", section="bad\u202esec")
     with pytest.raises(Error, match="invalid link attribute"):
         refs.parse_link("projects/web.md", "concepts/x.md", "my-brain", attr_meta={"1bad": "v"})
-    with pytest.raises(Error, match="conflicting link attribute"):
-        refs.parse_link("projects/web.md", "concepts/x.md?rel=a", "my-brain", attr_meta={"rel": "b"})
     with pytest.raises(Error, match="fragment-only link"):
         refs.parse_link("projects/web.md", "#only-frag", "my-brain", relative_base=False)
-
-    q_note = refs.parse_link("projects/web.md", "bf:///projects/fmind-dev.md?rel=related-to#sec", "my-brain")
-    assert q_note == {
-        "to": "projects/fmind-dev.md",
-        "kind": "note",
-        "anchor": "sec",
-        "meta": {"rel": "related-to"},
-        "section": "",
-    }
-    q_rel = refs.parse_link("projects/web.md", "../concepts/a.md?rel=cites&weight=high", "my-brain")
-    assert q_rel["to"] == "concepts/a.md"
-    assert q_rel["meta"] == {"rel": "cites", "weight": "high"}
-    q_rec = refs.parse_link("projects/web.md", "jira:WEB-1?rel=blocks", "my-brain")
-    assert q_rec["to"] == "jira:WEB-1"
-    assert q_rec["meta"] == {"rel": "blocks"}
     with pytest.raises(Error, match="cross-brain links target sibling notes only"):
-        refs.parse_link("projects/web.md", "bf://team/jira:WEB-2?rel=depends-on", "my-brain")
+        refs.parse_link(
+            "projects/web.md",
+            "../../team-brain/actions/act/inputs/secret.txt",
+            "my-brain",
+            sibling_roots=sib_roots,
+        )
+    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
+        refs.parse_link(
+            "projects/web.md",
+            "../../team-brain/memories/mail.jsonl",
+            "my-brain",
+            sibling_roots=sib_roots,
+        )
+    with pytest.raises(Error, match="prose links must use relative paths"):
+        refs.parse_link("projects/web.md", "/concepts/x.md", "my-brain", allow_root_slash=False)
+    with pytest.raises(Error, match="prose links must use relative paths"):
+        refs.parse_link("projects/web.md", "concepts/x.md", "my-brain", allow_brain_root_unprefixed=False)
+
     q_url_rec = refs.parse_link("projects/web.md", "web:https://example.com/p?a=1&b=2", "my-brain")
     assert q_url_rec["to"] == "web:https://example.com/p?a=1&b=2"
     assert q_url_rec["meta"] == {}
-    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
-        refs.parse_link("projects/web.md", "bf://team/web:https://example.com/p?a=1", "my-brain")
-    with pytest.raises(Error, match="cross-brain links target sibling notes only"):
-        refs.parse_link("projects/web.md", "bf://team/actions/act/inputs/secret.txt", "my-brain")
-    q_merge = refs.parse_link("projects/web.md", "concepts/a.md?rel=cites", "my-brain", attr_meta={"owner": "alice"})
-    assert q_merge["meta"] == {"rel": "cites", "owner": "alice"}
     assert refs.record_link_problem({"kind": "note", "to": "concepts/a.md?rel=cites", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team/concepts/a.md?rel=cites", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "team/concepts/a.md?rel=cites", "anchor": ""})
     assert refs.record_link_problem({"kind": "record", "to": "jira:WEB-1?rel=cites", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team/jira:WEB-1?rel=cites", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://team/actions/a/inputs/x.txt", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "team/jira:WEB-1", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "team/actions/a/inputs/x.txt", "anchor": ""})
 
 
 def test_anchor_ids_handles_frontmatter_and_rejects_bad_files() -> None:
@@ -497,20 +524,20 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
         b"  - to: jira:WEB-1\n"
         b"    meta:\n"
         b"      rel: tracks\n"
-        b"  - bf://work/concepts/shared.md\n"
+        b"  - ../../work/concepts/shared.md\n"
         b"---\n\n"
         b"# Unified\n\n"
-        b"See [same](bf:///concepts/other.md#sec), [rec](jira:WEB-3){rel=cites}, "
+        b"See [same](other.md#sec), [rec](jira:WEB-3), "
         b"[urlrec](doc:HTTPS://example.com/spec#v2).\n"
     )
-    compiled = markdown.compile_note("concepts/unified.md", raw, brain_name="demo")
+    compiled = markdown.compile_note("concepts/unified.md", raw, brain_name="demo", sibling_roots={"work": "../work"})
     assert schemas.validate_core_record(compiled, "concepts/unified.md") == []
     val = schemas.compile_schema(schemas.RECORD_SCHEMA, "record.json")
     assert schemas.validate_instance(val, compiled, "concepts/unified.md") == []
     assert {(lnk["kind"], lnk["to"], lnk.get("anchor", "")) for lnk in compiled["links"]} == {
         ("note", "projects/launch.md", ""),
         ("record", "jira:WEB-1", ""),
-        ("brain", "bf://work/concepts/shared.md", ""),
+        ("brain", "work/concepts/shared.md", ""),
         ("note", "concepts/other.md", "sec"),
         ("record", "jira:WEB-3", ""),
         ("record", "doc:HTTPS://example.com/spec", "v2"),
@@ -520,21 +547,18 @@ def test_universal_ref_links_schema_and_lazy_imports() -> None:
     assert not refs.is_record_ref("concepts:welcome")
     assert not refs.is_record_ref("jira:bad id")
     assert refs.record_link_problem({"kind": "record", "to": "jira:WEB-1"}) == ""
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://work/concepts/shared.md"}) == ""
-    assert "must target a sibling note" in refs.record_link_problem({"kind": "brain", "to": "bf://work/jira:WEB-1"})
+    assert refs.record_link_problem({"kind": "brain", "to": "work/concepts/shared.md"}) == ""
+    assert "must target a sibling note" in refs.record_link_problem({"kind": "brain", "to": "work/jira:WEB-1"})
     assert "must use <source>:<id>" in refs.record_link_problem({"kind": "record", "to": "concepts:welcome"})
     assert "#anchor" in refs.record_link_problem({"kind": "record", "to": "jira:WEB-1", "anchor": "frag"})
     assert "must target a sibling note" in refs.record_link_problem(
-        {"kind": "brain", "to": "bf://work/jira:WEB-1", "anchor": "frag"}
+        {"kind": "brain", "to": "work/jira:WEB-1", "anchor": "frag"}
     )
 
     pct_ref = "local-docs:docs/My%20Report.pdf"
     assert refs.parse_link("concepts/a.md", pct_ref, "b")["to"] == pct_ref
-    pct_bf = refs.parse_link("concepts/a.md", f"bf:///{pct_ref}", "b", attr_meta={"rel": "cites"})
-    assert (pct_bf["to"], pct_bf["meta"]) == (pct_ref, {"rel": "cites"})
     http_ref = "web:https://example.com/p?a=1&b=2"
     assert refs.parse_link("concepts/a.md", http_ref, "b")["to"] == http_ref
-    assert refs.parse_link("concepts/a.md", f"bf:///{http_ref}", "b")["to"] == http_ref
 
 
 def test_url_whitespace_footnote_nested_list_and_html_comment_section() -> None:
@@ -591,6 +615,8 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
         (b"---\ncreated: 123\n---\n# T\n", "ISO date"),
         (b"---\nurl: 123\n---\n# T\n", "url must be a string"),
         (b"---\nlinks:\n  - to: concepts/a.md\n    meta: {k: 1}\n---\n# T\n", "frontmatter links"),
+        (b"---\nentity: bf:///concepts/a.md\n---\n# T\n", "bf:// URIs are not supported"),
+        (b"---\naliases: [bf:///repo:demo]\n---\n# T\n", "bf:// URIs are not supported"),
     ):
         with pytest.raises(Error, match=err_re):
             markdown.compile_note("concepts/bad.md", bad_md, brain_name="b")
@@ -610,7 +636,7 @@ def test_markdown_inline_html_images_footnotes_and_bundle_detection(tmp_path: Pa
     t0 = time.monotonic()
     evil_html = ("# ReDoS\n\n" + ("<!-- " * 4000) + "\n\n<div>\na" + ("<" * 10000) + "\n</div>\n").encode()
     assert markdown.compile_note("concepts/redos.md", evil_html, brain_name="b")["title"] == "ReDoS"
-    evil_attr = b"# AttrReDoS\n\n[a](concepts/b.md){" + (b" " * 5000) + b"x\n"
+    evil_attr = b"# AttrReDoS\n\n[a](b.md){" + (b" " * 5000) + b"x\n"
     assert markdown.compile_note("concepts/attr_redos.md", evil_attr, brain_name="b")["title"] == "AttrReDoS"
     assert models.redact_secrets("secret_" * 20_000) == "secret_" * 20_000
     red_kv = models.redact_secrets("my_api_key=" + "val" * 4 + " auth_token=" + "abc" * 4)

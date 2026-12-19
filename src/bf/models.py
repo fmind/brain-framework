@@ -9,7 +9,7 @@ import re
 import signal
 import threading
 import unicodedata
-from collections.abc import Callable, Collection, Generator, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime
 from typing import Any, Literal, overload
@@ -509,6 +509,44 @@ def ts_key(raw: str, *, start_of_day: bool = False) -> str:
         if dt.tzinfo is not None:
             return dt.astimezone(UTC).isoformat(timespec="microseconds")
     return raw
+
+
+def effective_record_ts(rec: Mapping[str, Any]) -> str:
+    """Return the effective modification date/timestamp: `updated` -> `generated.at` -> `created`."""
+    if isinstance(upd := rec.get("updated"), str) and upd:
+        return upd
+    gen = rec.get("generated")
+    if isinstance(gen, Mapping) and isinstance(gen_at := gen.get("at"), str) and gen_at:
+        return gen_at
+    if isinstance(cr := rec.get("created"), str) and cr:
+        return cr
+    return ""
+
+
+def _verified_tier(entry: object, base_key: str) -> int:
+    if not isinstance(entry, Mapping):
+        return 0
+    by, at = entry.get("by"), entry.get("at")
+    if not (isinstance(by, str) and by and isinstance(at, str) and at):
+        return 0
+    if base_key and ts_key(at) < base_key:
+        return 0
+    return 2 if (by.startswith("human:") and len(by) > 6) else 1
+
+
+def derive_okf_trust(rec: Mapping[str, Any]) -> str:
+    """Derive the OKF v0.3 trust tier (`human-reviewed`, `machine-confirmed`, `unverified`, or `''`)."""
+    if rec.get("generated") is None and rec.get("verified") is None:
+        return ""
+    gen = rec.get("generated")
+    gen_at = gen.get("at") if isinstance(gen, Mapping) and isinstance(gen.get("at"), str) else ""
+    upd = rec.get("updated") if isinstance(rec.get("updated"), str) else ""
+    cr = rec.get("created") if isinstance(rec.get("created"), str) else ""
+    candidates = [ts_key(t, start_of_day=True) for t in (gen_at, upd) if t]
+    base_key = max(candidates) if candidates else (ts_key(cr, start_of_day=True) if cr else "")
+    verified = rec.get("verified")
+    best = max((_verified_tier(it, base_key) for it in verified), default=0) if isinstance(verified, list) else 0
+    return ("unverified", "machine-confirmed", "human-reviewed")[best]
 
 
 def parse_iso_utc(raw: str) -> datetime | None:

@@ -126,19 +126,24 @@ def _register_core_commands(sub: Any) -> None:
     _add_limit(sp, "all_items", 20, "results")
     _add_format(sp, ("json", "jsonl", "text"))
 
-    read_h = "Read notes, #anchor sections, source:id records, aliases, or bf:// URIs (read-only)."
+    read_h = "Read notes, #anchor sections, source:id records, aliases, or declared sibling notes (read-only)."
     sp = _add_cmd(sub, "read", read_h, epilog="Example: bf read concepts/welcome.md --outline -f text")
     a = sp.add_argument
     a(
         "targets",
         nargs="+",
         metavar="TARGET",
-        help="Note path, note#anchor, source:id, alias, or bf:// URI (one or more).",
+        help="Note path, note#anchor, source:id, alias, or declared sibling path (one or more).",
     )
     _add_format(
         sp, ("json", "raw", "text"), help_text="Output format: json (default), raw UTF-8 text (single target), or text."
     )
     rgrp = sp.add_mutually_exclusive_group()
+    rgrp.add_argument(
+        "--meta",
+        action="store_true",
+        help="Return frontmatter/record metadata and byte size only (no body text or heading AST).",
+    )
     rgrp.add_argument(
         "--outline",
         action="store_true",
@@ -148,6 +153,11 @@ def _register_core_commands(sub: Any) -> None:
         "--full",
         action="store_true",
         help="Include full compiled note arrays (headings, links, tasks, sources, sha256) in JSON output.",
+    )
+    a(
+        "--shallow",
+        action="store_true",
+        help="Stop note or #anchor read at child subheadings and list skipped subheadings with sizes.",
     )
     a(
         "--no-urls",

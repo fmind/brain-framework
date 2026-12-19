@@ -94,7 +94,7 @@ def _check_anchor(ctx: _LinkContext, target: Store, brain_key: str, rel: str, an
             ctx.issues.err("link", f"{origin}: {err if isinstance(err, Error) else f'{rel}: unreadable file'}")
             return
     if anc not in ctx.anchors[key]:
-        tgt = f"cross-brain anchor bf://{brain_key}/{rel}#{anc}" if brain_key else f"anchor #{anc} in {rel}"
+        tgt = f"cross-brain anchor {brain_key}/{rel}#{anc}" if brain_key else f"anchor #{anc} in {rel}"
         ctx.issues.err("link", f"{origin}: missing {tgt}")
 
 
@@ -121,19 +121,19 @@ def _preload_note_record_refs(
 
 
 def _check_brain_link(ctx: _LinkContext, to: str, anc: str, origin: str) -> None:
-    sib_name, _, rest = to.removeprefix("bf://").partition("/")
+    sib_name, _, rest = to.partition("/")
     ctx.referenced_sibs.add(sib_name)
     if (sib := _resolve_sibling(ctx, sib_name, origin)) is None:
         return
     if not refs.is_cross_brain_note_path(rest):
         ctx.issues.err(
             "link",
-            f"{origin}: cross-brain link bf://{sib_name}/{rest} must target a sibling note under concepts/, projects/, or actions/",
+            f"{origin}: cross-brain link {sib_name}/{rest} must target a sibling note under concepts/, projects/, or actions/",
         )
         return
     target_rel = rest if sib.exists(rest) else next((c for c in refs.note_candidates(rest) if sib.exists(c)), "")
     if not target_rel or not refs.is_cross_brain_note_path(target_rel):
-        ctx.issues.err("link", f"{origin}: broken cross-brain link bf://{sib_name}/{rest}")
+        ctx.issues.err("link", f"{origin}: broken cross-brain link {sib_name}/{rest}")
     elif anc:
         _check_anchor(ctx, sib, sib_name, target_rel, anc, origin)
 

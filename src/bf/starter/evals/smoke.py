@@ -33,8 +33,8 @@ def test_welcome_section_is_readable() -> None:
     res = _bf("read", "concepts/welcome.md#conventions")
     assert res["kind"] == "section"
     text = str(res.get("text", ""))
-    assert "{rel=" in text
-    assert "?rel=" in text
+    assert "rel: follows" in text
+    assert "/concepts/welcome.md#conventions" in text
 
 
 if __name__ == "__main__":

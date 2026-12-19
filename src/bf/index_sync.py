@@ -235,7 +235,7 @@ def _prepare_chunk_rows(
         next_rid += 1
         rec_source = str(obj.get("source") or "") if forced_kind == "note" else bucket_key
         tags_text = " ".join(str(t) for t in (obj.get("tags") or ()) if isinstance(t, str))
-        sort_ts = models.ts_key(str(obj.get("updated") or obj.get("created") or ""))
+        sort_ts = models.ts_key(models.effective_record_ts(obj))
         raw_aliases = refs.record_aliases(obj)
         alias_set: set[str] = set()
         for raw_al in raw_aliases:

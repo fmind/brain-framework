@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from bf.models import printable, strip_unsafe_text
+from bf.models import derive_okf_trust, printable, strip_unsafe_text
 from bf.render_text import Palette, ansi_codes, fmt_bytes
 
 _MEMORY_CORE_KEYS = frozenset(
@@ -36,9 +36,82 @@ _MEMORY_CORE_KEYS = frozenset(
 def _date_meta_part(mapping: Mapping[str, Any]) -> str:
     if upd := mapping.get("updated"):
         return f"updated={printable(str(upd))}"
+    gen = mapping.get("generated")
+    if isinstance(gen, Mapping) and (gen_at := gen.get("at")):
+        return f"generated={printable(str(gen_at))}"
+    if isinstance(gen, str) and gen:
+        return f"generated={printable(gen)}"
     if cr := mapping.get("created"):
         return f"created={printable(str(cr))}"
     return ""
+
+
+def _append_subheadings(lines: list[str], subheadings: object, p: Palette) -> None:
+    if not isinstance(subheadings, Sequence) or isinstance(subheadings, str) or not subheadings:
+        return
+    h_lines: list[str] = []
+    for h in subheadings:
+        if not isinstance(h, Mapping):
+            continue
+        lvl = max(1, int(h.get("level") or 1))
+        hid = printable(str(h.get("id") or ""))
+        htitle = printable(str(h.get("title") or ""))
+        hlines = int(h.get("lines") or 0)
+        hbytes = fmt_bytes(int(h.get("bytes") or 0))
+        h_lines.append(
+            f"{'  ' * max(0, lvl - 1)}{p.dim}H{lvl}{p.rst}  {p.cyn}#{hid}{p.rst}  {htitle}  {p.dim}({hlines}L, {hbytes}){p.rst}"
+        )
+    if h_lines:
+        lines.extend(["", *h_lines])
+
+
+def _format_meta_text(res: Mapping[str, Any], ref: str, *, color: bool) -> str:
+    p = ansi_codes(color)
+    meta: Mapping[str, Any] = raw_m if isinstance(raw_m := res.get("metadata"), Mapping) else {}
+    title = printable(str(res.get("title") or ref))
+    lines = [f"{p.bold}{title}{p.rst}  {p.cyn}{ref}{p.rst}"]
+    parts = [f"kind={printable(str(tk))}" for tk in (res.get("target_kind"),) if tk]
+    parts.extend(f"{k}={printable(str(v))}" for k in ("type", "status", "trust", "superseded_by") if (v := meta.get(k)))
+    if dt := _date_meta_part(meta):
+        parts.append(dt)
+    parts.append(f"bytes={fmt_bytes(int(res.get('bytes') or 0))}")
+    if lc := int(meta.get("frontmatter_links_count") or meta.get("links_count") or 0):
+        parts.append(f"links={lc}")
+    if sc := int(meta.get("sources_count") or 0):
+        parts.append(f"sources={sc}")
+    lines.append(_dim_line("  ".join(parts), p))
+    if desc := meta.get("description"):
+        lines.append(_dim_line(printable(str(desc)), p))
+    if resource := meta.get("resource"):
+        lines.append(_dim_line(f"resource={printable(str(resource))}", p))
+    if isinstance(tags := meta.get("tags"), list) and tags:
+        lines.append(_dim_line(f"tags={','.join(printable(str(t)) for t in tags)}", p))
+    skip = frozenset(
+        (
+            "type",
+            "status",
+            "trust",
+            "superseded_by",
+            "updated",
+            "created",
+            "generated",
+            "verified",
+            "description",
+            "resource",
+            "tags",
+            "frontmatter_links_count",
+            "links_count",
+            "sources_count",
+        )
+    )
+    extra = [
+        f"{printable(str(k))}={printable(str(v))[:80]}"
+        for k, v in meta.items()
+        if k not in skip and isinstance(v, (str, int, float, bool)) and v != ""
+    ]
+    if extra:
+        lines.append(_dim_line("  ".join(extra[:8]), p))
+    return "\n".join(lines) + "\n"
 
 
 def _dim_line(text: str, p: Palette) -> str:
@@ -84,7 +157,7 @@ def _format_outline_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     lines = [f"{p.bold}{title}{p.rst}  {p.cyn}{ref}{p.rst}"]
     meta_parts = [f"kind={printable(str(tk))}" for tk in (res.get("target_kind"),) if tk]
     meta_parts.extend(
-        f"{key}={printable(str(val))}" for key in ("type", "status", "superseded_by") if (val := res.get(key))
+        f"{key}={printable(str(val))}" for key in ("type", "status", "trust", "superseded_by") if (val := res.get(key))
     )
     if dt_part := _date_meta_part(res):
         meta_parts.append(dt_part)
@@ -95,6 +168,8 @@ def _format_outline_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     if open_n := int(res.get("open_tasks") or 0):
         meta_parts.append(f"open_tasks={open_n:,}")
     lines.append(_dim_line("  ".join(meta_parts), p))
+    if resource := res.get("resource"):
+        lines.append(_dim_line(f"resource={printable(str(resource))}", p))
     if isinstance(tags := res.get("tags"), list) and tags:
         lines.append(_dim_line(f"tags={','.join(printable(str(t)) for t in tags)}", p))
     if desc := res.get("description"):
@@ -151,6 +226,8 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
     meta_parts: list[str] = []
     if st := res.get("status"):
         meta_parts.append(f"status={printable(str(st))}")
+    if tr := res.get("trust"):
+        meta_parts.append(f"trust={printable(str(tr))}")
     if sup := res.get("superseded_by"):
         meta_parts.append(f"superseded_by={printable(str(sup))}")
     if dt_part := _date_meta_part(res):
@@ -166,6 +243,7 @@ def _format_section_text(res: Mapping[str, Any], ref: str, *, color: bool) -> st
         lines.append(_dim_line("  ".join(meta_parts), p))
     body = strip_unsafe_text(str(res.get("text") or "")).rstrip()
     _append_match_body(lines, body, res, p)
+    _append_subheadings(lines, res.get("subheadings"), p)
     return "\n".join(lines) + "\n"
 
 
@@ -188,6 +266,8 @@ def _record_meta_parts(res: Mapping[str, Any], rec: Mapping[str, Any], kind: str
     meta_parts = [
         f"{key}={printable(str(val))}" for key in ("kind", "type", "status", "superseded_by") if (val := rec.get(key))
     ]
+    if trust := derive_okf_trust(rec):
+        meta_parts.append(f"trust={trust}")
     if dt_part := _date_meta_part(rec):
         meta_parts.append(dt_part)
     if isinstance(tags := rec.get("tags"), list) and tags:
@@ -213,6 +293,8 @@ def format_read_text(
     """Format a compact, calm human view for `bf read --format text`."""
     p = ansi_codes(color)
     kind, ref = str(res.get("kind") or ""), printable(str(res.get("ref") or ""))
+    if kind == "meta":
+        return _format_meta_text(res, ref, color=color)
     if kind == "outline":
         return _format_outline_text(res, ref, color=color)
     if isinstance(res.get("links"), Mapping):
@@ -231,11 +313,14 @@ def format_read_text(
         lines.append(_dim_line(printable(str(desc)), p))
     if not hide_urls and (url := rec.get("url")):
         lines.append(_dim_line(f"url={printable(str(url))}", p))
+    if resource := rec.get("resource"):
+        lines.append(_dim_line(f"resource={printable(str(resource))}", p))
     if link_line := _format_links_line(fm_links if kind == "note" else rec.get("links"), p, no_urls=hide_urls):
         lines.append(link_line)
     raw_body = markdown_body if (kind == "note" and markdown_body is not None) else rec.get("text")
     body = strip_unsafe_text(str(raw_body or "")).rstrip()
     _append_match_body(lines, body, res, p)
+    _append_subheadings(lines, res.get("subheadings"), p)
     return "\n".join(lines) + "\n"
 
 

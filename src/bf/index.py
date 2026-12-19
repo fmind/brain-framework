@@ -25,7 +25,7 @@ from bf.storage import Store, fstat_regular, memory_file, open_regular, pread_ex
 CACHE_PARTS = (".bf", "cache")
 INDEX_NAME = "index.sqlite3"
 CORPUS_LOCK = "corpus.lock"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SQL_CHUNK_SIZE = 500
 DB_SIDECARS = ("", "-journal", "-wal", "-shm")
 NOTE_BOOST = 2.5

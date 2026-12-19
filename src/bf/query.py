@@ -110,7 +110,7 @@ def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", sc
         "type": rec.get("type"),
         "status": rec.get("status"),
         "superseded_by": rec.get("superseded_by"),
-        "updated": rec.get("updated") or rec.get("created"),
+        "updated": models.effective_record_ts(rec),
         "score": score,
         "description": desc,
         "snippet": snippet if snippet != desc else "",
@@ -192,7 +192,7 @@ def _matches_filters(
         return False, ""
     if spec.tag and spec.tag not in (rec.get("tags") or ()):
         return False, ""
-    sort_ts = models.ts_key(str(rec.get("updated") or rec.get("created") or ""))
+    sort_ts = models.ts_key(models.effective_record_ts(rec))
     if (spec.since_key and sort_ts < spec.since_key) or (spec.until_key and (not sort_ts or sort_ts > spec.until_key)):
         return False, ""
     if links_to_set and not any(
@@ -333,7 +333,12 @@ def _normalize_links_to(store: Store, cfg: config.Config, raw: str, ctx: reader_
     )
     if note_cand:
         with suppress(Error, OSError):
-            target_rec = markdown.compile_note(note_cand, store.read(note_cand, MAX_NOTE), brain_name=cfg.name)
+            target_rec = markdown.compile_note(
+                note_cand,
+                store.read(note_cand, MAX_NOTE),
+                brain_name=cfg.name,
+                sibling_roots=config.sibling_rel_roots(store.root, cfg.brains),
+            )
     elif (found_rec := reader_io.lookup_direct_record(store, bare, _ctx=ctx)) is not None:
         target_rec = found_rec[1]
     if target_rec is None and (al_hit := reader_io.find_by_alias(store, bare, _ctx=ctx)) is not None:

@@ -140,7 +140,7 @@ _BRAIN_PROPS: dict[str, Any] = {
     "timezone": _desc(_str(128, min_len=1), "IANA timezone for cron schedules.", default="UTC"),
     "brains": _desc(
         _obj(extra=_str(4096, min_len=1), names=models.NAME, opt=True),
-        "Sibling brain aliases for cross-brain note reads/links (bf://<brain>/<note>).",
+        "Sibling brain aliases for cross-brain relative note reads/links (<alias>/<note>).",
     ),
     "sources": _desc(
         _obj(extra={"anyOf": [{"$ref": "#/$defs/Source"}, {"type": "null"}]}, names=_SRC_REF, opt=True),
@@ -320,7 +320,17 @@ _RECORD_PROPS: dict[str, Any] = {
     "entity": _desc(_str(4096, min_len=1), "Canonical entity URI or source:id alias."),
     "type": _desc(_str(128, min_len=1), "Domain subtype (e.g. guide, project, issue, usage)."),
     "status": _desc(_str(128, min_len=1), "Lifecycle status (e.g. draft, stable, active, open, done)."),
-    "superseded_by": _desc(_str(4096, min_len=1), "Replacement note path or bf:// URI when status is deprecated."),
+    "superseded_by": _desc(
+        _str(4096, min_len=1), "Replacement note path (relative, /root, or sibling) when status is deprecated."
+    ),
+    "resource": _desc(_str(8192, min_len=1), "Target external URL, bundle/relative file path, or source:id reference."),
+    "license": _desc(_str(256, min_len=1), "SPDX or bundle license identifier (e.g. CC-BY-4.0, MIT)."),
+    "sources": _desc(
+        _arr({"$ref": "#/$defs/ProvenanceSource"}, max_items=500),
+        "OKF provenance sources mapping claims to origins.",
+    ),
+    "generated": _desc({"$ref": "#/$defs/Attribution"}, "OKF generation attribution (actor and ISO timestamp)."),
+    "verified": _desc(_arr({"$ref": "#/$defs/Attribution"}, max_items=200), "OKF verification ledger entries."),
     "description": _desc(_str(16384), "Short description of the note or record."),
     "ref": _desc(_str(4200, min_len=1), "Universal brain-local reference (note path or source:id)."),
     "source": _desc(_NAME_REF, "Owning source name (note dir or memories/<source>.jsonl)."),
@@ -349,9 +359,27 @@ _RECORD_DEFS = {
         req=("id", "title", "level"),
         title="Heading",
     ),
+    "Attribution": _obj(
+        {"by": _str(512, min_len=1), "at": _ISO_DT_STR},
+        req=("by", "at"),
+        extra=True,
+        title="Attribution",
+    ),
+    "ProvenanceSource": _obj(
+        {
+            "id": _str(256, min_len=1),
+            "resource": _str(8192, min_len=1),
+            "title": _str(4096),
+            "author": _str(512),
+            "last_modified": _ISO_DT_STR,
+        },
+        min_props=1,
+        extra=True,
+        title="ProvenanceSource",
+    ),
     "Link": _obj(
         {
-            "to": _desc(_str(8192, min_len=1), "Universal ref: note path, source:id, bf://<brain>/<note>, or URL."),
+            "to": _desc(_str(8192, min_len=1), "Universal ref: note path, source:id, <brain>/<note>, or URL."),
             "kind": _enum("note", "record", "brain", "url"),
             "anchor": _str(2048),
             "meta": _META_REF,
@@ -472,6 +500,40 @@ def _cap_errors(msgs: list[str], label: str) -> list[str]:
     return [*deduped[:5], f"{label}: and {len(deduped) - 5} more schema errors"] if len(deduped) > 5 else deduped
 
 
+def _check_str_list_date(items: object, key: str, field_name: str, label: str, out: list[str]) -> None:
+    if not isinstance(items, list):
+        return
+    for idx, item in enumerate(items):
+        if isinstance(item, dict) and isinstance(val := item.get(field_name), str) and val:
+            try:
+                models.normalize_iso_date_or_time(val, f"{label}: {key}[{idx}].{field_name}")
+            except Error as err:
+                out.append(str(err))
+
+
+def _reject_legacy_record_uris(obj: dict[str, Any], label: str, out: list[str]) -> None:
+    pairs = [(f"{label}: entity", obj.get("entity"))]
+    if isinstance(aliases := obj.get("aliases"), list):
+        pairs.extend((f"{label}: aliases", al) for al in aliases)
+    for field_label, val in pairs:
+        if isinstance(val, str):
+            try:
+                refs.reject_bf_uri(val, field_label)
+            except Error as err:
+                out.append(str(err))
+
+
+def _validate_record_extras(obj: dict[str, Any], label: str, out: list[str]) -> None:
+    _reject_legacy_record_uris(obj, label, out)
+    if isinstance(gen := obj.get("generated"), dict) and isinstance(gen_at := gen.get("at"), str) and gen_at:
+        try:
+            models.normalize_iso_date_or_time(gen_at, f"{label}: generated.at")
+        except Error as err:
+            out.append(str(err))
+    _check_str_list_date(obj.get("verified"), "verified", "at", label, out)
+    _check_str_list_date(obj.get("sources"), "sources", "last_modified", label, out)
+
+
 def validate_core_record(obj: object, label: str) -> list[str]:
     """Validate `obj` against `RECORD_SCHEMA` via offline `jsonschema-rs` plus strict calendar-date and URL checks."""
     out = _collect_errors(_record_validator(), obj, label)
@@ -482,6 +544,7 @@ def validate_core_record(obj: object, label: str) -> list[str]:
                     check(val, f"{label}: {key}")
                 except Error as err:
                     out.append(str(err))
+        _validate_record_extras(obj, label, out)
     return _cap_errors(out, label)
 
 

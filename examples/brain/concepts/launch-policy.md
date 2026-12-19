@@ -12,6 +12,6 @@ description: Release policy for public website launches.
 
 Public pages ship only after baseline accessibility and performance checks pass.
 
-## Accessibility gate {#accessibility-gate}
+## Accessibility gate
 
 Every public page must pass keyboard navigation and contrast checks before launch.

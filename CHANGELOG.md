@@ -2,6 +2,36 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v38.0.0](https://github.com/fmind/brain-framework/releases/tag/v38.0.0) - 2026-12-19
+
+A major release aligning notes, links, and metadata with Open Knowledge Format (OKF) v0.3, removing `bf://` URIs, inline `{rel=...}` link attributes, and `?rel=...` query strings in favor of pure CommonMark relative links and structured YAML objects, confining cross-brain links to declared relative filesystem paths, and adding token-lean `bf read --meta`, `bf read --shallow`, and canonical link normalization (keeping `bf.yaml` at `version: 21`, bumping `.bf/cache/index.sqlite3` to `SCHEMA_VERSION = 5`).
+
+### Breaking changes
+
+- **Removed `bf://` URI scheme**: local `bf:///...` and `bf://<self>/...` references, as well as cross-brain `bf://<brain>/<note>` URIs, are now rejected fail-closed across Markdown notes, frontmatter, `records.py`, and CLI targets. Use file-relative paths in prose, OKF `/` bundle-root paths (or relative paths) in frontmatter and CLI, bare `<source>:<id>` for ingested records, and relative paths into declared `brains:` siblings (or `<alias>/<note>` at the CLI) for cross-brain notes.
+- **Removed inline `{rel=...}` prose link attributes**: `{rel=...}` and other `{...}` attribute blocks after Markdown links are rejected fail-closed so notes render cleanly on GitHub, VS Code, Obsidian, and OKF viewers. Unmarked prose links to notes and URLs continue defaulting to lateral `rel=related-to`; declare typed relations in frontmatter `links:` with `{to: ..., rel: ...}` (or `{to, meta}`).
+- **Removed `?key=value` query parameters on note, cross-brain, and non-HTTP record links**: `?rel=...` query strings are rejected fail-closed across notes, frontmatter, records, and CLI targets. Use `{to, rel}` or `{to, meta}` objects in YAML/JSON `links:`. (HTTP/HTTPS URLs and `source:https://...` record IDs preserve their query strings.)
+- **Strictly file-relative prose Markdown links**: leading `/` bundle-root paths and unprefixed `concepts/...`, `projects/...`, `actions/...` shortcuts are now rejected inside Markdown prose (while accepted in frontmatter path fields `links:`, `superseded_by:`, `resource:`, `sources[].resource:`, `records.py`, and CLI targets).
+- **Compiled cross-brain link target format**: normalized `kind: "brain"` links now store `to: "<alias>/<note_path>"` instead of `"bf://<alias>/<note_path>"`.
+- **OKF `sources[].resource` registers `rel=cites` edges**: notes defining `sources:` entries with `resource:` now emit `rel=cites` links (validated by `bf check`, indexed by `bf query --links-to`, and checked for `newer_evidence` in `bf review` via `sources[].last_modified`).
+- **SQLite cache schema v5**: `.bf/cache/index.sqlite3` advances to `SCHEMA_VERSION = 5` and rebuilds automatically on `bf build`.
+- **Manual upgrade from `v37.x`**:
+  1. Replace `bf:///` and `bf://<self>/` links in prose with file-relative paths (`../concepts/x.md#anchor`) and `<source>:<id>` record refs; replace `bf://<sib>/...` with relative paths into sibling roots declared under `brains:` in `bf.yaml`.
+  2. Remove inline `{rel=...}` after prose links (keeping heading `{#id}` only where natural slugs do not match and task `{: key=val}` attributes as needed).
+  3. Convert frontmatter `links:` entries using `?rel=...` or `bf://` into clean `{to: /concepts/x.md#anchor, rel: depends-on}` objects (or bare `/concepts/x.md` / `<source>:<id>`), reserving frontmatter `links:` for structural or typed note edges so `--meta` stays lean.
+  4. Strip redundant `bf:///` from `entity:`, `aliases:`, and `superseded_by:`, and run `bf build && bf check --only notes`.
+
+### Added
+
+- **First-class OKF v0.3 frontmatter & trust tiers**: added `resource`, `license`, `sources`, `generated`, and `verified` to `docs/record.schema.json` and note compilation. `resource` registers a one-way outgoing `rel=resource` link; `sources[].resource` registers `rel=cites` and checks `sources[].last_modified` in `bf review`; `generated` and `verified` derive deterministic trust tiers (`human-reviewed`, `machine-confirmed`, `unverified`), surfaced in `--meta`, `--outline`, and `-f text`; effective timestamps fall back `updated` -> `generated.at` -> `created`.
+- **OKF v0.3 leading-slash bundle-root paths**: frontmatter path fields (`links:`, `superseded_by:`, `resource:`, `sources[].resource:`), `records.py`, and CLI targets accept `/concepts/note.md#anchor` and `/AGENTS.md`.
+- **Structured `rel` shorthand on `links:` objects**: both note frontmatter and `records.py` accept `{to, rel}` alongside `{to, meta}`, folding `rel` into `meta.rel` and failing closed on conflict.
+- **Confined relative cross-brain links**: notes may link across declared `brains:` roots via relative filesystem paths (`../../<sib>/concepts/note.md#anchor`), strictly confined to sibling note folders (excluding `memories/` and `actions/*/**/{inputs,outputs}`). `bf read` also accepts `<alias>/<note>` directly.
+- **Token-lean `bf read --meta`, `--shallow`, and normalized `--links`**:
+  - `bf read --meta` returns compact frontmatter/record metadata, OKF trust tier, and byte size without walking the Markdown body AST (preserving custom `x-*` keys safely inside `"metadata"`).
+  - `bf read --shallow` stops whole-note or `#anchor` reads at the first child subheading and returns `"subheadings"` with per-section line and byte sizes across JSON, text, and raw.
+  - `bf read --links` normalizes relative, same-file `#anchor`, and cross-brain targets into ready-to-pass `bf read` refs while keeping URLs and `<source>:<id>` verbatim.
+
 ## [v37.5.0](https://github.com/fmind/brain-framework/releases/tag/v37.5.0) - 2026-12-15
 
 ### Added

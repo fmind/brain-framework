@@ -104,11 +104,12 @@ def test_cli_commands_and_exit_codes(tmp_path: Path, run_cli: CliRunner, monkeyp
     assert (b_real["ok"], b_real["dry_run"], b_real["notes"]) == (True, False, 2)
 
     assert (
-        "{rel=...}" in run_cli.json(["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions"])["text"]
+        "conventions"
+        in run_cli.json(["--brain", str(target), "read", "/concepts/welcome.md#conventions"])["text"].lower()
     )
     assert "# Welcome" in c.text(["read", "concepts/welcome.md", "--format", "raw"])
     assert "conflicting --brain" in run_cli.fail(
-        ["--brain", str(target), "read", "bf:///concepts/welcome.md#conventions", "--brain", str(tmp_path / "other")]
+        ["--brain", str(target), "read", "/concepts/welcome.md#conventions", "--brain", str(tmp_path / "other")]
     )
     assert "empty" in run_cli.fail(["read", "concepts/welcome.md", "--brain", ""])
     assert "does not accept --brain" in run_cli.fail(["--brain", str(target), "init", str(tmp_path / "b2")])
@@ -836,7 +837,7 @@ def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, run_cli: CliRunn
     assert "too many targets" in c.fail(["read", *(f"concepts/n{i}.md" for i in range(101))])
 
     # Targeted `bf review --ref` filters review to requested note(s) across JSON, JSONL, and text.
-    rev_ref = c.json(["review", "--ref", "concepts/guide.md", "--ref", "bf:///concepts/fresh.md"])
+    rev_ref = c.json(["review", "--ref", "concepts/guide.md", "--ref", "/concepts/fresh.md"])
     assert (rev_ref["ok"], rev_ref["refs"], rev_ref["total_stale"], rev_ref["total_tasks_open"]) == (
         True,
         ["concepts/guide.md", "concepts/fresh.md"],

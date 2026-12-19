@@ -67,8 +67,15 @@
     },
     "EventTrigger": {
       "additionalProperties": false,
-      "description": "Event subscription trigger with optional trailing-edge debounce.",
+      "description": "Event subscription trigger with optional trailing-edge debounce and active-hours window.",
       "properties": {
+        "active_hours": {
+          "description": "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); events outside the window defer until it opens.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
         "debounce": {
           "description": "Trailing-edge coalesce window before firing (1s..1h, e.g. 10s).",
           "maxLength": 32,
@@ -236,7 +243,7 @@
               "type": "array"
             }
           ],
-          "description": "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?}, {event, debounce?}, list, or omit for manual."
+          "description": "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?, max_delay?, active_hours?}, {event, debounce?, active_hours?}, list, or omit for manual."
         },
         "window": { "$ref": "#/$defs/Window" }
       },
@@ -245,9 +252,16 @@
     },
     "Pool": {
       "additionalProperties": false,
-      "description": "Named concurrency pool worker cap and/or default cycle timeout.",
+      "description": "Named concurrency pool worker cap, default cycle timeout, and/or inherited env_from allowlist.",
       "minProperties": 1,
       "properties": {
+        "env_from": {
+          "description": "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
+          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        },
         "timeout": {
           "default": "5m",
           "description": "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
@@ -268,9 +282,16 @@
     },
     "ScheduleTrigger": {
       "additionalProperties": false,
-      "description": "Interval or cron trigger with optional per-trigger BF_START window override.",
+      "description": "Interval or cron trigger with optional window overrides, cron misfire max_delay, and active_hours.",
       "oneOf": [{ "required": ["every"] }, { "required": ["cron"] }],
       "properties": {
+        "active_hours": {
+          "description": "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); hold schedule outside this window.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
         "backfill": {
           "description": "Per-trigger initial BF_START window override.",
           "maxLength": 32,
@@ -286,6 +307,12 @@
         },
         "every": {
           "description": "Interval schedule duration (e.g. 1h, 1d).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "max_delay": {
+          "description": "Cron misfire skip threshold (1s..7d, e.g. '3h'); skip a missed cron fire older than max_delay.",
           "maxLength": 32,
           "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
           "type": "string"
@@ -439,7 +466,7 @@
   "properties": {
     "brains": {
       "additionalProperties": { "maxLength": 4096, "minLength": 1, "type": "string" },
-      "description": "Sibling brain aliases for cross-brain note reads/links (bf://<brain>/<note>).",
+      "description": "Sibling brain aliases for cross-brain relative note reads/links (<alias>/<note>).",
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
       "type": ["object", "null"]
     },
@@ -516,7 +543,7 @@
         }
       ],
       "default": 4,
-      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m}}; omitted default pool defaults to 4 workers and 5m timeout)."
+      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout)."
     },
     "description": {
       "description": "Short description of this brain's scope for humans and AI agents.",

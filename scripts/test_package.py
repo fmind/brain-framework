@@ -144,9 +144,10 @@ def _verify_installed_cli(artifact: Path, bf: str, python: str, home: Path, brai
     check("HEALTHY" in status_text and "memories=1" in status_text, f"unexpected status --format text: {status_text}")
 
     (brain / "projects/package.md").write_text(
-        "---\ntype: project\nstatus: active\ncreated: 2026-09-25\nupdated: 2026-09-25\n---\n# Package check\n\n"
+        "---\ntype: project\nstatus: active\ncreated: 2026-09-25\nupdated: 2026-09-25\n"
+        "links:\n  - { to: workspace:brief, rel: cites }\n---\n# Package check\n\n"
         "## Next {#next owner=alice}\n\n"
-        "See [brief](workspace:brief){rel=cites} and [welcome](../concepts/welcome.md#conventions).\n\n"
+        "See [brief](workspace:brief) and [welcome](../concepts/welcome.md#conventions).\n\n"
         "- [ ] Inspect the compiled note record.\n"
     )
     check(bf_json("build", "--dry-run").get("dry_run"), "build --dry-run failed")
@@ -182,9 +183,11 @@ def _verify_installed_cli(artifact: Path, bf: str, python: str, home: Path, brai
         f"backlink query failed: {q_back}",
     )
     check(
-        "Inspect the compiled note record" in bf_json("read", "bf:///projects/package.md#next").get("text", ""),
+        "Inspect the compiled note record" in bf_json("read", "/projects/package.md#next").get("text", ""),
         "section read failed",
     )
+    check(bf_json("read", "projects/package.md", "--meta").get("kind") == "meta", "meta read failed")
+    check(bf_json("read", "projects/package.md#next", "--shallow").get("shallow") is True, "shallow read failed")
     check("# Package check" in bf_text("read", "projects/package.md", "--format", "raw"), "raw read failed")
     note_reply = bf_json("read", "projects/package.md")
     check(

@@ -53,14 +53,14 @@ def test_read_target_urls_anchors_cross_brain_aliases_and_allowlist(tmp_path: Pa
     with pytest.raises(InputError, match="format must be"):
         reader.read_target(brain, "projects/offline.md", fmt="xml")
 
-    sec = reader.read_target(brain, "bf:///projects/offline.md#decision")
+    sec = reader.read_target(brain, "/projects/offline.md#decision")
     assert sec["ok"] is True
     assert sec["kind"] == "section"
     assert sec["heading"]["title"] == "Decision"
     assert "## Decision" in sec["text"]
     assert "## Next actions" not in sec["text"]
     assert "record" not in sec
-    raw_sec = reader.read_target(brain, "bf:///projects/offline.md#decision", fmt="raw")
+    raw_sec = reader.read_target(brain, "/projects/offline.md#decision", fmt="raw")
     assert isinstance(raw_sec, str)
     assert "## Decision" in raw_sec
     assert "## Next actions" not in raw_sec
@@ -164,13 +164,13 @@ def test_read_target_urls_anchors_cross_brain_aliases_and_allowlist(tmp_path: Pa
     engine.build(sib)
     brain.write("bf.yaml", f"version: {FORMAT}\nname: fixture\nbrains:\n  sib: {sib_root}\n".encode())
 
-    cross = reader.read_target(brain, "bf://sib/concepts/topic#core")
+    cross = reader.read_target(brain, "sib/concepts/topic#core")
     assert cross["brain"] == "sib"
     assert "Hello sib." in cross["text"]
-    cross_pct = reader.read_target(brain, "bf://sib/concepts/100%2525.md")
+    cross_pct = reader.read_target(brain, "../sib/concepts/100%2525.md")
     assert cross_pct["brain"] == "sib"
     assert cross_pct["record"]["title"] == "Literal Percent"
-    assert reader.read_target(brain, "bf://sib/concepts/topic.md")["record"]["title"] == "Sib Topic"
+    assert reader.read_target(brain, "sib/concepts/topic.md")["record"]["title"] == "Sib Topic"
     records.ingest(
         sib,
         "docs",
@@ -179,18 +179,21 @@ def test_read_target_urls_anchors_cross_brain_aliases_and_allowlist(tmp_path: Pa
     sib.write("actions/a/inputs/secret.txt", b"private\n")
     # Cross-brain reads strictly confine to sibling notes (blocking sibling aliases, memories, and action I/O).
     for denied_cross in (
-        "bf://sib/repo:acme/demo",
-        "bf://sib/docs:a%2Fb",
-        "bf://sib/docs:a%2Fb#.title",
-        "bf://sib/memories/docs.jsonl",
-        "bf://sib/actions/a/inputs/secret.txt",
+        "sib/repo:acme/demo",
+        "sib/docs:a%2Fb",
+        "sib/docs:a%2Fb#.title",
+        "sib/memories/docs.jsonl",
+        "../sib/memories/docs.jsonl",
+        "sib/actions/a/inputs/secret.txt",
+        "../sib/actions/a/inputs/secret.txt",
+        "bf://sib/concepts/topic.md",
     ):
-        with pytest.raises(InputError, match=r"cross-brain|private"):
+        with pytest.raises(InputError, match=r"cross-brain|private|bf://"):
             reader.read_target(brain, denied_cross)
 
     for bad, exc in (
         ("https://example.com", InputError),
-        ("bf://bad/no-such.md", Error),
+        ("../bad/no-such.md", Error),
         ("concepts/missing.md", Error),
         ("meetings:missing", Error),
         ("nonexistent-plain-alias", Error),
@@ -670,7 +673,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     records.ingest(
         t_st,
         "alpha",
-        b'[{"id":"1","title":"A1","tags":["foo_bar","CLI"],"text":"hello exact phrase","links":["bf:///concepts/day-note.md"]},'
+        b'[{"id":"1","title":"A1","tags":["foo_bar","CLI"],"text":"hello exact phrase","links":["/concepts/day-note.md"]},'
         b'{"id":"2","title":"A2","tags":["fooxbar","cli"],"text":"hello wordother"}]',
     )
     records.ingest(t_st, "beta", b'[{"id":"9","title":"B9","text":"beta-rec","links":["urn:guide:bf"]}]')
@@ -698,7 +701,7 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
         assert query.query(t_st, None, scope="empty-loop")["items"] == []
         lt_refs = {it["ref"] for it in query.query(t_st, links_to="concepts/day-note.md")["items"]}
         assert lt_refs == {"alpha:1", "beta:9"}
-        assert [it["ref"] for it in query.query(t_st, links_to="bf:///alpha:1")["items"]] == ["concepts/day-note.md"]
+        assert [it["ref"] for it in query.query(t_st, links_to="alpha:1")["items"]] == ["concepts/day-note.md"]
         assert any(
             it["ref"] == "concepts/day-note.md"
             for it in query.query(t_st, kind="note", since="2026-11-15T00:00:00Z")["items"]
@@ -1113,7 +1116,7 @@ def test_read_outline_compact_note_json_and_full_flag(tmp_path: Path, run_cli: C
             b"---\ntype: project\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-05\n"
             b"tags: [core, perf]\ndescription: Plan summary.\n---\n"
             b"# Plan Title {#plan-title}\n\nTop intro.\n\n"
-            b"## Goals {#goals owner=eng}\n\nShip [welcome](../concepts/welcome.md){rel=cites}.\n\n"
+            b"## Goals {#goals owner=eng}\n\nShip [welcome](../concepts/welcome.md).\n\n"
             b"### Milestones {#milestones}\n\n- [ ] First task\n- [x] Done task\n"
         ),
     )
@@ -1235,9 +1238,9 @@ def test_review_hardening_text_accuracy_sanitization_batch_perf_and_runtime_edge
         (
             b"---\ntype: concept\nstatus: deprecated\ncreated: 2026-11-01\n"
             b"description: Superseded pricing policy.\n"
-            b"links:\n  - bf:///concepts/welcome.md?rel=follows\n---\n"
+            b"links:\n  - { to: /concepts/welcome.md, rel: follows }\n---\n"
             b"# Rich Policy\n\n## Pricing {#pricing owner=finance}\n\n"
-            b"See [Brief](issues:1){rel=cites}.\n\n| Tier | Cost |\n| --- | --- |\n| Pro | $20 |\n"
+            b"See [Brief](issues:1).\n\n| Tier | Cost |\n| --- | --- |\n| Pro | $20 |\n"
         ),
     )
     st.write("actions/b/index.md", b"---\ntype: action\nstatus: open\ncreated: 2026-12-01\n---\n# B\n")
@@ -1257,7 +1260,7 @@ def test_review_hardening_text_accuracy_sanitization_batch_perf_and_runtime_edge
             "created=2026-11-01",
             "Superseded pricing policy.",
             "links=concepts/welcome.md",
-            "[Brief](issues:1){rel=cites}",
+            "[Brief](issues:1)",
             "| Pro | $20 |",
         )
     )

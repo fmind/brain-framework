@@ -367,7 +367,9 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
     view_arg = getattr(args, "active_view", "")
     opts: dict[str, Any] = {
         "max_bytes": args.max_bytes,
+        "meta": args.meta,
         "outline": args.outline,
+        "shallow": args.shallow,
         "full": args.full,
         "no_urls": args.no_urls,
         "link_ids": args.link_ids,
@@ -398,7 +400,9 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
             max_bytes=args.max_bytes,
             warn_raw_trunc=True,
             color=_use_color(args),
+            meta=args.meta,
             outline=args.outline,
+            shallow=args.shallow,
             no_urls=args.no_urls,
             link_ids=args.link_ids,
             links=args.links,

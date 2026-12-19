@@ -166,6 +166,7 @@ def test_parse_batch_supports_array_envelope_single_object_and_jsonl() -> None:
 
 
 def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_and_events(brain: Store) -> None:
+    brain.write("bf.yaml", f"version: {models.FORMAT}\nname: fixture\nbrains:\n  other: ../other\n".encode())
     t1 = datetime(2026, 11, 15, 9, 0, tzinfo=UTC)
     t2 = datetime(2026, 11, 15, 10, 0, tzinfo=UTC)
 
@@ -211,13 +212,12 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
                 "updated": "",
                 "tags": ["auth"],
                 "links": [
-                    "bf:///projects/offline.md",
+                    "/projects/offline.md",
                     "projects/offline.md",
                     "meetings:decision-1",
-                    "bf:///meetings:decision-1",
-                    "bf://other/concepts/guide.md",
-                    {"to": "bf:///projects/offline.md", "anchor": "decision", "meta": {"rel": "blocks"}},
-                    {"to": "meetings:decision-1", "meta": {"rel": "follows"}},
+                    "other/concepts/guide.md",
+                    {"to": "/projects/offline.md", "anchor": "decision", "meta": {"rel": "blocks"}},
+                    {"to": "meetings:decision-1", "rel": "follows"},
                 ],
             }
         ]
@@ -240,7 +240,7 @@ def test_ingest_optional_schema_explicit_schema_ingested_at_forgotten_snapshot_a
     assert "updated" not in saved1[0]
     assert "url" not in saved1[0]
     assert any(lnk["to"] == "meetings:decision-1" and lnk["meta"] == {"rel": "follows"} for lnk in saved1[0]["links"])
-    assert any(lnk["to"] == "bf://other/concepts/guide.md" and lnk["kind"] == "brain" for lnk in saved1[0]["links"])
+    assert any(lnk["to"] == "other/concepts/guide.md" and lnk["kind"] == "brain" for lnk in saved1[0]["links"])
     assert not index.index_freshness(brain, storage.valid_memory_sources(brain))[1]
 
     ev1, dup1 = events.append_event(brain, "loop.message", "chat", {"id": "msg-42", "text": "hi"}, dedupe=True, now=t1)
@@ -332,10 +332,10 @@ def test_ingest_rejects_invalid_arguments(brain: Store, source: str, mode: str, 
         (b'[{"id":"1","title":"t","links":["not-a-link"]}]', "links must use"),
         (b'[{"id":"1","title":"t","links":["concepts:welcome"]}]', "invalid record reference"),
         (b'[{"id":"1","title":"t","links":["meetings:decision-1#frag"]}]', "do not support #anchor fragments"),
-        (b'[{"id":"1","title":"t","links":["bf:///meetings:decision-1#frag"]}]', "do not support #anchor fragments"),
+        (b'[{"id":"1","title":"t","links":["bf:///meetings:decision-1#frag"]}]', "bf:// URIs are not supported"),
         (
-            b'[{"id":"1","title":"t","links":["bf://other/meetings:decision-1#frag"]}]',
-            "cross-brain links target sibling notes only",
+            b'[{"id":"1","title":"t","links":["other/meetings:decision-1#frag"]}]',
+            "links must use",
         ),
         (
             b'[{"id":"1","title":"t","links":["jira:https://example.com/issue/1#frag"]}]',
@@ -356,21 +356,21 @@ def test_ingest_rejects_invalid_arguments(brain: Store, source: str, mode: str, 
         ),
         (b'[{"id":"1","title":"a"},{"id":"1","title":"b"}]', "duplicate record id"),
         (
-            b'[{"id":"1","title":"a","links":["bf:///docs/index.md"]}]',
+            b'[{"id":"1","title":"a","links":["/docs/index.md"]}]',
             r"note directory \(concepts, projects, actions\) without dotfiles",
         ),
         (
-            b'[{"id":"1","title":"a","links":["bf:///concepts"]}]',
+            b'[{"id":"1","title":"a","links":["/concepts"]}]',
             r"note directory \(concepts, projects, actions\) without dotfiles",
         ),
-        (b'[{"id":"1","title":"a","links":["bf://sib/Logs/events.jsonl"]}]', "private or runtime paths"),
-        (b'[{"id":"1","title":"a","links":["bf://sib/Memories/mail.jsonl"]}]', "private or runtime paths"),
+        (b'[{"id":"1","title":"a","links":["bf://sib/Logs/events.jsonl"]}]', "bf:// URIs are not supported"),
+        (b'[{"id":"1","title":"a","links":["bf://sib/Memories/mail.jsonl"]}]', "bf:// URIs are not supported"),
         (
-            b'[{"id":"1","title":"a","links":[{"to":"bf:///projects/offline.md","rel":"cites"}]}]',
-            "unknown link keys rel",
+            b'[{"id":"1","title":"a","links":[{"to":"/projects/offline.md","rel":"cites","meta":{"rel":"owner"}}]}]',
+            "conflicting",
         ),
         (
-            b'[{"id":"1","title":"a","links":[{"to":"bf:///projects/offline.md","kind":"url"}]}]',
+            b'[{"id":"1","title":"a","links":[{"to":"/projects/offline.md","kind":"url"}]}]',
             "does not match target",
         ),
     ],
@@ -493,7 +493,7 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
                     "jira:https://example.com/issue/1",
                     "https://example.com/page#frag",
                     {"to": "https://example.com/other", "anchor": "sec"},
-                    "bf:///concepts/welcome.md#top",
+                    "/concepts/welcome.md#top",
                 ],
             }
         ]
@@ -1283,7 +1283,7 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
         st,
         "alpha",
         json.dumps(
-            [{"id": "1", "title": "Alpha", "tags": ["ops", "security"], "links": ["bf://newname/concepts/welcome.md"]}]
+            [{"id": "1", "title": "Alpha", "tags": ["ops", "security"], "links": ["/concepts/welcome.md"]}]
         ).encode(),
     )
     records.ingest(st, "beta", b'[{"id":"2","title":"Beta"}]')
@@ -1312,7 +1312,7 @@ def test_index_atomicity_tag_parity_rename_security_and_events_window(
 
     with open_ro(st) as con_before:
         links_old = [r[0] for r in con_before.execute("SELECT to_ref FROM links WHERE src_ref = 'alpha:1'")]
-        assert links_old == ["bf://newname/concepts/welcome.md"]
+        assert links_old == ["concepts/welcome.md"]
     index_sync.sync_all(st, "newname", ["alpha", "beta"])
     with open_ro(st) as con_after:
         links_new = [r[0] for r in con_after.execute("SELECT to_ref FROM links WHERE src_ref = 'alpha:1'")]

@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfoNotFoundError
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 LOOP_DIRS = ("sensors", "routines", "agents")
 _BRAIN_SCRIPT_DIRS = (*LOOP_DIRS, "evals", "clients", "prompts")
-_NON_PATH_PREFIXES = ("http://", "https://", "bf://", "~")
+_NON_PATH_PREFIXES = ("http://", "https://", "~")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 _ALLOWED_ENV_EXCEPTIONS = frozenset({"PYTHONDONTWRITEBYTECODE"})
 _BLOCKED_ENV_EXACT = frozenset(
@@ -902,8 +902,24 @@ def select(value: str = "") -> Store:
     raise Error("no brain selected; pass --brain PATH, set BF_BRAIN, run inside a brain, or run bf init ~/brain")
 
 
+def sibling_rel_roots(root: Path, brains: Mapping[str, str]) -> dict[str, str]:
+    """Map declared `brains:` aliases to normalized relative POSIX paths (`../<sib>`) from `root`."""
+    if not brains:
+        return {}
+    base = os.path.realpath(expand(root))
+    out: dict[str, str] = {}
+    for alias, raw_target in brains.items():
+        with suppress(Error, OSError, ValueError):
+            cand = expand(Path(raw_target))
+            abs_t = os.path.realpath(cand if cand.is_absolute() else (Path(base) / cand))
+            rel = PurePosixPath(os.path.relpath(abs_t, base)).as_posix()
+            if rel == "." or rel.startswith("../"):
+                out[alias] = rel
+    return out
+
+
 def resolve_brain(current: Store, cfg: Config, host: str) -> Store:
-    """Resolve a `bf://<host>/...` brain target strictly from self or `bf.yaml` `brains:`."""
+    """Resolve a declared sibling brain target strictly from self or `bf.yaml` `brains:`."""
     if host in {"", cfg.name}:
         return current
     if host not in cfg.brains:

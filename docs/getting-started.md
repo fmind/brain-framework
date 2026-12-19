@@ -71,7 +71,7 @@ description: Launch one focused product page.
 
 ## Decision {#decision owner=product}
 
-Ship one product page first ([Website brief](workspace:brief){rel=cites}).
+Ship one product page first ([Website brief](workspace:brief)).
 
 ## Next actions
 

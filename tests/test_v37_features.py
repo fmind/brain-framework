@@ -639,6 +639,8 @@ def test_declarative_views_enforce_fail_closed_allowlists_across_all_commands(
             "bank:b1",
             "acct:main",
             "bf://sib/concepts/welcome.md",
+            "../sib/concepts/welcome.md",
+            "sib/concepts/welcome.md",
             "actions/trip/inputs/passport.txt",
         ):
             with pytest.raises(InputError):
@@ -651,7 +653,7 @@ def test_declarative_views_enforce_fail_closed_allowlists_across_all_commands(
             with pytest.raises(InputError):
                 reader.read_target(st, io_target, view="actions-view")
         with pytest.raises(InputError):
-            reader.read_target(st, "bf://sib/actions/trip/Inputs/passport.txt")
+            reader.read_target(st, "sib/actions/trip/Inputs/passport.txt")
         with pytest.raises(Error, match="not found"):
             reader.read_target(st, "bank-only-alias", view="family")
 
@@ -755,13 +757,13 @@ def test_ported_review_fixes_env_secrets_rename_forgotten_and_max_file(
     age_key = "AGE-SECRET-KEY-" + "1" + ("Q" * 52)
     assert "[REDACTED]" in models.redact_secrets(f"key={age_key}")
 
-    # Brain rename invalidates read-only SQLite index, and `bf:///` + URL `#fragment` aliases stay exact across FTS5 & scan.
+    # Brain rename invalidates read-only SQLite index, and URL `#fragment` aliases stay exact across FTS5 & scan.
     st = make_brain(tmp_path, "oldname")
     st.write(
         "concepts/alice.md",
         b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-01\nreview_aliases: true\n"
-        b"entity: bf:///person:alice\n"
-        b"aliases: [bf:///repo:demo, bf://oldname/team:core, 'https://example.com/spec#part-2']\n"
+        b"entity: person:alice\n"
+        b"aliases: [repo:demo, team:core, 'https://example.com/spec#part-2']\n"
         b"---\n# Alice\n",
     )
     st.write(
@@ -811,8 +813,8 @@ def test_ported_review_fixes_env_secrets_rename_forgotten_and_max_file(
 
     assert engine.build(st)["ok"]
     st.write("bf.yaml", f"version: {FORMAT}\nname: newname\n".encode())
-    with pytest.raises(Error, match="not found"):
-        reader.read_target(st, "team:core")
+    res_ren = reader.read_target(st, "team:core")
+    assert (res_ren["brain"], res_ren["ref"]) == ("newname", "concepts/alice.md")
     q_ren = query.query(st, links_to="concepts/alice.md")
     assert q_ren["index_stale"] is True
     assert q_ren["engine"] == "scan"

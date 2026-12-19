@@ -15,12 +15,12 @@ from bf.models import NOTES_FILE, Error, InputError, ScanLimitError, now_utc
 from bf.storage import Store, iter_jsonl, memory_file, valid_memory_sources
 
 _TERMINAL_STATUSES = frozenset(("deprecated", "done", "archived", "cancelled"))
-_STRUCTURAL_RELS = frozenset(("owner", "part-of", "depends-on", "superseded-by"))
+_STRUCTURAL_RELS = frozenset(("owner", "part-of", "depends-on", "superseded-by", "resource"))
 _SQL_REC_BY_REF = "SELECT ref, source, sort_ts, file_offset, byte_len FROM records WHERE kind = ? AND ref IN "
 _SQL_INC_BY_TO = (
     "SELECT l.src_ref, r.source, l.to_ref, r.sort_ts, r.file_offset, r.byte_len "
     "FROM links l JOIN records r ON r.ref = l.src_ref "
-    "WHERE r.kind = ? AND l.rel NOT IN ('depends-on', 'owner', 'part-of', 'related-to', 'superseded-by') AND l.to_ref IN "
+    "WHERE r.kind = ? AND l.rel NOT IN ('depends-on', 'owner', 'part-of', 'related-to', 'resource', 'superseded-by') AND l.to_ref IN "
 )
 
 
@@ -96,7 +96,7 @@ def _is_future_ts(raw: str, today_iso: str, now_key: str) -> bool:
 
 def _effective_record_time(obj: Mapping[str, Any], st: _ReviewState) -> str:
     """Return comparison timestamp, falling back to `ingested_at` when `updated`/`created` is in the future."""
-    raw = str(obj.get("updated") or obj.get("created") or "")
+    raw = models.effective_record_ts(obj)
     if not raw:
         return ""
     if not _is_future_ts(raw, st.today_iso, st.now_key):
@@ -138,7 +138,7 @@ def _load_note_review_data(
                 if view is not None and not view.allows_note(ref_val):
                     continue
                 note_entries.append(obj)
-                if upd := str(obj.get("updated") or obj.get("created") or ""):
+                if upd := models.effective_record_ts(obj):
                     st.note_time[ref_val] = models.ts_key(upd)
                 for tgt in _evidence_link_targets(obj, st.brain_name, skip_ref=ref_val, incoming=True):
                     st.incoming.setdefault(tgt, set()).add(ref_val)
@@ -263,7 +263,19 @@ def _find_newer_evidence(entry: dict[str, Any], ref: str, st: _ReviewState) -> l
     for norm_id in _review_alias_ids(entry, st.brain_name):
         linked.update(*(st.incoming.get(k, ()) for k in bf_refs.alias_variants(norm_id)))
     linked.discard(ref)
-    return [t for t in sorted(linked) if (st.rec_time.get(t) or st.note_time.get(t) or "") > st.note_time[ref]]
+    newer = [t for t in sorted(linked) if (st.rec_time.get(t) or st.note_time.get(t) or "") > st.note_time[ref]]
+    newer.extend(
+        str(src_it.get("id") or src_it.get("resource") or "sources")
+        for src_it in (entry.get("sources") or ())
+        if (
+            isinstance(src_it, Mapping)
+            and isinstance(lm := src_it.get("last_modified"), str)
+            and lm
+            and not _is_future_ts(lm, st.today_iso, st.now_key)
+            and models.ts_key(lm) > st.note_time[ref]
+        )
+    )
+    return sorted(set(newer))
 
 
 def _evaluate_note(entry: dict[str, Any], st: _ReviewState) -> tuple[int, dict[str, Any] | None]:
@@ -272,7 +284,7 @@ def _evaluate_note(entry: dict[str, Any], st: _ReviewState) -> tuple[int, dict[s
         return 0, None
     open_tasks = sum(1 for t in (entry.get("tasks") or ()) if isinstance(t, dict) and not t.get("done"))
     reasons: list[str] = []
-    upd = str(entry.get("updated") or entry.get("created") or "")
+    upd = models.effective_record_ts(entry)
     if _is_future_ts(upd, st.today_iso, st.now_key):
         reasons.append("future_updated")
     if _is_note_due(entry.get("stale_after"), upd, st.instant, st.now_iso):
@@ -297,7 +309,7 @@ def validate_review_refs(raw_refs: Sequence[str]) -> list[str]:
             raise InputError("--ref must be nonempty")
         val = models.as_input(models.clean, val, "--ref")
         if val.startswith("#"):
-            raise InputError("--ref cannot be a bare #anchor fragment; pass a note path or local bf:/// URI")
+            raise InputError("--ref cannot be a bare #anchor fragment; pass a note path")
         out.append(val)
     return out
 
@@ -378,9 +390,7 @@ def _load_targeted_notes_indexed(
         hydrated = index.hydrate_rows(con, store, rows) if rows else {}
         target_entries, resolved = _resolve_target_entries(parsed_targets, hydrated)
         note_time = {
-            str(e["ref"]): models.ts_key(upd)
-            for e in target_entries
-            if (upd := str(e.get("updated") or e.get("created") or ""))
+            str(e["ref"]): models.ts_key(upd) for e in target_entries if (upd := models.effective_record_ts(e))
         }
         incoming: dict[str, set[str]] = {}
         _query_indexed_note_evidence(con, target_entries, note_time, incoming, cfg.name, view=view)

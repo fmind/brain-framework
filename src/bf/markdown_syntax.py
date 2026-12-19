@@ -35,7 +35,7 @@ _FOOTNOTE_REF = re.compile(r"\[\^([^\s\[\]]++)\]")
 _CITE_EXCL = r"\s\[\]{}<>\"'`" + "\u00ab\u00bb\u201c\u201d\u2018\u2019"
 _CITATION_RE = re.compile(
     r"(?<![A-Za-z0-9_./:@=#?&-])(?:"
-    r"(?i:https?|bf)://\S+"
+    r"(?i:https?)://\S+"
     r"|(?i:mailto):\S+"
     r"|(?P<urn>[Uu][Rr][Nn]:)?(?P<prefix>[a-z][a-z0-9-]{0,63}):(?!//)"
     rf"(?P<id>(?:[^{_CITE_EXCL}()]++|\([^{_CITE_EXCL}()]++\))++)"
@@ -218,20 +218,14 @@ def extract_footnotes(body: str) -> tuple[str, list[tuple[str, str]]]:
     return "\n".join(main_lines), footnotes
 
 
-def _consume_link_attrs(
-    children: list[Any], idx: int, path: str, parts: list[str]
-) -> tuple[dict[str, str], int, str | None]:
+def _reject_inline_link_attrs(children: list[Any], idx: int, path: str) -> None:
     if idx + 1 >= len(children) or children[idx + 1].type != "text":
-        return {}, idx, None
+        return
     nxt_text = children[idx + 1].content
-    if (m := _ATTR_HEAD.match(nxt_text)) and (
-        parsed_a := parse_attr_block(m.group(1).strip(), path, strict=False)
-    ) is not None:
-        remainder = nxt_text[m.end() :]
-        if remainder:
-            parts.append(remainder)
-        return parsed_a[1], idx + 1, remainder
-    return {}, idx, None
+    if (m := _ATTR_HEAD.match(nxt_text)) and parse_attr_block(m.group(1).strip(), path, strict=False) is not None:
+        raise Error(
+            f"{path}: inline link attributes {{...}} are not supported; declare typed relations in frontmatter links:"
+        )
 
 
 def _extract_inline_citations(items: Sequence[tuple[int, bool, str]], last_idx: int, *, strip_tail: bool) -> list[str]:
@@ -260,7 +254,7 @@ def render_inline(
     *,
     collect_citations: bool = False,
 ) -> tuple[str, str, dict[str, str], list[str]]:
-    """Render CommonMark inline tokens to plain text, extract links + `{...}` link attrs, and optionally scan citations."""
+    """Render CommonMark inline tokens to plain text, extract links (rejecting `{...}` attrs), and optionally scan citations."""
     parts: list[str] = []
     cite_items: list[tuple[int, bool, str]] = []
     idx, n = 0, len(children)
@@ -282,11 +276,9 @@ def render_inline(
             link_stack.append(str(tok.attrGet("href") or ""))
         elif ttype == "link_close":
             href = link_stack.pop() if link_stack else ""
-            link_meta, idx, remainder = _consume_link_attrs(children, idx, path, parts)
-            if collect_citations and remainder:
-                cite_items.append((idx, False, remainder))
+            _reject_inline_link_attrs(children, idx, path)
             if href:
-                raw_links.append((href, link_meta, active_sec))
+                raw_links.append((href, {}, active_sec))
         idx += 1
 
     text = re.sub(r"\s+", " ", strip_unsafe_text("".join(parts))).strip()

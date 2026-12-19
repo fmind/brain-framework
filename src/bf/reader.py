@@ -1,7 +1,9 @@
-"""Strictly read-only target resolution (`bf read`) for notes, `#anchor` sections, `source:id` records, aliases, and `bf://` URIs."""
+"""Strictly read-only target resolution (`bf read`) for notes, `#anchor` sections, `source:id` records, aliases, and declared sibling notes."""
 
 from __future__ import annotations
 
+import posixpath
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from bf.render_text import cap_ansi_bytes as _cap_text_bytes
 from bf.render_text import cap_raw_bytes as _cap_raw_bytes
 from bf.storage import Store
 
+_SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 MAX_READ_TARGETS = 100
 _COMPACT_NOTE_OMIT = frozenset(("headings", "links", "tasks", "sha256", "sources"))
 _DROP_RECORD_KEYS = (
@@ -78,11 +81,16 @@ def _cap_json_bytes(out: dict[str, Any], max_bytes: int | None) -> dict[str, Any
     if is_rec:
         cand["record"] = target_map
     is_outline = cand.get("kind") == "outline"
+    is_meta = cand.get("kind") == "meta"
     is_links = not is_rec and isinstance(target_map.get("links"), dict)
-    if is_links:
+    if is_meta:
+        if target_map.get("metadata") and _binary_search_dict(cand, target_map, "metadata", max_bytes):
+            return cand
+        drop_keys: tuple[str, ...] = ("title", "metadata")
+    elif is_links:
         if target_map["links"] and _binary_search_dict(cand, target_map, "links", max_bytes):
             return cand
-        drop_keys: tuple[str, ...] = ("missing_ids", "title", "anchor", "links")
+        drop_keys = ("missing_ids", "title", "anchor", "links")
     else:
         slice_key = "headings" if (not is_rec and is_outline) else "text"
         if (
@@ -92,9 +100,13 @@ def _cap_json_bytes(out: dict[str, Any], max_bytes: int | None) -> dict[str, Any
         ):
             return cand
         drop_keys = (
-            _DROP_RECORD_KEYS
+            ("subheadings", *_DROP_RECORD_KEYS)
             if is_rec
-            else (("aliases", "tags", "description", "headings") if is_outline else ("text", "heading", "anchor"))
+            else (
+                ("aliases", "tags", "description", "headings")
+                if is_outline
+                else ("subheadings", "text", "heading", "anchor")
+            )
         )
     for drop_k in drop_keys:
         if target_map.pop(drop_k, None) is not None and len(terminal(cand)) <= max_bytes:
@@ -122,14 +134,62 @@ def _outline_from_text(brain: str, ref: str, path: str, text: str, *, target_kin
 
 
 def _outline_note_file(
-    cfg: config.Config, to: str, raw_bytes: bytes, text: str, *, is_note: bool, max_bytes: int | None
+    cfg: config.Config,
+    to: str,
+    raw_bytes: bytes,
+    text: str,
+    *,
+    is_note: bool,
+    max_bytes: int | None,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     if is_note:
-        ol = markdown.compile_note_outline(to, raw_bytes, brain_name=cfg.name)
+        ol = markdown.compile_note_outline(to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots)
         out: dict[str, Any] = {"ok": True, "brain": cfg.name, "kind": "outline", "ref": to, "path": to, **ol}
     else:
         out = _outline_from_text(cfg.name, to, to, text, target_kind="file")
     return _cap_json_bytes(out, max_bytes)
+
+
+def _meta_note_file(
+    cfg: config.Config,
+    to: str,
+    raw_bytes: bytes,
+    *,
+    is_note: bool,
+    max_bytes: int | None,
+    sibling_roots: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    if is_note:
+        meta = markdown.compile_note_meta(to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots)
+        out: dict[str, Any] = {"ok": True, "brain": cfg.name, "kind": "meta", "ref": to, "path": to, **meta}
+    else:
+        out = {
+            "ok": True,
+            "brain": cfg.name,
+            "kind": "meta",
+            "target_kind": "file",
+            "ref": to,
+            "path": to,
+            "bytes": len(raw_bytes),
+            "metadata": {},
+        }
+    return _cap_json_bytes(out, max_bytes)
+
+
+def _normalize_resolved_target(note_path: str, raw_target: str, *, brain_rel_prefix: str = "") -> str:
+    if not raw_target or _SCHEME_PREFIX_RE.match(raw_target):
+        return raw_target
+    lhs, sep, frag = raw_target.partition("#")
+    eff_note = f"{brain_rel_prefix}/{note_path}" if brain_rel_prefix else note_path
+    if not lhs:
+        base = eff_note
+    elif lhs.startswith("/"):
+        stripped = lhs.lstrip("/")
+        base = f"{brain_rel_prefix}/{stripped}" if brain_rel_prefix else stripped
+    else:
+        base = posixpath.normpath(posixpath.join(posixpath.dirname(eff_note), lhs))
+    return f"{base}#{frag}" if sep else base
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +197,9 @@ class _ReadOpts:
     fmt: str = "json"
     max_bytes: int | None = None
     warn_raw_trunc: bool = False
+    meta: bool = False
     outline: bool = False
+    shallow: bool = False
     full: bool = False
     note_extras: dict[str, tuple[str, list[str]]] | None = None
     view: config.ViewSpec | None = None
@@ -146,6 +208,7 @@ class _ReadOpts:
     links: str | None = None
     links_spec: frozenset[int] | None = None
     match: str = ""
+    brain_rel_prefix: str = ""
 
 
 def _with_view(out: dict[str, Any], opts: _ReadOpts) -> dict[str, Any]:
@@ -195,25 +258,49 @@ def _compact_note(comp: dict[str, Any], *, full: bool) -> dict[str, Any]:
     return comp if full else {k: v for k, v in comp.items() if k not in _COMPACT_NOTE_OMIT}
 
 
-def _compile_note_envelope(cfg: config.Config, to: str, raw_bytes: bytes, opts: _ReadOpts) -> dict[str, Any]:
+def _compile_note_envelope(
+    cfg: config.Config,
+    to: str,
+    raw_bytes: bytes,
+    opts: _ReadOpts,
+    *,
+    sibling_roots: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     match_cnt: int | None = None
     links_cnt: int | None = None
-    if opts.note_extras is not None:
-        comp, md_body, fm_links = markdown.compile_note_text_view(to, raw_bytes, brain_name=cfg.name)
+    subheadings: list[dict[str, Any]] | None = None
+    if opts.shallow:
+        comp, md_body, fm_links, subheadings = markdown.compile_note_shallow(
+            to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots
+        )
+        md_out, match_cnt, links_cnt = _transform_body(md_body, opts)
+        if opts.note_extras is not None:
+            opts.note_extras[to] = (md_out, fm_links)
+        rec = {**_compact_note(comp, full=opts.full), "text": md_out}
+    elif opts.note_extras is not None:
+        comp, md_body, fm_links = markdown.compile_note_text_view(
+            to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots
+        )
         md_out, match_cnt, links_cnt = _transform_body(md_body, opts)
         opts.note_extras[to] = (md_out, fm_links)
         rec = _compact_note(comp, full=opts.full)
     elif opts.match or opts.link_ids:
-        comp, md_body, _ = markdown.compile_note_text_view(to, raw_bytes, brain_name=cfg.name)
+        comp, md_body, _ = markdown.compile_note_text_view(
+            to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots
+        )
         md_out, match_cnt, links_cnt = _transform_body(md_body, opts)
         rec = {**_compact_note(comp, full=opts.full), "text": md_out}
     else:
-        comp = markdown.compile_note(to, raw_bytes, brain_name=cfg.name)
+        comp = markdown.compile_note(to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots)
         rec = _compact_note(comp, full=opts.full)
         if opts.no_urls and isinstance(rec.get("text"), str):
             rec = {**rec, "text": strip_markdown_urls(rec["text"])}
+    extra: dict[str, Any] = {}
+    if opts.shallow:
+        extra["shallow"] = True
+        extra["subheadings"] = subheadings or []
     out = _with_view(
-        {"ok": True, "brain": cfg.name, "kind": "note", "ref": to, "path": to, "record": rec},
+        {"ok": True, "brain": cfg.name, "kind": "note", "ref": to, "path": to, "record": rec, **extra},
         opts,
     )
     return _cap_json_bytes(_with_filter_meta(out, opts, match_cnt, links_cnt), opts.max_bytes)
@@ -246,6 +333,7 @@ def _extract_link_scope(
     *,
     is_note: bool,
     anchor: str,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str, str]:
     if not is_note:
         if anchor:
@@ -253,12 +341,14 @@ def _extract_link_scope(
         full_body = models.strip_unsafe_text(raw_bytes.decode("utf-8").removeprefix("\ufeff"))
         return "file", "", full_body, full_body
     if anchor:
-        sec = markdown.compile_note_section(to, raw_bytes, anchor, brain_name=cfg.name)
+        sec = markdown.compile_note_section(to, raw_bytes, anchor, brain_name=cfg.name, sibling_roots=sibling_roots)
         heading = sec.get("heading")
         title = str(heading.get("title") or "") if isinstance(heading, Mapping) else ""
         full_body = models.strip_unsafe_text(markdown_syntax.split_frontmatter(to, raw_bytes, parse_yaml=False)[1])
         return "section", title, full_body, str(sec["text"])
-    comp, full_body, _ = markdown.compile_note_text_view(to, raw_bytes, brain_name=cfg.name)
+    comp, full_body, _ = markdown.compile_note_text_view(
+        to, raw_bytes, brain_name=cfg.name, sibling_roots=sibling_roots
+    )
     return "note", str(comp.get("title") or ""), full_body, full_body
 
 
@@ -270,21 +360,30 @@ def _resolve_note_links(
     is_note: bool,
     anchor: str,
     opts: _ReadOpts,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | str:
-    kind, title, full_body, scope_body = _extract_link_scope(cfg, to, raw_bytes, is_note=is_note, anchor=anchor)
+    kind, title, full_body, scope_body = _extract_link_scope(
+        cfg, to, raw_bytes, is_note=is_note, anchor=anchor, sibling_roots=sibling_roots
+    )
     full_ref_defs = extract_ref_defs(full_body)
     full_link_map = extract_link_map(full_body)
     missing_ids: list[int] = []
     if opts.links_spec is None:
-        resolved = extract_used_link_ids(scope_body, full_link_map, ref_defs=full_ref_defs) if anchor else full_link_map
+        raw_resolved = (
+            extract_used_link_ids(scope_body, full_link_map, ref_defs=full_ref_defs) if anchor else full_link_map
+        )
     else:
-        resolved = {}
+        raw_resolved = {}
         for req_id in sorted(opts.links_spec):
             key = str(req_id)
             if key in full_link_map:
-                resolved[key] = full_link_map[key]
+                raw_resolved[key] = full_link_map[key]
             else:
                 missing_ids.append(req_id)
+    resolved = {
+        lid: _normalize_resolved_target(to, tgt, brain_rel_prefix=opts.brain_rel_prefix)
+        for lid, tgt in raw_resolved.items()
+    }
 
     if opts.fmt == "raw":
         if missing_ids and opts.warn_raw_trunc:
@@ -323,47 +422,86 @@ def _resolve_note_path(store: Store, to: str, view: config.ViewSpec | None) -> s
     return found
 
 
+def _read_note_section(
+    cfg: config.Config,
+    to: str,
+    raw_bytes: bytes,
+    *,
+    is_note: bool,
+    anchor: str,
+    opts: _ReadOpts,
+    sib_roots: Mapping[str, str],
+) -> dict[str, Any] | str:
+    if not is_note:
+        raise Error(f"{to}: missing anchor #{anchor}")
+    sec = markdown.compile_note_section(
+        to, raw_bytes, anchor, brain_name=cfg.name, sibling_roots=sib_roots, shallow=opts.shallow
+    )
+    full_lmap: dict[str, str] | None = None
+    full_rdefs: dict[str, str] | None = None
+    if opts.link_ids:
+        full_body = models.strip_unsafe_text(markdown_syntax.split_frontmatter(to, raw_bytes, parse_yaml=False)[1])
+        full_rdefs = extract_ref_defs(full_body)
+        full_lmap = extract_link_map(full_body)
+    sec_text, match_cnt, links_cnt = _transform_body(str(sec["text"]), opts, link_map=full_lmap, ref_defs=full_rdefs)
+    if opts.fmt == "raw":
+        if opts.match and match_cnt == 0:
+            return _emit_no_match_raw(opts)
+        return _cap_raw_bytes(sec_text, opts.max_bytes, warn=opts.warn_raw_trunc)
+    sec_env = _with_view(
+        {"ok": True, "brain": cfg.name, "kind": "section", "ref": to, "path": to, **sec, "text": sec_text}, opts
+    )
+    return _cap_json_bytes(_with_filter_meta(sec_env, opts, match_cnt, links_cnt), opts.max_bytes)
+
+
+def _read_raw_or_plain_file(
+    cfg: config.Config,
+    to: str,
+    raw_bytes: bytes,
+    *,
+    is_note: bool,
+    opts: _ReadOpts,
+    sib_roots: Mapping[str, str],
+) -> dict[str, Any] | str:
+    if opts.shallow and is_note:
+        _, sh_body, _, _ = markdown.compile_note_shallow(to, raw_bytes, brain_name=cfg.name, sibling_roots=sib_roots)
+        sh_text, match_cnt, _ = _transform_body(sh_body, opts)
+        if opts.match and match_cnt == 0:
+            return _emit_no_match_raw(opts)
+        return _cap_raw_bytes(sh_text, opts.max_bytes, warn=opts.warn_raw_trunc)
+    raw_text = raw_bytes.decode("utf-8").removeprefix("\ufeff")
+    if opts.fmt == "raw":
+        return _read_raw_note_file(to, raw_bytes, raw_text, is_note=is_note, opts=opts)
+    file_text, match_cnt, links_cnt = _transform_body(models.strip_unsafe_text(raw_text), opts)
+    file_env = _with_view(
+        {"ok": True, "brain": cfg.name, "kind": "file", "ref": to, "path": to, "text": file_text}, opts
+    )
+    return _cap_json_bytes(_with_filter_meta(file_env, opts, match_cnt, links_cnt), opts.max_bytes)
+
+
 def _read_note_file(store: Store, cfg: config.Config, to: str, *, anchor: str, opts: _ReadOpts) -> dict[str, Any] | str:
     to = _resolve_note_path(store, to, opts.view)
     raw_bytes = store.read(to, MAX_NOTE)
     is_note = markdown.is_authored_note(store, to)
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
     if opts.links is not None:
-        return _resolve_note_links(cfg, to, raw_bytes, is_note=is_note, anchor=anchor, opts=opts)
+        return _resolve_note_links(
+            cfg, to, raw_bytes, is_note=is_note, anchor=anchor, opts=opts, sibling_roots=sib_roots
+        )
+    if opts.meta:
+        env_m = _meta_note_file(cfg, to, raw_bytes, is_note=is_note, max_bytes=opts.max_bytes, sibling_roots=sib_roots)
+        return _with_view(env_m, opts)
     if opts.outline:
         text = "" if is_note else raw_bytes.decode("utf-8").removeprefix("\ufeff")
-        env = _outline_note_file(cfg, to, raw_bytes, text, is_note=is_note, max_bytes=None)
+        env = _outline_note_file(cfg, to, raw_bytes, text, is_note=is_note, max_bytes=None, sibling_roots=sib_roots)
         return _cap_json_bytes(_with_view(env, opts), opts.max_bytes)
+    if opts.shallow and not is_note:
+        raise InputError("--shallow is only supported for Markdown notes")
     if anchor:
-        if not is_note:
-            raise Error(f"{to}: missing anchor #{anchor}")
-        sec = markdown.compile_note_section(to, raw_bytes, anchor, brain_name=cfg.name)
-        full_lmap: dict[str, str] | None = None
-        full_rdefs: dict[str, str] | None = None
-        if opts.link_ids:
-            full_body = models.strip_unsafe_text(markdown_syntax.split_frontmatter(to, raw_bytes, parse_yaml=False)[1])
-            full_rdefs = extract_ref_defs(full_body)
-            full_lmap = extract_link_map(full_body)
-        sec_text, match_cnt, links_cnt = _transform_body(
-            str(sec["text"]), opts, link_map=full_lmap, ref_defs=full_rdefs
-        )
-        if opts.fmt == "raw":
-            if opts.match and match_cnt == 0:
-                return _emit_no_match_raw(opts)
-            return _cap_raw_bytes(sec_text, opts.max_bytes, warn=opts.warn_raw_trunc)
-        sec_env = _with_view(
-            {"ok": True, "brain": cfg.name, "kind": "section", "ref": to, "path": to, **sec, "text": sec_text}, opts
-        )
-        return _cap_json_bytes(_with_filter_meta(sec_env, opts, match_cnt, links_cnt), opts.max_bytes)
+        return _read_note_section(cfg, to, raw_bytes, is_note=is_note, anchor=anchor, opts=opts, sib_roots=sib_roots)
     if opts.fmt == "raw" or not is_note:
-        raw_text = raw_bytes.decode("utf-8").removeprefix("\ufeff")
-        if opts.fmt == "raw":
-            return _read_raw_note_file(to, raw_bytes, raw_text, is_note=is_note, opts=opts)
-        file_text, match_cnt, links_cnt = _transform_body(models.strip_unsafe_text(raw_text), opts)
-        file_env = _with_view(
-            {"ok": True, "brain": cfg.name, "kind": "file", "ref": to, "path": to, "text": file_text}, opts
-        )
-        return _cap_json_bytes(_with_filter_meta(file_env, opts, match_cnt, links_cnt), opts.max_bytes)
-    return _compile_note_envelope(cfg, to, raw_bytes, opts)
+        return _read_raw_or_plain_file(cfg, to, raw_bytes, is_note=is_note, opts=opts, sib_roots=sib_roots)
+    return _compile_note_envelope(cfg, to, raw_bytes, opts, sibling_roots=sib_roots)
 
 
 def _validate_match_opt(match: str | None) -> str:
@@ -391,7 +529,9 @@ def _validate_links_opt(links: str | None) -> frozenset[int] | None:
 def _validate_read_flag_combos(
     *,
     fmt: str,
+    meta: bool,
     outline: bool,
+    shallow: bool,
     full: bool,
     no_urls: bool,
     link_ids: bool,
@@ -399,6 +539,17 @@ def _validate_read_flag_combos(
     match: str | None,
 ) -> None:
     pairs = (
+        (meta and outline, "--meta cannot be combined with --outline"),
+        (meta and full, "--meta cannot be combined with --full"),
+        (meta and shallow, "--meta cannot be combined with --shallow"),
+        (meta and fmt == "raw", "--meta cannot be combined with --format raw"),
+        (meta and no_urls, "--meta cannot be combined with --no-urls"),
+        (meta and link_ids, "--meta cannot be combined with --link-ids"),
+        (meta and match is not None, "--meta cannot be combined with --match"),
+        (meta and links is not None, "--meta cannot be combined with --links"),
+        (shallow and outline, "--shallow cannot be combined with --outline"),
+        (shallow and full, "--shallow cannot be combined with --full"),
+        (shallow and links is not None, "--shallow cannot be combined with --links"),
         (outline and full, "--outline cannot be combined with --full"),
         (outline and fmt == "raw", "--outline cannot be combined with --format raw"),
         (outline and no_urls, "--no-urls cannot be combined with --outline"),
@@ -422,7 +573,9 @@ def validate_read_args(
     *,
     fmt: str = "json",
     max_bytes: int | None = None,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     no_urls: bool = False,
     link_ids: bool = False,
@@ -433,7 +586,15 @@ def validate_read_args(
     if fmt not in {"json", "raw", "text"}:
         raise InputError("format must be 'json', 'raw', or 'text'")
     _validate_read_flag_combos(
-        fmt=fmt, outline=outline, full=full, no_urls=no_urls, link_ids=link_ids, links=links, match=match
+        fmt=fmt,
+        meta=meta,
+        outline=outline,
+        shallow=shallow,
+        full=full,
+        no_urls=no_urls,
+        link_ids=link_ids,
+        links=links,
+        match=match,
     )
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise InputError("--max-bytes must be at least 1")
@@ -452,7 +613,9 @@ def validate_read_many_args(
     *,
     fmt: str = "json",
     max_bytes: int | None = None,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     no_urls: bool = False,
     link_ids: bool = False,
@@ -471,7 +634,9 @@ def validate_read_many_args(
             raw,
             fmt=fmt,
             max_bytes=max_bytes,
+            meta=meta,
             outline=outline,
+            shallow=shallow,
             full=full,
             no_urls=no_urls,
             link_ids=link_ids,
@@ -481,6 +646,35 @@ def validate_read_many_args(
         for raw in raw_targets
     ]
     return list(dict.fromkeys(cleaned))
+
+
+def _record_meta_envelope(
+    cfg: config.Config, hp: str, hr: dict[str, Any], rk: str, rr: str, opts: _ReadOpts
+) -> dict[str, Any]:
+    omit = {"text", "links", "headings", "tasks", "sources"}
+    meta_map = {k: v for k, v in hr.items() if k not in omit and v not in ("", {}, [], None)}
+    if trust := models.derive_okf_trust(hr):
+        meta_map["trust"] = trust
+    if isinstance(hr.get("links"), list) and hr["links"]:
+        meta_map["links_count"] = len(hr["links"])
+    if isinstance(hr.get("sources"), list) and hr["sources"]:
+        meta_map["sources_count"] = len(hr["sources"])
+    raw_txt = str(hr.get("text") or "")
+    env = _with_view(
+        {
+            "ok": True,
+            "brain": cfg.name,
+            "kind": "meta",
+            "target_kind": rk,
+            "ref": rr,
+            "path": hp,
+            "title": str(hr.get("title") or rr),
+            "bytes": len(raw_txt.encode("utf-8")),
+            "metadata": meta_map,
+        },
+        opts,
+    )
+    return _cap_json_bytes(env, opts.max_bytes)
 
 
 def _format_record_output(
@@ -500,9 +694,13 @@ def _format_record_output(
         raise InputError("JSON records do not support #fragments")
     if opts.links is not None:
         raise InputError("--links is only supported for Markdown notes and files, not JSON memory records")
+    if opts.shallow:
+        raise InputError("--shallow is only supported for Markdown notes")
+    if opts.meta:
+        return _record_meta_envelope(cfg, hp, hr, rk, rr, opts)
     if opts.outline:
         base = _outline_from_text(cfg.name, rr, hp, str(hr.get("text") or ""), target_kind=rk)
-        env: dict[str, Any] = _with_view(
+        env = _with_view(
             {
                 **base,
                 "title": str(hr.get("title") or rr),
@@ -532,18 +730,21 @@ def _read_cross_brain(
 ) -> dict[str, Any] | str:
     if opts.view is not None:
         raise InputError(f"cross-brain reads are not permitted under view {opts.view.name!r}")
-    host, _, rest = to.removeprefix("bf://").partition("/")
+    host, _, rest = to.partition("/")
     if not refs.is_cross_brain_note_path(rest):
         raise InputError(
             f"{to}: cross-brain reads target sibling note directories only (concepts/, projects/, actions/)"
         )
     sib = config.resolve_brain(store, cfg, host)
     sib_cfg = config.load(sib)
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
     sib_opts = _ReadOpts(
         fmt=opts.fmt,
         max_bytes=opts.max_bytes,
         warn_raw_trunc=opts.warn_raw_trunc,
+        meta=opts.meta,
         outline=opts.outline,
+        shallow=opts.shallow,
         full=opts.full,
         note_extras=opts.note_extras,
         no_urls=opts.no_urls,
@@ -551,6 +752,7 @@ def _read_cross_brain(
         links=opts.links,
         links_spec=opts.links_spec,
         match=opts.match,
+        brain_rel_prefix=sib_roots.get(host, ""),
     )
     resolved = _resolve_note_path(sib, rest, None)
     if not refs.is_cross_brain_note_path(resolved):
@@ -576,27 +778,42 @@ def _read_record_target(
     raise Error(f"record {to} not found")
 
 
+def _try_read_bare_alias(
+    store: Store, cfg: config.Config, ctx: _ReadCtx, target: str, opts: _ReadOpts
+) -> dict[str, Any] | str | None:
+    al_head, has_al_hash, al_anchor = target.partition("#")
+    if not (
+        al_head and "/" not in al_head and ":" not in al_head and "?" not in al_head and not al_head.endswith(".md")
+    ):
+        return None
+    if has_al_hash and not al_anchor:
+        raise InputError("invalid empty #anchor fragment")
+    if opts.outline and al_anchor:
+        raise InputError("--outline does not support #anchor fragments")
+    if opts.meta and al_anchor:
+        raise InputError("--meta does not support #anchor fragments")
+    if alias_hit := find_by_alias(store, al_head, _ctx=ctx):
+        return _format_record_output(store, cfg, alias_hit[0], alias_hit[1], al_head, anchor=al_anchor, opts=opts)
+    raise Error(f"target {target} not found")
+
+
 def _read_one(store: Store, cfg: config.Config, ctx: _ReadCtx, target: str, opts: _ReadOpts) -> dict[str, Any] | str:
     # Resolve bare alias (with optional #anchor) before path/URI parsing.
-    al_head, has_al_hash, al_anchor = target.partition("#")
-    if al_head and "/" not in al_head and ":" not in al_head and "?" not in al_head and not al_head.endswith(".md"):
-        if has_al_hash and not al_anchor:
-            raise InputError("invalid empty #anchor fragment")
-        if opts.outline and al_anchor:
-            raise InputError("--outline does not support #anchor fragments")
-        if alias_hit := find_by_alias(store, al_head, _ctx=ctx):
-            return _format_record_output(store, cfg, alias_hit[0], alias_hit[1], al_head, anchor=al_anchor, opts=opts)
-        raise Error(f"target {target} not found")
+    if (alias_out := _try_read_bare_alias(store, cfg, ctx, target, opts)) is not None:
+        return alias_out
 
-    parsed = as_input(refs.parse_link, "target", target, cfg.name, relative_base=False)
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
+    parsed = as_input(refs.parse_link, "target", target, cfg.name, relative_base=False, sibling_roots=sib_roots)
     kind, to, anchor = str(parsed["kind"]), str(parsed["to"]), str(parsed["anchor"])
     if opts.outline and anchor:
         raise InputError("--outline does not support #anchor fragments")
+    if opts.meta and anchor:
+        raise InputError("--meta does not support #anchor fragments")
     if kind == "brain":
         return _read_cross_brain(store, cfg, to, anchor, opts=opts)
     if kind == "url":
         if (hit := find_by_alias(store, to, _ctx=ctx)) is None:
-            raise InputError("external URLs are not read offline; pass a note path, source:id, alias, or bf:// URI")
+            raise InputError("external URLs are not read offline; pass a note path, source:id, alias, or sibling path")
         return _format_record_output(store, cfg, hit[0], hit[1], to, anchor=anchor, opts=opts)
     if kind == "record":
         return _read_record_target(store, cfg, ctx, to, anchor, opts=opts)
@@ -614,7 +831,9 @@ def read_target(
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     view: str = "",
     no_urls: bool = False,
@@ -631,7 +850,9 @@ def read_target(
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     view: str = "",
     no_urls: bool = False,
@@ -648,7 +869,9 @@ def read_target(
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     view: str = "",
     no_urls: bool = False,
@@ -664,7 +887,9 @@ def read_target(
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     view: str = "",
     no_urls: bool = False,
@@ -672,12 +897,14 @@ def read_target(
     links: str | None = None,
     match: str | None = None,
 ) -> dict[str, Any] | str:
-    """Strictly read-only allowlisted resolver for notes, `#anchor` sections, `source:id` records, aliases, or `bf://` URIs."""
+    """Strictly read-only allowlisted resolver for notes, `#anchor` sections, `source:id` records, aliases, or declared sibling notes."""
     target = validate_read_args(
         raw_target,
         fmt=fmt,
         max_bytes=max_bytes,
+        meta=meta,
         outline=outline,
+        shallow=shallow,
         full=full,
         no_urls=no_urls,
         link_ids=link_ids,
@@ -695,7 +922,9 @@ def read_target(
                 fmt="json",
                 max_bytes=None,
                 warn_raw_trunc=False,
+                meta=meta,
                 outline=outline,
+                shallow=shallow,
                 note_extras=extras,
                 view=active_view,
                 no_urls=no_urls,
@@ -716,7 +945,9 @@ def read_target(
             fmt=fmt,
             max_bytes=max_bytes,
             warn_raw_trunc=warn_raw_trunc,
+            meta=meta,
             outline=outline,
+            shallow=shallow,
             full=full,
             view=active_view,
             no_urls=no_urls,
@@ -733,7 +964,9 @@ def _read_targets_with_extras(
     raw_targets: Sequence[str],
     *,
     max_bytes: int | None = None,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     collect_extras: bool = False,
     view: str = "",
@@ -746,7 +979,9 @@ def _read_targets_with_extras(
         raw_targets,
         fmt="json",
         max_bytes=max_bytes,
+        meta=meta,
         outline=outline,
+        shallow=shallow,
         full=full,
         no_urls=no_urls,
         link_ids=link_ids,
@@ -762,7 +997,9 @@ def _read_targets_with_extras(
         fmt="json",
         max_bytes=max_bytes,
         warn_raw_trunc=False,
+        meta=meta,
         outline=outline,
+        shallow=shallow,
         full=full,
         note_extras=extras,
         view=active_view,
@@ -804,7 +1041,9 @@ def read_targets(
     raw_targets: Sequence[str],
     *,
     max_bytes: int | None = None,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     full: bool = False,
     view: str = "",
     no_urls: bool = False,
@@ -817,7 +1056,9 @@ def read_targets(
         store,
         raw_targets,
         max_bytes=max_bytes,
+        meta=meta,
         outline=outline,
+        shallow=shallow,
         full=full,
         view=view,
         no_urls=no_urls,
@@ -835,7 +1076,9 @@ def read_targets_text(
     max_bytes: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
+    meta: bool = False,
     outline: bool = False,
+    shallow: bool = False,
     view: str = "",
     no_urls: bool = False,
     link_ids: bool = False,
@@ -847,7 +1090,9 @@ def read_targets_text(
         store,
         raw_targets,
         max_bytes=None,
+        meta=meta,
         outline=outline,
+        shallow=shallow,
         collect_extras=True,
         view=view,
         no_urls=no_urls,

@@ -9,14 +9,13 @@ from dataclasses import dataclass, field
 
 from bf import index
 from bf.index import WORD_RE
-from bf.markdown_syntax import parse_attr_block, step_fence
+from bf.markdown_syntax import step_fence
 from bf.query import fold_ascii
 
 MAX_LINK_SPEC_IDS = 10_000
 
 _AUTOLINK_RE = re.compile(r"<(?:https?://|mailto:)[^>\s]+>", re.IGNORECASE)
 _REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:[ \t]+(\S.*)$")
-_ATTR_HEAD_RE = re.compile(r"^\{:?([^{}\r\n]+)\}")
 _ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _LIST_ITEM_RE = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+")
@@ -109,17 +108,6 @@ def _scan_inline_dest(line: str, open_paren: int) -> int:
     return -1
 
 
-def _skip_link_attr(line: str, pos: int) -> int:
-    if (
-        pos < len(line)
-        and line[pos] == "{"
-        and (m := _ATTR_HEAD_RE.match(line[pos:]))
-        and parse_attr_block(m.group(1).strip(), "read", strict=False) is not None
-    ):
-        return pos + m.end()
-    return pos
-
-
 def _extract_inline_target(raw_inner: str) -> str:
     """Extract the link destination from inside `(...)` or after `[id]:`, handling `<...>` and optional titles."""
     inner = raw_inner.strip()
@@ -190,11 +178,11 @@ def _try_parse_link(line: str, start: int, ref_defs: Mapping[str, str]) -> tuple
         if close_p == -1:
             return None
         target = _extract_inline_target(line[after + 1 : close_p])
-        return is_img, label, target, _skip_link_attr(line, close_p + 1)
+        return is_img, label, target, close_p + 1
     if after < len(line) and line[after] == "[" and (ref_end := line.find("]", after + 1)) != -1:
         ref_key = (line[after + 1 : ref_end] or label).strip().lower()
         if ref_key in ref_defs:
-            return is_img, label, ref_defs[ref_key], _skip_link_attr(line, ref_end + 1)
+            return is_img, label, ref_defs[ref_key], ref_end + 1
     return None
 
 

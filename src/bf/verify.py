@@ -346,11 +346,16 @@ def _check_authored_notes(
     anchors: dict[tuple[str, str], set[str]] = {}
     note_links: dict[str, list[dict[str, Any]]] = {}
     note_citations: dict[str, list[tuple[str, str]]] = {}
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
     for ref in authored_list:
         src = ref.split("/")[0]
         try:
             item, body, parsed_headings, cands = markdown.compile_note_for_check(
-                ref, store.read(ref, models.MAX_NOTE), brain_name=cfg.name, collect_citations=opts.citations_enabled
+                ref,
+                store.read(ref, models.MAX_NOTE),
+                brain_name=cfg.name,
+                collect_citations=opts.citations_enabled,
+                sibling_roots=sib_roots,
             )
         except (Error, OSError) as err:
             issues.err("note", str(err) if isinstance(err, Error) else f"{ref}: unreadable file")

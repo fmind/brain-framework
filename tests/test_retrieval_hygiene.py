@@ -28,12 +28,12 @@ def test_read_no_urls_strips_inline_links_and_autolinks_while_preserving_code(
             b"updated: 2026-12-01\n"
             b"url: https://example.test/guide\n"
             b"links:\n"
-            b"  - bf:///concepts/welcome.md\n"
+            b"  - /concepts/welcome.md\n"
             b"  - https://example.test/ext\n"
             b"---\n\n"
             b"# [Guide Home](https://example.test/home)\n\n"
             b"Read [Design Doc](https://example.test/wiki/Spec_(v2)) and "
-            b"[Welcome](../concepts/welcome.md#conventions){rel=cites} plus "
+            b"[Welcome](../concepts/welcome.md#conventions) plus "
             b"[Angle](<https://example.test/a b>) and [Ref Doc][r1].\n\n"
             b"Direct autolink <https://example.test/raw> and <mailto:ops@example.test> inline.\n\n"
             b"![Architecture diagram](https://example.test/arch.png)\n\n"
@@ -58,7 +58,7 @@ def test_read_no_urls_strips_inline_links_and_autolinks_while_preserving_code(
     txt = reader.read_target(st, "concepts/guide.md", fmt="text", no_urls=True)
     assert "# Guide Home" in txt
     assert "Read Design Doc and Welcome plus Angle and Ref Doc." in txt
-    assert "{rel=cites}" not in txt
+    assert "{rel=" not in txt
     assert "Direct autolink and inline." in txt
     assert "Architecture diagram" in txt
     assert "!Architecture" not in txt
@@ -255,10 +255,16 @@ def test_review_unmarked_inline_prose_links_default_to_related_to(tmp_path: Path
     st.write(
         "projects/explicit-rel.md",
         (
-            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n---\n\n"
+            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+            b"links:\n"
+            b"  - { to: /concepts/hub.md, rel: evidence }\n"
+            b"  - { to: /concepts/part.md, rel: part-of }\n"
+            b"  - { to: /concepts/owner.md, rel: owner }\n"
+            b"  - { to: 'feed:m1', rel: depends-on }\n"
+            b"---\n\n"
             b"# Explicit Rel\n\n"
-            b"Backed by [Hub](../concepts/hub.md){rel=evidence}, [Part](../concepts/part.md){rel=part-of}, "
-            b"[Owner](../concepts/owner.md){rel=owner}, and [Feed](feed:m1){rel=depends-on}.\n"
+            b"Backed by [Hub](../concepts/hub.md), [Part](../concepts/part.md), "
+            b"[Owner](../concepts/owner.md), and [Feed](feed:m1).\n"
         ),
     )
     st.write(
@@ -273,15 +279,16 @@ def test_review_unmarked_inline_prose_links_default_to_related_to(tmp_path: Path
         "projects/fm-unmarked.md",
         (
             b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
-            b"links:\n  - bf:///concepts/hub.md\n---\n\n"
+            b"links:\n  - /concepts/hub.md\n---\n\n"
             b"# Frontmatter Unmarked\n\nDeclared dependency in frontmatter.\n"
         ),
     )
     st.write(
         "projects/record-prose.md",
         (
-            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n---\n\n"
-            b"# Record Prose\n\nCites memory [M1](feed:m1) directly and [M2](feed:m2){rel=related-to} laterally.\n"
+            b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
+            b"links:\n  - { to: 'feed:m2', rel: related-to }\n---\n\n"
+            b"# Record Prose\n\nCites memory [M1](feed:m1) directly.\n"
         ),
     )
     records.ingest(
@@ -548,7 +555,7 @@ def test_reader_filter_link_map_replace_and_spec_parser() -> None:
     body = (
         "# [Guide Home](https://example.test/home)\n\n"
         'See [Design Doc](https://example.test/wiki/Spec_(v2) "Spec") and '
-        "[Welcome](../concepts/welcome.md#conventions){rel=cites} plus "
+        "[Welcome](../concepts/welcome.md#conventions) plus "
         "[Angle](<https://example.test/a b>) and [Ref Doc][r1] and [r2][].\n\n"
         "Duplicate [Home Again](https://example.test/home) and autolink <https://example.test/raw> "
         "plus <http://example.test/plain> and <mailto:ops@example.test>.\n\n"
@@ -589,7 +596,7 @@ def test_reader_filter_link_map_replace_and_spec_parser() -> None:
     replaced = replace_markdown_urls_with_ids(body, lmap)
     assert "# [Guide Home][1]" in replaced
     assert "See [Design Doc][2] and [Welcome][3] plus [Angle][4] and [Ref Doc][5] and [r2][6]." in replaced
-    assert "{rel=cites}" not in replaced
+    assert "{rel=" not in replaced
     assert "Duplicate [Home Again][1] and autolink [7] plus [8] and [9]." in replaced
     assert "![Architecture diagram][10]" in replaced
     assert "- [ ] Keep checkbox and [Task][11] and [`code`][12] and [Empty]()" in replaced
@@ -664,7 +671,7 @@ def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.
             b"aliases: [guide-alias]\n"
             b"url: https://example.test/guide\n"
             b"links:\n"
-            b"  - bf:///concepts/welcome.md\n"
+            b"  - /concepts/welcome.md\n"
             b"  - https://example.test/fm-ext\n"
             b"---\n\n"
             b"# [Guide Home](https://example.test/home)\n\n"
@@ -816,7 +823,7 @@ def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.
     assert "links_count=1" in reader.read_target(st, "actions/b/raw.txt", fmt="text", link_ids=True)
     with pytest.raises(Error, match="missing anchor"):
         reader.read_target(st, "actions/b/raw.txt#missing", fmt="json", links="all")
-    assert reader.read_target(st, "bf://sib/concepts/policy.md", fmt="json", links="all")["links"] == {
+    assert reader.read_target(st, "sib/concepts/policy.md", fmt="json", links="all")["links"] == {
         "1": "https://example.test/rule"
     }
 

@@ -72,7 +72,7 @@ description: Launch one focused product page.
 
 ## Decision {#decision}
 
-Ship one product page first ([brief](workspace:brief){rel=cites}).
+Ship one product page first ([brief](workspace:brief)).
 EOF
 
 bf build

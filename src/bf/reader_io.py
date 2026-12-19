@@ -116,7 +116,7 @@ def _scan_alias_files(
     scanned: int = 0,
 ) -> tuple[tuple[str, dict[str, Any]] | None, int]:
     candidates = set(refs.alias_variants(identity))
-    # Drop leading quote so needles also match local `bf:///<id>` / `bf://<brain>/<id>` URI values.
+    # Drop leading quote so needles also match leading-slash bundle-root values.
     needles = [models.encode(c).rstrip(b"\n")[1:] for c in candidates]
     matched: list[tuple[str, dict[str, Any]]] = []
     for path in paths:

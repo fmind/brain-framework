@@ -125,9 +125,9 @@ run = "betterleaks git --staged --redact=100 --verbose --no-banner"
 
 [tasks."check:links"]
 description = "Check repository Markdown links and anchors; check:docs owns documentation links"
-# Custom sensor refs and `bf://` URIs are validated by `tests/test_examples.py`.
+# Custom sensor refs are validated by `tests/test_examples.py`.
 shell = "sh -c"
-run = "lychee --offline --include-fragments --no-progress --hidden --extensions md --exclude-path '(^|/)docs/' --exclude '^(bf|issues|workspace):' ."
+run = "lychee --offline --include-fragments --no-progress --hidden --extensions md --exclude-path '(^|/)docs/' --exclude '^(issues|workspace):' ."
 
 [tasks."check:lint"]
 alias = "cl"

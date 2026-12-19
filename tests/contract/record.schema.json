@@ -1,5 +1,19 @@
 {
   "$defs": {
+    "Attribution": {
+      "additionalProperties": true,
+      "properties": {
+        "at": {
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|[12][0-9]))(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2}))?$",
+          "type": "string"
+        },
+        "by": { "maxLength": 512, "minLength": 1, "type": "string" }
+      },
+      "required": ["by", "at"],
+      "title": "Attribution",
+      "type": "object"
+    },
     "Heading": {
       "additionalProperties": false,
       "properties": {
@@ -20,7 +34,7 @@
         "meta": { "$ref": "#/$defs/Meta" },
         "section": { "maxLength": 256, "type": "string" },
         "to": {
-          "description": "Universal ref: note path, source:id, bf://<brain>/<note>, or URL.",
+          "description": "Universal ref: note path, source:id, <brain>/<note>, or URL.",
           "maxLength": 8192,
           "minLength": 1,
           "type": "string"
@@ -34,6 +48,23 @@
       "additionalProperties": { "maxLength": 4096, "type": "string" },
       "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$" },
       "title": "Meta",
+      "type": "object"
+    },
+    "ProvenanceSource": {
+      "additionalProperties": true,
+      "minProperties": 1,
+      "properties": {
+        "author": { "maxLength": 512, "type": "string" },
+        "id": { "maxLength": 256, "minLength": 1, "type": "string" },
+        "last_modified": {
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|[12][0-9]))(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2}))?$",
+          "type": "string"
+        },
+        "resource": { "maxLength": 8192, "minLength": 1, "type": "string" },
+        "title": { "maxLength": 4096, "type": "string" }
+      },
+      "title": "ProvenanceSource",
       "type": "object"
     },
     "Task": {
@@ -75,6 +106,10 @@
       "minLength": 1,
       "type": "string"
     },
+    "generated": {
+      "$ref": "#/$defs/Attribution",
+      "description": "OKF generation attribution (actor and ISO timestamp)."
+    },
     "headings": {
       "description": "Compiled Markdown headings with optional attr_list meta.",
       "items": { "$ref": "#/$defs/Heading" },
@@ -93,6 +128,12 @@
       "type": "string"
     },
     "kind": { "description": "Top-level record kind (note or memory).", "enum": ["note", "memory"], "type": "string" },
+    "license": {
+      "description": "SPDX or bundle license identifier (e.g. CC-BY-4.0, MIT).",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "links": {
       "description": "Normalized outgoing links.",
       "items": { "$ref": "#/$defs/Link" },
@@ -102,6 +143,12 @@
     "ref": {
       "description": "Universal brain-local reference (note path or source:id).",
       "maxLength": 4200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "resource": {
+      "description": "Target external URL, bundle/relative file path, or source:id reference.",
+      "maxLength": 8192,
       "minLength": 1,
       "type": "string"
     },
@@ -120,6 +167,12 @@
       "pattern": "^[a-z][a-z0-9-]{0,63}$",
       "type": "string"
     },
+    "sources": {
+      "description": "OKF provenance sources mapping claims to origins.",
+      "items": { "$ref": "#/$defs/ProvenanceSource" },
+      "maxItems": 500,
+      "type": "array"
+    },
     "stale_after": {
       "anyOf": [
         { "maxLength": 32, "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$", "type": "string" },
@@ -134,6 +187,12 @@
     "status": {
       "description": "Lifecycle status (e.g. draft, stable, active, open, done).",
       "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "superseded_by": {
+      "description": "Replacement note path (relative, /root, or sibling) when status is deprecated.",
+      "maxLength": 4096,
       "minLength": 1,
       "type": "string"
     },
@@ -169,6 +228,12 @@
       "minLength": 1,
       "pattern": "^(?:https?://[^\\s/?#]+\\S*|(?:mailto|urn):\\S+)$",
       "type": "string"
+    },
+    "verified": {
+      "description": "OKF verification ledger entries.",
+      "items": { "$ref": "#/$defs/Attribution" },
+      "maxItems": 200,
+      "type": "array"
     }
   },
   "required": ["ref", "source", "kind", "title"],

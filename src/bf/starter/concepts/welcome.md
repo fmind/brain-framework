@@ -13,15 +13,15 @@ This folder is a plain-file second brain you own in Git. Write notes in Markdown
 
 Everything compiles into flat JSONL under the memories folder so standard tools like ripgrep, jq, and DuckDB can read it anytime.
 
-## Conventions {#conventions scope=brain}
+## Conventions
 
-- **Add heading anchors** so you and your coding agents can read one exact section instead of an entire file.
-- **Link decisions to evidence** using relative paths like [Conventions](#conventions){rel=self}, source records, or brain URIs.
-- **Tag link relationships** in prose or frontmatter:
+- **Add heading anchors only when needed** (natural heading slugs work automatically; use `{#id}` for long or translated titles).
+- **Link decisions to evidence** using pure relative paths like [Conventions](#conventions), `<source>:<id>` record refs, or declared sibling brain paths.
+- **Keep frontmatter lean** and declare typed relationships under frontmatter `links:` instead of inline attributes:
 
-```text
-Prose link:       [Conventions](#conventions){rel=...}
-Frontmatter link: bf:///concepts/welcome.md?rel=...
+```yaml
+links:
+  - { to: /concepts/welcome.md#conventions, rel: follows }
 ```
 
 - **Rebuild and verify** after editing notes:

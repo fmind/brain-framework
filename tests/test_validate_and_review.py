@@ -201,15 +201,22 @@ def test_init_brain_incremental_build_sync_and_note_pruning(tmp_path: Path) -> N
         engine.init_brain(sym_dir)
 
     store.write(
-        "concepts/norm-uri.md", b"---\ntype: guide\nstatus: stable\nlinks:\n  - bf:///concepts/welcome.md\n---\n# N\n"
+        "concepts/norm-uri.md", b"---\ntype: guide\nstatus: stable\nlinks:\n  - /concepts/welcome.md\n---\n# N\n"
     )
     store.write(
         "concepts/up-uri.md",
-        b"---\ntype: guide\nstatus: stable\nlinks:\n  - BF://brain-123-my-brain/concepts/welcome.md\n---\n# U\n",
+        b"---\ntype: guide\nstatus: stable\nlinks:\n  - ../../sib/concepts/welcome.md\n---\n# U\n",
     )
-    assert engine.build(store)["ok"]
-    comp_up = markdown.compile_note("concepts/up-uri.md", store.read("concepts/up-uri.md"), brain_name="renamed")
+    assert engine.build(store)["ok"] is False
+    comp_up = markdown.compile_note(
+        "concepts/up-uri.md",
+        store.read("concepts/up-uri.md"),
+        brain_name="renamed",
+        sibling_roots={"sib": "../sib"},
+    )
     assert comp_up["links"][0]["kind"] == "brain"
+    assert comp_up["links"][0]["to"] == "sib/concepts/welcome.md"
+    store.delete("concepts/up-uri.md")
 
     store.write("concepts/bundle-topic/index.md", b"---\ntype: concept\nstatus: stable\n---\n# Bundle Topic\n")
     store.write("concepts/bundle-topic/outputs/draft.md", b"# Ignored Output\n")
@@ -313,7 +320,7 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
                     {"to": "projects:bad", "kind": "note", "anchor": "", "meta": {}, "section": ""},
                     {"to": "projects/../../etc/passwd", "kind": "note", "anchor": "", "meta": {}, "section": ""},
                     {"to": "javascript:alert(1)", "kind": "url", "anchor": "", "meta": {}, "section": ""},
-                    {"to": "bf://sib/notes:bad", "kind": "brain", "anchor": "", "meta": {}, "section": ""},
+                    {"to": "sib/notes:bad", "kind": "brain", "anchor": "", "meta": {}, "section": ""},
                     {"to": "meetings:decision-1", "kind": "record", "anchor": "frag", "meta": {}, "section": ""},
                 ],
             }
@@ -338,6 +345,11 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         "projects/hugestale.md", b"---\ntype: project\nstatus: draft\nowner: alice\nstale_after: 999y\n---\n# S3\n"
     )
     brain.write(
+        "projects/escape.md",
+        b"---\ntype: project\nstatus: draft\nowner: alice\n---\n\n# Escape\n\n"
+        b"- [Unknown brain](../../undeclared/concepts/x.md)\n",
+    )
+    brain.write(
         "projects/links.md",
         b"---\ntype: project\nstatus: draft\nowner: alice\nstale_after: 30d\nentity: org:acme\naliases: [proj:links]\n---\n\n"
         b"# Link Matrix\n\n"
@@ -350,11 +362,10 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         b"- [Unreadable attachment](../actions/demo/outputs/bad.md#sec)\n"
         b"- [Missing note](../concepts/ghost.md)\n"
         b"- [Missing anchor](../concepts/welcome.md#no-such-heading)\n"
-        b"- [Unknown brain](bf://undeclared/concepts/x.md)\n"
-        b"- [Good sib note](bf://sib/concepts/shared.md#known)\n"
-        b"- [Bad sib anchor](bf://sib/concepts/shared.md#missing)\n"
-        b"- [Bad sib note](bf://sib/concepts/missing.md)\n"
-        b"- [Corrupt sib heading](bf://sib/concepts/badutf.md#sec)\n",
+        b"- [Good sib note](../../sib/concepts/shared.md#known)\n"
+        b"- [Bad sib anchor](../../sib/concepts/shared.md#missing)\n"
+        b"- [Bad sib note](../../sib/concepts/missing.md)\n"
+        b"- [Corrupt sib heading](../../sib/concepts/badutf.md#sec)\n",
     )
 
     engine.build(brain)
@@ -383,7 +394,7 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         "memories/relbad.jsonl:1: note link 'projects:bad' must target a note directory",
         "memories/relbad.jsonl:1: note link 'projects/../../etc/passwd' must target a note directory",
         "memories/relbad.jsonl:1: url link must use https://",
-        "memories/relbad.jsonl:1: cross-brain link 'bf://sib/notes:bad' must target a sibling note under concepts/, projects/, or actions/",
+        "memories/relbad.jsonl:1: cross-brain link 'sib/notes:bad' must target a sibling note under concepts/, projects/, or actions/",
         "memories/wrongkind.jsonl:1: kind must equal 'memory'",
         "bf.yaml brains.missing-sib:",
         "record links do not support #anchor fragments",
@@ -392,15 +403,15 @@ def test_validate_catches_schema_link_anchor_memory_and_cross_brain_errors(tmp_p
         "broken link to concepts/ghost.md",
         "broken link to repos:missing",
         "missing anchor #no-such-heading in concepts/welcome.md",
-        "not declared in bf.yaml brains:",
-        "missing cross-brain anchor bf://sib/concepts/shared.md#missing",
-        "broken cross-brain link bf://sib/concepts/missing.md",
+        "leaves the brain",
+        "missing cross-brain anchor sib/concepts/shared.md#missing",
+        "broken cross-brain link sib/concepts/missing.md",
     ):
         assert expected in joined, f"missing expected problem {expected!r} in:\n{joined}"
 
     assert refs.record_link_problem({"kind": "record", "to": "github:foo\nbar", "anchor": ""})
     assert refs.record_link_problem({"kind": "url", "to": "https://example.com\n", "anchor": ""})
-    assert refs.record_link_problem({"kind": "brain", "to": "bf://sib\\x/concepts/a.md", "anchor": ""})
+    assert refs.record_link_problem({"kind": "brain", "to": "sib\\x/concepts/a.md", "anchor": ""})
 
 
 def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Store) -> None:
@@ -432,7 +443,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     )
     brain.write(
         "projects/overdue.md",
-        b"---\ntype: project\nstatus: active\nupdated: 2026-10-01\nstale_after: 14d\nentity: bf:///projects/overdue.md\n---\n\n# Overdue\n",
+        b"---\ntype: project\nstatus: active\nupdated: 2026-10-01\nstale_after: 14d\nentity: /projects/overdue.md\n---\n\n# Overdue\n",
     )
     brain.write(
         "projects/fresh-hours.md",
@@ -451,7 +462,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
                     "id": "WEB-9",
                     "title": "Launch update",
                     "updated": "2026-11-12T08:00:00Z",
-                    "links": ["bf:///projects/offline.md"],
+                    "links": ["/projects/offline.md"],
                     "aliases": ["alias:web-9"],
                 }
             ]
@@ -461,9 +472,13 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
 
     brain.write(
         "concepts/newer-note.md",
-        b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-14\n---\n\n# Newer {#top}\n\n"
-        b"See [overdue](../projects/overdue.md){rel=cites}, [self](#top), "
-        b"and [repo](https://example.com/acme/web#readme){rel=cites}.\n",
+        b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-14\n"
+        b"links:\n"
+        b"  - { to: /projects/overdue.md, rel: cites }\n"
+        b"  - { to: 'https://example.com/acme/web#readme', rel: cites }\n"
+        b"---\n\n# Newer {#top}\n\n"
+        b"See [overdue](../projects/overdue.md), [self](#top), "
+        b"and [repo](https://example.com/acme/web#readme).\n",
     )
     brain.write("memories/broken.jsonl", b"{bad\n")
     brain.write("memories/notes.jsonl", b"{}\n")
@@ -471,7 +486,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
     brain.write(
         "memories/rawlinks.jsonl",
         b'{"id":"r1","ref":"rawlinks:r1","source":"rawlinks","kind":"memory","title":"R","updated":"2026-11-13",'
-        b'"links":[{"to":"bf:///projects/overdue.md#top","kind":"note","anchor":"top","meta":{},"section":""}]}\n',
+        b'"links":[{"to":"projects/overdue.md#top","kind":"note","anchor":"top","meta":{},"section":""}]}\n',
     )
 
     brain.write(
@@ -504,7 +519,7 @@ def test_review_computes_newer_evidence_due_future_updated_and_tasks(brain: Stor
                     "updated": "2026-11-10T11:00:00Z",
                     "links": [
                         {"to": "urn:repo:acme/web", "meta": {"rel": "repo"}},
-                        {"to": "bf:///concepts/created-only.md", "meta": {"rel": "topic"}},
+                        {"to": "/concepts/created-only.md", "meta": {"rel": "topic"}},
                     ],
                 }
             ]
@@ -613,7 +628,7 @@ def test_review_future_dated_memory_records_fall_back_to_ingested_at(
                     "id": "future-talk",
                     "title": "Upcoming talk",
                     "created": "2027-02-01T09:00:00Z",
-                    "links": [{"to": "bf:///projects/conference.md", "meta": {"rel": "about"}}],
+                    "links": [{"to": "/projects/conference.md", "meta": {"rel": "about"}}],
                 },
                 {"id": "today-date", "title": "Date-only today", "created": "2026-11-30"},
             ]
@@ -669,27 +684,28 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
 
     brain.write(
         "concepts/hub.md",
-        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-20\n---\n\n# Hub\n\n"
-        b"See [Older Nav](older-nav.md){rel=related-to}.\n",
+        b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-20\n---\n\n# Hub\n\nSee [Older Nav](older-nav.md).\n",
     )
     brain.write(
         "concepts/older-nav.md",
         b"---\ntype: concept\nstatus: stable\nupdated: 2026-11-10\n"
         b"entity: topic:nav\n"
         b"links:\n"
-        b"  - bf:///concepts/hub.md?rel=related-to\n"
-        b"  - { to: 'feed:m1', meta: { rel: related-to } }\n"
-        b"---\n\n# Older Nav\n\n"
-        b"Also see [M2](feed:m2){rel=related-to}.\n",
+        b"  - { to: /concepts/hub.md, rel: related-to }\n"
+        b"  - { to: 'feed:m1', rel: related-to }\n"
+        b"  - { to: 'feed:m2', rel: related-to }\n"
+        b"---\n\n# Older Nav\n",
     )
     brain.write(
         "projects/cited-note.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
         b"entity: topic:cited\n"
         b"links:\n"
-        b"  - bf:///concepts/hub.md?rel=depends-on\n"
+        b"  - { to: /concepts/hub.md, rel: depends-on }\n"
+        b"  - { to: 'feed:m1', rel: cites }\n"
+        b"  - { to: /concepts/hub.md, rel: follows }\n"
         b"---\n\n# Cited Note\n\n"
-        b"Evidence: [M1](feed:m1){rel=cites} and [Hub](../concepts/hub.md){rel=follows}.\n",
+        b"Evidence: [M1](feed:m1) and [Hub](../concepts/hub.md).\n",
     )
     brain.write(
         "projects/unmarked-note.md",
@@ -707,7 +723,7 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
                     "title": "Shared Evidence M1",
                     "updated": "2026-11-21T10:00:00Z",
                     "links": [
-                        {"to": "bf:///concepts/older-nav.md", "meta": {"rel": "related-to"}},
+                        {"to": "/concepts/older-nav.md", "meta": {"rel": "related-to"}},
                         {"to": "urn:topic:nav", "meta": {"rel": "related-to"}},
                     ],
                 },
@@ -716,7 +732,7 @@ def test_review_excludes_related_to_links_from_newer_evidence(brain: Store) -> N
                     "title": "Evidence M2",
                     "updated": "2026-11-22T10:00:00Z",
                     "links": [
-                        {"to": "bf:///projects/cited-note.md", "meta": {"rel": "cites"}},
+                        {"to": "/projects/cited-note.md", "meta": {"rel": "cites"}},
                         {"to": "urn:topic:cited"},
                     ],
                 },
@@ -785,44 +801,44 @@ def test_review_structural_links_skip_incoming_hub_noise_and_keep_outgoing_direc
     brain.write(
         "projects/owned-app.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
-        b"links:\n  - bf:///concepts/team-owner.md?rel=owner\n---\n\n# Owned App\n",
+        b"links:\n  - { to: /concepts/team-owner.md, rel: owner }\n---\n\n# Owned App\n",
     )
     brain.write(
         "projects/sub-proj.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
-        b"links:\n  - bf:///concepts/umbrella.md?rel=part-of\n---\n\n# Sub Project\n",
+        b"links:\n  - { to: /concepts/umbrella.md, rel: part-of }\n---\n\n# Sub Project\n",
     )
     brain.write(
         "projects/consumer.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
-        b"links:\n  - bf:///concepts/platform.md?rel=depends-on\n---\n\n# Consumer\n",
+        b"links:\n  - { to: /concepts/platform.md, rel: depends-on }\n---\n\n# Consumer\n",
     )
     brain.write(
         "projects/citer.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
-        b"links:\n  - bf:///concepts/evidence-target.md?rel=evidence\n---\n\n# Citer\n",
+        b"links:\n  - { to: /concepts/evidence-target.md, rel: evidence }\n---\n\n# Citer\n",
     )
     brain.write(
         "projects/lateral.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-20\n"
-        b"links:\n  - bf:///concepts/team-owner.md?rel=related-to\n---\n\n# Lateral\n",
+        b"links:\n  - { to: /concepts/team-owner.md, rel: related-to }\n---\n\n# Lateral\n",
     )
 
     # Older notes pointing structurally to a newer upstream note MUST still flag newer_evidence on the referencing note.
     brain.write(
         "projects/older-dependent.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
-        b"links:\n  - bf:///concepts/newer-upstream.md?rel=depends-on\n---\n\n# Older Dependent\n",
+        b"links:\n  - { to: /concepts/newer-upstream.md, rel: depends-on }\n---\n\n# Older Dependent\n",
     )
     brain.write(
         "projects/older-child.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
-        b"links:\n  - bf:///concepts/newer-upstream.md?rel=part-of\n---\n\n# Older Child\n",
+        b"links:\n  - { to: /concepts/newer-upstream.md, rel: part-of }\n---\n\n# Older Child\n",
     )
     brain.write(
         "projects/older-owned.md",
         b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
-        b"links:\n  - bf:///concepts/newer-upstream.md?rel=owner\n---\n\n# Older Owned\n",
+        b"links:\n  - { to: /concepts/newer-upstream.md, rel: owner }\n---\n\n# Older Owned\n",
     )
 
     records.ingest(
@@ -835,7 +851,7 @@ def test_review_structural_links_skip_incoming_hub_noise_and_keep_outgoing_direc
                     "title": "Owned Repo",
                     "updated": "2026-11-21T10:00:00Z",
                     "links": [
-                        {"to": "bf:///concepts/team-owner.md", "meta": {"rel": "owner"}},
+                        {"to": "/concepts/team-owner.md", "meta": {"rel": "owner"}},
                         {"to": "team:core", "meta": {"rel": "owner"}},
                     ],
                 },
@@ -843,19 +859,19 @@ def test_review_structural_links_skip_incoming_hub_noise_and_keep_outgoing_direc
                     "id": "r-part",
                     "title": "Sub Component",
                     "updated": "2026-11-21T10:00:00Z",
-                    "links": [{"to": "bf:///concepts/umbrella.md", "meta": {"rel": "part-of"}}],
+                    "links": [{"to": "/concepts/umbrella.md", "meta": {"rel": "part-of"}}],
                 },
                 {
                     "id": "r-dep",
                     "title": "Downstream Service",
                     "updated": "2026-11-21T10:00:00Z",
-                    "links": [{"to": "bf:///concepts/platform.md", "meta": {"rel": "depends-on"}}],
+                    "links": [{"to": "/concepts/platform.md", "meta": {"rel": "depends-on"}}],
                 },
                 {
                     "id": "r-ev",
                     "title": "Fresh Audit",
                     "updated": "2026-11-21T10:00:00Z",
-                    "links": [{"to": "bf:///concepts/evidence-target.md", "meta": {"rel": "evidence"}}],
+                    "links": [{"to": "/concepts/evidence-target.md", "meta": {"rel": "evidence"}}],
                 },
             ]
         ).encode(),
@@ -960,7 +976,7 @@ def test_validate_warnings_strict_limit_and_review_caps(tmp_path: Path) -> None:
     assert any("bf.yaml brains.offline-sib:" in p for p in w_sib["problems"])
     assert verify.validate(store, strict=True)["ok"] is False
     store.write(
-        "concepts/use-sib.md", b"---\ntype: guide\nstatus: stable\n---\n# Use\n\n[X](bf://offline-sib/concepts/a.md)\n"
+        "concepts/use-sib.md", b"---\ntype: guide\nstatus: stable\n---\n# Use\n\n[X](../../not-mounted/concepts/a.md)\n"
     )
     engine.build(store)
     err_sib = verify.validate(store)
@@ -1001,7 +1017,7 @@ def test_engine_edge_paths_readonly_and_scan_caps(tmp_path: Path) -> None:
     store.write(
         "concepts/edges.md",
         b"---\ntype: guide\nstatus: stable\nupdated: 2026-11-10\n---\n# Edges\n\n"
-        b"[Ok](bf://sib/concepts/welcome.md) [BadRec](ev:r1#a)\n",
+        b"[Ok](../../sib/concepts/welcome.md) [BadRec](ev:r1#a)\n",
     )
     engine.build(store)
     store.write("memories/bad.txt", b"bad\n")
@@ -1424,7 +1440,7 @@ def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_
     store.write(
         "projects/main.md",
         (
-            b"---\ntype: project\nstatus: active\nlinks:\n  - bf:///bf.yaml\n---\n\n# Main\n\n"
+            b"---\ntype: project\nstatus: active\nlinks:\n  - /bf.yaml\n---\n\n# Main\n\n"
             b"See [ops](../README.md#operations) and [skill](../skills/demo/SKILL.md).\n"
         ),
     )
@@ -1434,9 +1450,11 @@ def test_authored_note_links_to_tracked_repo_files_validate_while_bf_read_stays_
     assert rep["ok"], rep["problems"]
 
     store.write("concepts.md", b"# Root Decoy\n")
-    for denied in ("README.md", "bf:///bf.yaml", "skills/demo/SKILL.md", "bf:///concepts", "concepts?rel=x"):
+    for denied in ("README.md", "/bf.yaml", "skills/demo/SKILL.md", "/concepts"):
         with pytest.raises(InputError, match="only note directories"):
             reader.read_target(store, denied)
+    with pytest.raises(InputError, match="query parameters"):
+        reader.read_target(store, "concepts?rel=x")
 
     (store.root / "LINK.md").symlink_to(store.root / "README.md")
     store.write(
@@ -1837,8 +1855,9 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
         (
             b"---\ntype: project\nstatus: active\nupdated: 2026-11-10\n"
             b"review_aliases: true\n"
-            b"aliases: [repo:acme/a]\n---\n\n# Target A\n\n"
-            b"See [ticket](jira:T-1) and [newer](../concepts/newer.md){rel=depends-on}.\n\n"
+            b"aliases: [repo:acme/a]\n"
+            b"links:\n  - { to: /concepts/newer.md, rel: depends-on }\n---\n\n# Target A\n\n"
+            b"See [ticket](jira:T-1) and [newer](../concepts/newer.md).\n\n"
             b"- [ ] Open task 1\n- [ ] Open task 2\n"
         ),
     )
@@ -1913,7 +1932,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
         mem_scans[0] += 1
         return real_scan_mem(*a, **kw)  # ty: ignore[invalid-argument-type]
 
-    req_refs = ("bf:///projects/target-a.md", "projects/target-b", "bf://rev-ref/projects/target-a.md")
+    req_refs = ("/projects/target-a.md", "projects/target-b", "projects/target-a.md")
     with monkeypatch.context() as mp:
         mp.setattr(review, "_load_note_review_data", _spy_load_notes)
         mp.setattr(review, "_evaluate_note", _spy_eval_note)
@@ -1984,7 +2003,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
         "projects/target-a.md#top",
         "README.md",
         "jira:T-1",
-        "bf://other/projects/a.md",
+        "other/projects/a.md",
         "https://example.test/page",
     ):
         with pytest.raises(InputError):
@@ -2086,7 +2105,7 @@ def test_review_skips_local_uri_identity_alias_and_unreferenced_excluded_source(
     st = make_brain(tmp_path, "rev-opt", yaml_extra="sources:\n  noisy:\n    search: exclude\n")
     st.write(
         "concepts/alice.md",
-        b"---\ntype: concept\nstatus: stable\ncreated: 2026-11-01\nupdated: 2026-11-01\nentity: bf:///person:alice\ndescription: Alice profile.\n---\n# Alice\n",
+        b"---\ntype: concept\nstatus: stable\ncreated: 2026-11-01\nupdated: 2026-11-01\nentity: person:alice\ndescription: Alice profile.\n---\n# Alice\n",
     )
     engine.build(st)
     records.ingest(
@@ -2141,11 +2160,11 @@ def test_check_optional_inline_citations_via_config_and_cli(tmp_path: Path, run_
             "Resolved inline: `drive:1abc_`, «drive:1abc_», drive:2def…, `urn:drive:2def`, "
             "(mail:m1, task:t1~sub), `jira:WEB-1`, `urn:jira:WEB-1`, `proj:alpha`, "
             "`wiki:Python_(language)`, (wiki:Python_(language)), `web:https://example.com/a?x=1`.\n"
-            'Canonical link: [mail:m1](google-mail:m1){rel="drive:attr-ignored"}.\n'
+            "Canonical link: [mail:m1](google-mail:m1).\n"
             "Ignored: `drive:<id>`, `mise run drive:index`, `bf read mail:example`, `other:nope`, `person:ghost`, "
             "https://example.com/mail:999, https://example.com/?q=drive:999, https://example.com/a,drive:999, "
             "https://example.com/a(drive:777), HTTPS://example.com/a+drive:888, "
-            'bf://other/drive:999, mailto:drive:999@example.com. {: tag="mail:tail-ignored"}\n\n'
+            'mailto:drive:999@example.com. {: tag="mail:tail-ignored"}\n\n'
             "```text\ndrive:in-fence-ignored\nmail:in-fence-ignored\n```\n\n    drive:indented-code-ignored\n\n"
             "## Broken {#broken}\n\n"
             "Missing refs: «drive:ghost», `urn:drive:ghost`, `mail:missing`, `task:gone`, [mail:wrong](google-mail:m1)[^fn1].\n\n"
@@ -2240,7 +2259,7 @@ def test_check_optional_inline_citations_via_config_and_cli(tmp_path: Path, run_
     )
     store.write(
         "concepts/notes.md",
-        b"---\ntype: concept\nstatus: stable\n---\n# Notes\n\n## L {#l}\n\nSee [jira:WEB-404](jira:WEB-404), [urn:jira:WEB-404](jira:WEB-404), and [Other](bf://other/concepts/welcome.md).\n",
+        b"---\ntype: concept\nstatus: stable\n---\n# Notes\n\n## L {#l}\n\nSee [jira:WEB-404](jira:WEB-404), [urn:jira:WEB-404](jira:WEB-404), and [Other](../../other/concepts/welcome.md).\n",
     )
     assert engine.build(store)["ok"] is True
     dedup_rep = verify.validate(store)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -113,23 +114,48 @@ def parse_batch(data: bytes, label: str = "input") -> tuple[list[dict[str, Any]]
     return items, incomplete, missed_total
 
 
-def _unpack_link_dict(item: dict[str, Any], label: str) -> tuple[str, str, dict[str, str], bool, str]:
-    if extra := sorted(set(item) - {"to", "kind", "anchor", "meta", "section"}):
+def _is_note_or_sibling_path(tgt: str, sibling_roots: Mapping[str, str] | None) -> bool:
+    stripped = tgt[1:] if tgt.startswith("/") and not tgt.startswith("//") else tgt
+    if stripped.startswith(_NOTE_ROOTS) or tgt.startswith("../"):
+        return True
+    return bool(sibling_roots and "/" in tgt and tgt.split("/", 1)[0] in sibling_roots)
+
+
+def _unpack_link_dict(
+    item: dict[str, Any], label: str, sibling_roots: Mapping[str, str] | None = None
+) -> tuple[str, str, dict[str, str], bool, str]:
+    if extra := sorted(set(item) - {"to", "kind", "anchor", "rel", "meta", "section"}):
         raise Error(f"{label}.links: unknown link keys {', '.join(extra)}; put metadata under 'meta'")
     for field_key in ("kind", "anchor", "section"):
         if item.get(field_key) is not None and not isinstance(item[field_key], str):
             raise Error(f"{label}.links: {field_key} must be a string")
-    meta = {} if item.get("meta") is None else item["meta"]
-    if not isinstance(meta, dict) or not all(isinstance(x, str) for kv in meta.items() for x in kv):
+    raw_meta = {} if item.get("meta") is None else item["meta"]
+    if not isinstance(raw_meta, dict) or not all(isinstance(x, str) for kv in raw_meta.items() for x in kv):
         raise Error(f"{label}.links: link meta must map strings to strings")
+    meta = dict(raw_meta)
+    if "rel" in item and item["rel"] is not None:
+        if not isinstance(rel_s := item["rel"], str) or not rel_s.strip():
+            raise Error(f"{label}.links: rel must be a non-empty string")
+        rel_clean = rel_s.strip()
+        if "rel" in meta and meta["rel"] != rel_clean:
+            raise Error(f"{label}.links: conflicting link rel {rel_clean!r} vs meta.rel {meta['rel']!r}")
+        meta["rel"] = rel_clean
     tgt, frag = str(item["to"]), str(item.get("anchor") or "")
     if frag and "#" in tgt and tgt.partition("#")[2] != frag:
         raise Error(f"{label}.links: conflicting #anchor on target")
     tgt = f"{tgt}#{frag}" if frag and "#" not in tgt else tgt
-    return tgt, str(item.get("section") or ""), meta, not tgt.startswith(_NOTE_ROOTS), str(item.get("kind") or "")
+    return (
+        tgt,
+        str(item.get("section") or ""),
+        meta,
+        not _is_note_or_sibling_path(tgt, sibling_roots),
+        str(item.get("kind") or ""),
+    )
 
 
-def normalize_record_links(raw_links: object, label: str, brain_name: str) -> list[dict[str, Any]]:
+def normalize_record_links(
+    raw_links: object, label: str, brain_name: str, *, sibling_roots: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
     if raw_links is None:
         return []
     if not isinstance(raw_links, list):
@@ -140,13 +166,20 @@ def normalize_record_links(raw_links: object, label: str, brain_name: str) -> li
         if isinstance(item, str):
             if not item.strip():
                 raise Error(f"{label}.links entries must be nonempty link targets")
-            tgt, sec, meta, req, kind = item, "", None, not item.startswith(_NOTE_ROOTS), ""
+            tgt, sec, meta, req, kind = item, "", None, not _is_note_or_sibling_path(item, sibling_roots), ""
         elif isinstance(item, dict) and isinstance(item.get("to"), str):
-            tgt, sec, meta, req, kind = _unpack_link_dict(item, label)
+            tgt, sec, meta, req, kind = _unpack_link_dict(item, label, sibling_roots)
         else:
             raise Error(f"{label}.links entries must be target strings or link objects")
         parsed = refs.parse_link(
-            label, tgt, brain_name, section=sec, attr_meta=meta, relative_base=False, require_uri=req
+            label,
+            tgt,
+            brain_name,
+            section=sec,
+            attr_meta=meta,
+            relative_base=False,
+            require_uri=req,
+            sibling_roots=sibling_roots,
         )
         if kind and parsed["kind"] != kind:
             raise Error(f"{label}.links: link kind {kind!r} does not match target")
@@ -192,7 +225,9 @@ def _normalize_optional_record_fields(rec: dict[str, Any], label: str) -> None:
         rec["stale_after"] = models.validate_stale_after(rec["stale_after"], f"{label}.stale_after")
 
 
-def _prepare_record(raw: dict[str, Any], source: str, idx: int, brain_name: str) -> dict[str, Any]:
+def _prepare_record(
+    raw: dict[str, Any], source: str, idx: int, brain_name: str, sibling_roots: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     label = f"{source}[{idx}]"
     rec_id = _validate_record_id(raw, label)
     rec = sanitize_record_strings(dict(raw))
@@ -207,7 +242,7 @@ def _prepare_record(raw: dict[str, Any], source: str, idx: int, brain_name: str)
     rec["source"], rec["ref"], rec["kind"] = source, exp_ref, "memory"
     _normalize_optional_record_fields(rec, label)
     rec["tags"] = refs.normalize_tags(rec["tags"], label) if rec.get("tags") is not None else []
-    rec["links"] = normalize_record_links(rec.get("links"), label, brain_name)
+    rec["links"] = normalize_record_links(rec.get("links"), label, brain_name, sibling_roots=sibling_roots)
     rec.pop("ingested_at", None)
     encode(rec)
     return rec
@@ -274,11 +309,12 @@ def _prepare_and_validate_batch(
     brain_name: str,
     stamp: str,
     user_validator: Any,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     prepared: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_items):
-        rec = _prepare_record(item, source, idx, brain_name)
+        rec = _prepare_record(item, source, idx, brain_name, sibling_roots)
         if (rec_id := str(rec["id"])) in seen_ids:
             raise Error(f"{source}: duplicate record id {rec_id!r} in input batch")
         seen_ids.add(rec_id)
@@ -500,7 +536,8 @@ def ingest(
 
     raw_items, incomplete, incomplete_missed = parse_batch(data)
     stamp = now_utc(now)
-    prepared, seen_ids = _prepare_and_validate_batch(raw_items, source, cfg.name, stamp, user_validator)
+    sib_roots = config.sibling_rel_roots(store.root, cfg.brains)
+    prepared, seen_ids = _prepare_and_validate_batch(raw_items, source, cfg.name, stamp, user_validator, sib_roots)
 
     target_file = memory_file(source)
     index_warning = ""

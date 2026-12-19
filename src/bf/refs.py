@@ -6,10 +6,10 @@ import posixpath
 import re
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bf import models
-from bf.models import NOTE_DIRS, RESERVED_MEMORY_SOURCES, RESERVED_SOURCES, Error, clean, clean_env, invisible
+from bf.models import NOTE_DIRS, RESERVED_MEMORY_SOURCES, Error, clean, clean_env, invisible
 from bf.storage import relative
 
 META_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*\Z")
@@ -151,25 +151,102 @@ def is_allowed_link_path(path: str) -> bool:
     return head in NOTE_DIRS or head.lower() not in _PRIVATE_LINK_ROOTS
 
 
-def _normalize_note_path(src: str, raw_path: str, *, relative_base: bool) -> str:
+_QUERY_ERR = "query parameters (?...) are not supported on note or record links; use {to, rel} in frontmatter links:"
+_BF_URI_ERR = "bf:// URIs are not supported; use relative paths, /<folder>/<note>.md, or <source>:<id>"
+
+
+def reject_bf_uri(val: str, label: str) -> None:
+    """Reject legacy `bf://` URIs in identifier or metadata fields."""
+    if val.strip().lower().startswith("bf://"):
+        raise Error(f"{label}: {_BF_URI_ERR}")
+
+
+def _match_sibling_root(resolved: str, sibling_roots: Mapping[str, str] | None) -> tuple[str, str] | None:
+    if not sibling_roots:
+        return None
+    matches = [
+        (len(rel_root), alias, rel_root)
+        for alias, rel_root in sibling_roots.items()
+        if rel_root != "." and (resolved == rel_root or resolved.startswith(f"{rel_root}/"))
+    ]
+    if not matches:
+        return None
+    _, alias, rel_root = max(matches)
+    rest = "" if resolved == rel_root else resolved.removeprefix(f"{rel_root}/")
+    return alias, rest
+
+
+def _resolve_sibling_target(src: str, alias: str, sib_rest: str, brain_name: str) -> tuple[str, str]:
+    if alias == brain_name:
+        if not is_allowed_link_path(sib_rest):
+            raise Error(f"{src}: link target must be a non-private brain file")
+        return sib_rest, "note"
+    if not sib_rest or _bad_rel(sib_rest) or _has_dot_segment(sib_rest) or not is_cross_brain_note_path(sib_rest):
+        raise Error(f"{src}: cross-brain links target sibling notes only (concepts/, projects/, actions/)")
+    return f"{alias}/{sib_rest}", "brain"
+
+
+def _normalize_slash_path(src: str, dec_p: str, *, allow_root_slash: bool) -> tuple[str, str]:
+    if not allow_root_slash:
+        raise Error(f"{src}: prose links must use relative paths instead of leading '/'")
+    rest = dec_p[1:]
+    if not rest or dec_p.startswith("//") or "\\" in dec_p or "" in rest.split("/"):
+        raise Error(f"{src}: invalid relative or brain-root link path")
+    if any(part in {".", ".."} for part in rest.split("/")):
+        raise Error(f"{src}: brain-root path must not contain . or .. segments")
+    if not is_allowed_link_path(rest):
+        raise Error(f"{src}: link target must be a non-private brain file")
+    return rest, "note"
+
+
+def _normalize_brain_root_prefix(
+    src: str, raw_path: str, *, relative_base: bool, allow_brain_root_unprefixed: bool
+) -> tuple[str, str]:
+    if relative_base and not allow_brain_root_unprefixed:
+        folder = raw_path.split("/", 1)[0]
+        raise Error(f"{src}: prose links must use relative paths instead of brain-root '{folder}/...'")
+    if any(part in {".", ".."} for part in raw_path.split("/")):
+        raise Error(f"{src}: brain-root path must not contain . or .. segments")
+    if not is_allowed_link_path(raw_path):
+        raise Error(f"{src}: link target must be a non-private brain file")
+    return raw_path, "note"
+
+
+def _normalize_note_path(
+    src: str,
+    raw_path: str,
+    brain_name: str,
+    *,
+    relative_base: bool,
+    allow_root_slash: bool,
+    allow_brain_root_unprefixed: bool,
+    sibling_roots: Mapping[str, str] | None,
+) -> tuple[str, str]:
     if not raw_path:
         if not relative_base:
             raise Error(f"{src}: fragment-only link requires a target note path")
-        return src
-    if raw_path.startswith("/") or "\\" in raw_path or "" in raw_path.split("/"):
+        return src, "note"
+    if raw_path.startswith("/"):
+        return _normalize_slash_path(src, raw_path, allow_root_slash=allow_root_slash)
+    if "\\" in raw_path or "" in raw_path.split("/"):
         raise Error(f"{src}: invalid relative or brain-root link path")
-    if not relative_base or raw_path.startswith(_NOTE_ROOT_PREFIXES):
-        if any(part in {".", ".."} for part in raw_path.split("/")):
-            raise Error(f"{src}: brain-root path must not contain . or .. segments")
-        out = raw_path
-    else:
-        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(src), raw_path))
-        if resolved == ".." or resolved.startswith("../"):
+    if raw_path.startswith(_NOTE_ROOT_PREFIXES):
+        return _normalize_brain_root_prefix(
+            src, raw_path, relative_base=relative_base, allow_brain_root_unprefixed=allow_brain_root_unprefixed
+        )
+    if not relative_base and sibling_roots and "/" in raw_path:
+        head, _, sib_rest = raw_path.partition("/")
+        if head in sibling_roots:
+            return _resolve_sibling_target(src, head, sib_rest, brain_name)
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(src) if relative_base else "", raw_path))
+    if resolved == ".." or resolved.startswith("../"):
+        hit = _match_sibling_root(resolved, sibling_roots)
+        if hit is None:
             raise Error(f"{src}: link leaves the brain")
-        out = resolved
-    if not is_allowed_link_path(out):
+        return _resolve_sibling_target(src, hit[0], hit[1], brain_name)
+    if not is_allowed_link_path(resolved):
         raise Error(f"{src}: link target must be a non-private brain file")
-    return out
+    return resolved, "note"
 
 
 def _unquote(val: str, src: str) -> str:
@@ -190,21 +267,6 @@ def _split_target_parts(src: str, raw: str, msg: str) -> tuple[str, str]:
         raise Error(f"{src}: {msg}")
     frag = clean(_unquote(raw_frag, src), "anchor") if raw_frag else ""
     return head, frag
-
-
-def _parse_query(raw_query: str, src: str) -> dict[str, str]:
-    if not raw_query:
-        raise Error(f"{src}: invalid link query; use ?key=value or {{key=value}}")
-    try:
-        pairs = parse_qsl(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=32, errors="strict")
-    except ValueError:
-        raise Error(f"{src}: invalid link query; use ?key=value or {{key=value}}") from None
-    meta: dict[str, str] = {}
-    for key, val in pairs:
-        if not META_KEY_RE.fullmatch(key) or key in meta:
-            raise Error(f"{src}: link query keys must be unique identifiers")
-        meta[key] = _clean_vis(val, f"{src}: link parameter {key}")
-    return meta
 
 
 def _is_strict_note(path: str) -> bool:
@@ -234,8 +296,8 @@ def record_link_problem(lnk: Mapping[str, Any]) -> str:
         if bad_ch or not _is_strict_note(target):
             return f"note link {target!r} must target a note directory (concepts, projects, actions) without dotfiles"
     elif kind == "brain":
-        sib_host, _, sib_path = target.removeprefix("bf://").partition("/")
-        bad_brain = bad_ch or not target.startswith("bf://") or not models.NAME_RE.fullmatch(sib_host) or not sib_path
+        sib_host, _, sib_path = target.partition("/")
+        bad_brain = bad_ch or "?" in target or not sib_path or not models.NAME_RE.fullmatch(sib_host)
         if bad_brain or not is_cross_brain_note_path(sib_path):
             return f"cross-brain link {target!r} must target a sibling note under concepts/, projects/, or actions/"
     return ""
@@ -248,16 +310,12 @@ def _make_link(
     to: str,
     kind: str,
     anchor: str = "",
-    q_meta: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    meta: dict[str, str] = dict(q_meta or {})
+    meta: dict[str, str] = {}
     for key, val in (attr_meta or {}).items():
         if not META_KEY_RE.fullmatch(key):
             raise Error(f"{source_path}: invalid link attribute {key!r}")
-        cleaned = _clean_vis(val, f"{source_path}: link attribute {key}")
-        if key in meta and meta[key] != cleaned:
-            raise Error(f"{source_path}: conflicting link attribute {key!r}")
-        meta[key] = cleaned
+        meta[key] = _clean_vis(val, f"{source_path}: link attribute {key}")
     return {"to": to, "kind": kind, "anchor": anchor, "meta": meta, "section": clean_sec}
 
 
@@ -268,83 +326,29 @@ def _canonical_rec(source_path: str, src_s: str, rid_s: str, err_lbl: str) -> st
     return ref
 
 
-def _parse_record_target(
-    source_path: str, src_part: str, raw_id: str, err_lbl: str, *, raw_query: str = "", has_q: bool = False
-) -> tuple[str, dict[str, str]]:
+def _parse_record_target(source_path: str, src_part: str, raw_id: str, err_lbl: str) -> str:
     is_http = raw_id.lower().startswith(("https://", "http://"))
-    if has_q:
-        if is_http:
-            rec_id, q_meta = (f"{raw_id}?{raw_query}" if raw_query else f"{raw_id}?"), {}
-        else:
-            rec_id, q_meta = raw_id, _parse_query(raw_query, source_path)
-    elif not is_http and "?" in raw_id:
-        rec_id, _, q_part = raw_id.partition("?")
-        q_meta = _parse_query(q_part, source_path)
-    else:
-        rec_id, q_meta = raw_id, {}
-    if not rec_id:
+    if not is_http and "?" in raw_id:
+        raise Error(f"{source_path}: {_QUERY_ERR}")
+    if not raw_id:
         raise Error(f"{source_path}: record id must be nonempty")
-    return _canonical_rec(source_path, src_part, rec_id, err_lbl), q_meta
+    return _canonical_rec(source_path, src_part, raw_id, err_lbl)
 
 
-def _parse_bf_path(
-    source_path: str, raw_rest: str, uri_query: str, has_q: bool, *, is_local: bool
-) -> tuple[str, dict[str, str]]:
-    q_meta = _parse_query(uri_query, source_path) if has_q else {}
-    rest = _unquote(raw_rest, source_path)
-    if not rest or _CONTROL_OR_SPACE.search(rest):
-        raise Error(f"{source_path}: expected bf:///path or bf://brain/path")
-    if _bad_rel(rest) or (not is_local and _has_dot_segment(rest)):
-        raise Error(f"{source_path}: invalid path in bf:// URI")
-    sib_head = rest.split("/", 1)[0]
-    if not is_local and (sib_head in RESERVED_SOURCES or sib_head.lower() in _PRIVATE_LINK_ROOTS):
-        raise Error(f"{source_path}: private or runtime paths are not allowed in links")
-    return rest, q_meta
-
-
-def _parse_bf_uri(source_path: str, target: str, brain_name: str) -> tuple[str, str, str, dict[str, str]]:
-    if not target.lower().startswith("bf://") or re.search(r"%(?![0-9a-fA-F]{2})", target):
-        raise Error(f"{source_path}: invalid bf:// URI")
-    head, anchor = _split_target_parts(source_path, target, "invalid bf:// URI or empty # fragment")
-    try:
-        has_q, uri = "?" in head, urlsplit(head)
-    except ValueError as err:
-        raise Error(f"{source_path}: invalid bf:// URI") from err
-    _unquote(uri.netloc, source_path)
-    raw_rest, netloc = uri.path.lstrip("/"), uri.netloc
-    is_local = netloc in {"", brain_name}
-    if netloc in RESERVED_MEMORY_SOURCES:
-        raise Error(f"{source_path}: use bf:///{netloc}/... instead of bf://{netloc}/...")
-    if not is_local and not models.NAME_RE.fullmatch(netloc):
-        raise Error(f"{source_path}: invalid cross-brain name {netloc!r} in bf:// URI")
-    src_part, sep, raw_id = raw_rest.partition(":")
-    if sep and "/" not in src_part:
-        if not is_local:
-            raise Error(f"{source_path}: cross-brain links target sibling notes only (concepts/, projects/, actions/)")
-        if not raw_id:
-            raise Error(f"{source_path}: invalid record reference {raw_rest!r}")
-        canon, q_meta = _parse_record_target(source_path, src_part, raw_id, raw_rest, raw_query=uri.query, has_q=has_q)
-        return canon, "record", anchor, q_meta
-    rest, q_meta = _parse_bf_path(source_path, raw_rest, uri.query, has_q, is_local=is_local)
-    if is_local:
-        if not is_allowed_link_path(rest):
-            raise Error(f"{source_path}: link target must be a non-private brain file")
-        return rest, "note", anchor, q_meta
-    if not is_cross_brain_note_path(rest):
-        raise Error(f"{source_path}: cross-brain links target sibling notes only (concepts/, projects/, actions/)")
-    return f"bf://{netloc}/{rest}", "brain", anchor, q_meta
-
-
-def _parse_record_scheme(
-    source_path: str, target: str, raw_src: str, rhs: str, scheme: str
-) -> tuple[str, str, str, dict[str, str]]:
+def _parse_record_scheme(source_path: str, target: str, raw_src: str, rhs: str, scheme: str) -> tuple[str, str, str]:
     if rhs.startswith("//"):
         raise Error(f"{source_path}: unsupported link scheme {scheme}:")
     if not models.NAME_RE.fullmatch(raw_src) or not rhs:
         raise Error(f"{source_path}: invalid record reference {target!r}")
     rec_id, anchor = _split_target_parts(source_path, rhs, f"invalid record reference {target!r}")
-    canon, q_meta = _parse_record_target(source_path, raw_src, rec_id, target)
-    return canon, "record", anchor, q_meta
+    canon = _parse_record_target(source_path, raw_src, rec_id, target)
+    return canon, "record", anchor
+
+
+def _allows_uri_or_path(target: str, sibling_roots: Mapping[str, str] | None) -> bool:
+    if target.startswith(("/", "../")) or target.startswith(_NOTE_ROOT_PREFIXES):
+        return True
+    return bool(sibling_roots and "/" in target and target.split("/", 1)[0] in sibling_roots)
 
 
 def parse_link(
@@ -356,6 +360,9 @@ def parse_link(
     attr_meta: Mapping[str, str] | None = None,
     relative_base: bool = True,
     require_uri: bool = False,
+    allow_root_slash: bool = True,
+    allow_brain_root_unprefixed: bool = True,
+    sibling_roots: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Normalize a Markdown, frontmatter, or record link into canonical `{to, kind, anchor, meta, section}`."""
     clean_sec = _clean_vis(section, f"{source_path}: link section") if section else ""
@@ -366,26 +373,34 @@ def parse_link(
     scheme = scheme_m[1].lower() if scheme_m else ""
     if scheme in URL_SCHEMES:
         validate_url(target, f"{source_path}: URL link")
-        to, kind, anchor, q_meta = target, "url", "", {}
+        to, kind, anchor = target, "url", ""
     elif scheme in _FORBIDDEN:
         raise Error(f"{source_path}: unsupported link scheme {scheme}:")
     elif scheme == "bf":
-        to, kind, anchor, q_meta = _parse_bf_uri(source_path, target, brain_name)
+        raise Error(f"{source_path}: {_BF_URI_ERR}")
     elif scheme and scheme_m is not None:
-        to, kind, anchor, q_meta = _parse_record_scheme(source_path, target, scheme_m[1], scheme_m[2], scheme)
+        to, kind, anchor = _parse_record_scheme(source_path, target, scheme_m[1], scheme_m[2], scheme)
     else:
-        if require_uri:
-            raise Error(f"{source_path}: links must use <source>:<id>, bf://, or https:// URLs")
+        if require_uri and not _allows_uri_or_path(target, sibling_roots):
+            raise Error(f"{source_path}: links must use a note path, <source>:<id>, or https:// URL")
         raw_lhs, anchor = _split_target_parts(source_path, target, "invalid Markdown link target or trailing #")
-        raw_p, has_q, raw_q = raw_lhs.partition("?")
-        q_meta = _parse_query(raw_q, source_path) if has_q else {}
-        dec_p = _unquote(raw_p, source_path)
+        if "?" in raw_lhs:
+            raise Error(f"{source_path}: {_QUERY_ERR}")
+        dec_p = _unquote(raw_lhs, source_path)
         if _CONTROL_OR_SPACE.search(dec_p):
             raise Error(f"{source_path}: invalid Markdown link target or trailing #")
         if not dec_p and not anchor:
             raise Error(f"{source_path}: empty link target")
-        to, kind = _normalize_note_path(source_path, dec_p, relative_base=relative_base), "note"
-    return _make_link(source_path, clean_sec, attr_meta, to, kind, anchor, q_meta)
+        to, kind = _normalize_note_path(
+            source_path,
+            dec_p,
+            brain_name,
+            relative_base=relative_base,
+            allow_root_slash=allow_root_slash,
+            allow_brain_root_unprefixed=allow_brain_root_unprefixed,
+            sibling_roots=sibling_roots,
+        )
+    return _make_link(source_path, clean_sec, attr_meta, to, kind, anchor)
 
 
 def add_link(seen: set[tuple[Any, ...]], out: list[dict[str, Any]], parsed: dict[str, Any]) -> None:
@@ -413,13 +428,11 @@ def dedupe_typed_links(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def strip_local_uri(ref_s: str, brain_name: str, *, strip_anchor: bool = True) -> str:
-    """Strip optional `#anchor` and local `bf://<brain>/` or `bf:///` prefixes from a reference string."""
+def strip_local_uri(ref_s: str, brain_name: str = "", *, strip_anchor: bool = True) -> str:
+    """Strip optional `#anchor` and single leading `/` bundle-root prefix from a reference string."""
+    _ = brain_name
     bare = ref_s.partition("#")[0] if strip_anchor else ref_s
-    for pfx in (f"bf://{brain_name}/", "bf:///"):
-        if bare.startswith(pfx):
-            return bare.removeprefix(pfx)
-    return bare
+    return bare[1:] if bare.startswith("/") and not bare.startswith("//") else bare
 
 
 def link_match_targets(kind: str, raw_to: str, brain_name: str) -> tuple[str, ...]:
@@ -441,7 +454,7 @@ def alias_variants(value: str) -> tuple[str, ...]:
     if low.startswith("urn:"):
         bare = value[4:]
         return tuple(dict.fromkeys((value, bare, f"urn:{bare}"))) if bare else (value,)
-    if low.startswith(("http://", "https://", "mailto:", "bf://")):
+    if low.startswith(("http://", "https://", "mailto:")):
         return (value,)
     return (value, f"urn:{value}")
 
