@@ -102,7 +102,7 @@ class DaemonStream:
 
     def _notify(self, state_lbl: str, error: str = "") -> None:
         if self.on_event is not None:
-            ok = state_lbl in {"started", "healthy", "stopped"} and not error
+            ok = state_lbl == "deferred" or (state_lbl in {"started", "healthy", "stopped"} and not error)
             self.on_event(
                 "watch.daemon",
                 {"loop": self.unit.name, "state": state_lbl, "ok": ok, **({"error": error} if error else {})},
@@ -142,6 +142,7 @@ class DaemonStream:
                     updated=ts,
                     last_success=ts,
                     consecutive_failures=0,
+                    deferred_since="",
                     error="",
                 )
         self._notify("healthy")
@@ -299,6 +300,7 @@ class DaemonStream:
                     base_env=self.base_env,
                     unit_env=u.env,
                     unit_env_from=u.env_from,
+                    unit_view=u.view,
                 )
                 started = True
                 rc, overflow_err, err_txt, stopped_early = self._run_child_once(
@@ -310,6 +312,12 @@ class DaemonStream:
                 if self.stop_event.is_set():
                     return False
                 rc = (rc or 1) if overflow_err else rc
+                if not overflow_err and rc == models.EXIT_TEMPFAIL:
+                    tail_err = redact_secrets(err_txt or "deferred (exit code 75)", secrets=secret_vals)[-1024:]
+                    self._record(run_id, now_iso, t0, rc, tail_err, err_txt, secrets=secret_vals)
+                    recorded = True
+                    self._notify("deferred", tail_err)
+                    return False
                 tail_err = "" if rc == 0 else redact_secrets(err_txt or f"exit code {rc}", secrets=secret_vals)[-1024:]
                 dur_ms = self._record(run_id, now_iso, t0, rc, overflow_err or tail_err, err_txt, secrets=secret_vals)
                 recorded = True

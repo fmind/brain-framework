@@ -133,6 +133,14 @@ def slugify(title: str) -> str:
     return _SLUG_DASH.sub("-", cleaned).strip("-") or "section"
 
 
+def parse_tail_attrs(line: str, path: str) -> dict[str, str] | None:
+    """Return parsed trailing `{...}` / `{: ...}` metadata dict on `line`, or `None` when absent/non-attr."""
+    if (match := _ATTR_TAIL.search(line)) is None:
+        return None
+    parsed = parse_attr_block(match.group(1).strip(), path, strict=False)
+    return parsed[1] if parsed is not None else None
+
+
 def parse_attr_block(raw_inner: str, path: str, *, strict: bool = True) -> tuple[str, dict[str, str]] | None:
     """Parse `attr_list` inner text (`#id .cls key=val key="v"`), returning `(explicit_id, meta)` or `None` if not attrs."""
     explicit_id = ""

@@ -1,4 +1,4 @@
-"""Tests for v21 loop execution, schedules, concurrency, env_from least privilege, backoff, and dry-run."""
+"""Tests for v22 loop execution, schedules, concurrency, env_from least privilege, backoff, and dry-run."""
 
 from __future__ import annotations
 

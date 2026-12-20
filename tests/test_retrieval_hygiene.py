@@ -654,7 +654,7 @@ def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.
     st.write(
         "bf.yaml",
         (
-            f"version: 21\nname: link-ids\nbrains:\n  sib: {sib}\nviews:\n  public:\n    notes: [concepts/guide.md]\n"
+            f"version: 22\nname: link-ids\nbrains:\n  sib: {sib}\nviews:\n  public:\n    notes: [concepts/guide.md]\n"
         ).encode(),
     )
     st_sib.write(

@@ -90,6 +90,7 @@ class ScheduleSpec:
     overlap: int | None = None
     max_delay: int | None = None
     active_hours: tuple[int, int] | None = None
+    name: str = ""
 
 
 class _ScheduledLoop(Protocol):
@@ -433,6 +434,14 @@ def next_schedule_delay(
     return min(waits, default=None)
 
 
+def _overdue_anchor(state_doc: Mapping[str, object], sched: ScheduleSpec, last_ok: datetime | None) -> datetime | None:
+    if (anchor := parse_iso_utc(sched_anchor(state_doc, sched)) or last_ok) is not None:
+        return anchor
+    if state_doc.get("status") == "deferred":
+        return parse_iso_utc(str(state_doc.get("deferred_since") or ""))
+    return None
+
+
 def is_schedule_overdue(
     loop: _ScheduledLoop, state_doc: Mapping[str, object], now: datetime, *, tz_name: str = "UTC"
 ) -> bool:
@@ -450,7 +459,7 @@ def is_schedule_overdue(
             and not in_active_hours(sched.active_hours, local_now)
         ):
             continue
-        if (anchor := parse_iso_utc(sched_anchor(state_doc, sched)) or last_ok) is None:
+        if (anchor := _overdue_anchor(state_doc, sched, last_ok)) is None:
             continue
         if sched.every is not None:
             if (utc_now - anchor).total_seconds() >= max(sched.every * 3, sched.every + 3600):

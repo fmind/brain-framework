@@ -111,6 +111,12 @@ def _rule_active_wait(rule: EventMatch, now: datetime, tz_name: str) -> float:
     return 0.0
 
 
+def _rule_cooldown_wait(rule: EventMatch, utc_now: datetime, last_ok_dt: datetime | None) -> float:
+    if rule.cooldown <= 0 or last_ok_dt is None:
+        return 0.0
+    return max(0.0, rule.cooldown - (utc_now - last_ok_dt).total_seconds())
+
+
 def event_debounce_remaining(
     matched_evs: Sequence[Mapping[str, Any]],
     rules: Sequence[EventMatch],
@@ -118,18 +124,23 @@ def event_debounce_remaining(
     *,
     self_name: str = "",
     tz_name: str = "UTC",
+    last_event_ok: str = "",
 ) -> float:
-    """Return earliest remaining debounce or active-hours deferral seconds across matched rules (`0.0` when ready)."""
+    """Return earliest remaining debounce, cooldown, or active-hours deferral seconds across matched rules (`0.0` when ready)."""
     if not matched_evs or not rules:
         return 0.0
     by_group: dict[tuple[int, float], list[datetime]] = {}
     utc_now = now.astimezone(UTC)
+    last_ok_dt = models.parse_iso_utc(last_event_ok) if last_event_ok else None
     for ev in matched_evs:
         matching_rules = [r for r in rules if rule_matches(ev, r, self_name=self_name)]
         if not matching_rules:
             continue
-        # Pick the soonest matching rule (e.g. an urgent 24/7 rule beats a quiet-hours rule).
-        best_win, best_deb = min((_rule_active_wait(r, now, tz_name), r.debounce) for r in matching_rules)
+        # Pick the soonest matching rule (e.g. an urgent 24/7 rule beats a quiet-hours or cooled-down rule).
+        best_win, best_deb = min(
+            (max(_rule_active_wait(r, now, tz_name), _rule_cooldown_wait(r, utc_now, last_ok_dt)), r.debounce)
+            for r in matching_rules
+        )
         if best_win <= 0.0 and best_deb <= 0:
             return 0.0
         dt = models.parse_iso_utc(str(ev.get("time") or "")) or utc_now
@@ -305,7 +316,14 @@ def _evaluate_loop_events(
         return matched_evs, target_seq, 0.0, live_missed
     ev_wait = cron.event_backoff_remaining(state_doc, sched_now)
     if ev_wait <= 0:
-        ev_wait = event_debounce_remaining(matched_evs, loop.events, sched_now, self_name=name, tz_name=tz_name)
+        ev_wait = event_debounce_remaining(
+            matched_evs,
+            loop.events,
+            sched_now,
+            self_name=name,
+            tz_name=tz_name,
+            last_event_ok=str(state_doc.get("last_event_ok") or ""),
+        )
     return matched_evs, target_seq, ev_wait, live_missed
 
 
@@ -355,11 +373,14 @@ def select_due_with_snapshot(
     exclude: frozenset[str] = frozenset(),
     dry_run: bool = False,
     now: datetime | None = None,
+    group: str = "",
 ) -> tuple[list[DueItem], list[dict[str, Any]], DueSnapshot]:
     """Select enabled due/event cycle loops and return the loaded state/event snapshot."""
     loaded_loops, loaded_states, failures, first_disk_seq, latest_disk_seq, _ = _load_due_candidates(
         store, cfg, sched_now, exclude, dry_run=dry_run, now=now
     )
+    if group:
+        loaded_loops = [entry for entry in loaded_loops if entry[1].group == group]
     first_disk_seq, latest_disk_seq, cached_events, cached_sizes, cached_floor = _prefetch_lag_events(
         store, loaded_loops, first_disk_seq, latest_disk_seq
     )
@@ -427,10 +448,11 @@ def select_due_loops(
     exclude: frozenset[str] = frozenset(),
     dry_run: bool = False,
     now: datetime | None = None,
+    group: str = "",
 ) -> tuple[list[DueItem], list[dict[str, Any]]]:
     """Select enabled unpaused due/event cycle loops, prioritizing events ahead of schedules."""
     selected, failures, _ = select_due_with_snapshot(
-        store, cfg, sched_now=sched_now, exclude=exclude, dry_run=dry_run, now=now
+        store, cfg, sched_now=sched_now, exclude=exclude, dry_run=dry_run, now=now, group=group
     )
     return selected, failures
 
@@ -482,12 +504,13 @@ def select_failed_loops(
     dry_run: bool,
     now: datetime | None,
     scheduled_only: bool = False,
+    group: str = "",
     snapshot: DueSnapshot | None = None,
 ) -> tuple[list[DueItem], list[dict[str, Any]]]:
     selected: list[DueItem] = []
     failures: list[dict[str, Any]] = []
     for name, loop in cfg.loops.items():
-        if not loop.enabled or loop.mode == "daemon" or (loop.events and not loop.schedules):
+        if not loop.enabled or loop.mode == "daemon" or (group and loop.group != group):
             continue
         if scheduled_only and not loop.schedules:
             continue
@@ -503,7 +526,10 @@ def select_failed_loops(
                 continue
         if raw_doc is None or state.is_paused(raw_doc, sched_now):
             continue
-        if raw_doc.get("status") == "failed":
+        st_val = raw_doc.get("status")
+        if st_val == "failed" and loop.events and not loop.schedules:
+            continue
+        if st_val in {"failed", "deferred"}:
             if loop.schedules:
                 matched_scheds = due_schedules(
                     loop, raw_doc, sched_now, tz_name=cfg.timezone, ignore_backoff=True
@@ -519,6 +545,7 @@ def _select_run_targets(
     cfg: Config,
     names: Sequence[str],
     *,
+    group: str,
     due_only: bool,
     all_loops: bool,
     failed_only: bool,
@@ -526,12 +553,16 @@ def _select_run_targets(
     sched_now: datetime,
     now: datetime | None,
 ) -> tuple[list[DueItem], list[dict[str, Any]]]:
+    if group:
+        config.loops_in_group(cfg, group)
     if due_only:
-        return select_due_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
+        return select_due_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now, group=group)
     if failed_only:
-        return select_failed_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now)
+        return select_failed_loops(store, cfg, sched_now=sched_now, dry_run=dry_run, now=now, group=group)
     if all_loops:
         return [DueItem(lp) for lp in cfg.loops.values() if lp.enabled and lp.mode != "daemon"], []
+    if group:
+        return [DueItem(cfg.loops[n]) for n in config.loops_in_group(cfg, group)], []
     return [DueItem(cfg.loops[n]) for n in config.expand_loop_selectors(cfg, names)], []
 
 
@@ -616,10 +647,25 @@ def _run_selected_item(
         return record_failure(store, item.loop.name, item.trigger, err, now=now)
 
 
+def validate_run_selectors(
+    names: Sequence[str], *, group: str = "", due_only: bool = False, all_loops: bool = False, failed_only: bool = False
+) -> None:
+    """Validate mutually exclusive `bf run` selector combinations."""
+    if group and (names or all_loops):
+        raise InputError("--group cannot be combined with loop names or --all")
+    if bool(names) + bool(all_loops) + bool(due_only) + bool(failed_only) == 0 and not group:
+        raise InputError("specify loop names/patterns, --group, --due, --all, or --failed (mutually exclusive)")
+    if bool(names) + bool(all_loops) + bool(due_only) + bool(failed_only) > 1:
+        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
+    if group and not models.NAME_RE.fullmatch(group):
+        raise InputError("--group must use lowercase letters, digits, and hyphens")
+
+
 def run_loops(
     store: Store,
     names: Sequence[str] = (),
     *,
+    group: str = "",
     due_only: bool = False,
     all_loops: bool = False,
     failed_only: bool = False,
@@ -630,16 +676,16 @@ def run_loops(
     stop_event: StopFlag | None = None,
     term_event: StopFlag | None = None,
 ) -> dict[str, Any]:
-    """Run selected, glob-matched, `--all`, `--due`, or `--failed` cycle loops (never mutates notes implicitly)."""
-    if bool(names) + bool(due_only) + bool(all_loops) + bool(failed_only) != 1:
-        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
-    if (extra_args or has_passthrough) and (due_only or all_loops or failed_only):
+    """Run selected, glob-matched, `--group`, `--all`, `--due`, or `--failed` cycle loops (never mutates notes implicitly)."""
+    validate_run_selectors(names, group=group, due_only=due_only, all_loops=all_loops, failed_only=failed_only)
+    if (extra_args or has_passthrough) and (due_only or all_loops or failed_only or group):
         raise InputError("passthrough -- arguments require a single loop")
     cfg, sched_now = config.load(store), datetime.now(UTC) if now is None else now.astimezone(UTC)
     selected, pre_fails = _select_run_targets(
         store,
         cfg,
         names,
+        group=group,
         due_only=due_only,
         all_loops=all_loops,
         failed_only=failed_only,
@@ -650,7 +696,7 @@ def run_loops(
     if (extra_args or has_passthrough) and len(selected) > 1:
         raise InputError("passthrough -- arguments require a single loop")
     results: list[dict[str, Any]] = list(pre_fails)
-    multi_batch = due_only or all_loops or failed_only or len(selected) > 1
+    multi_batch = due_only or all_loops or failed_only or bool(group) or len(selected) > 1
 
     def run_item(item: DueItem, *, stop: StopFlag | None = stop_event) -> dict[str, Any]:
         return _run_selected_item(
@@ -675,5 +721,5 @@ def run_loops(
             results.append(run_item(item))
 
     interrupted = bool(stop_event is not None and stop_event.is_set())
-    ok_all = (not interrupted) and all(r["status"] in {"ok", "dry_run", "busy"} for r in results)
+    ok_all = (not interrupted) and all(r["status"] in {"ok", "dry_run", "busy", "skipped"} for r in results)
     return {"brain": cfg.name, "ok": ok_all, "dry_run": dry_run, "ran": len(results), "results": results}

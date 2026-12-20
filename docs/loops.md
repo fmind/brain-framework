@@ -38,7 +38,7 @@ Declare the sensor in `bf.yaml`:
 
 ```yaml
 # yaml-language-server: $schema=https://fmind.github.io/brain-framework/bf.schema.json
-version: 21
+version: 22
 name: my-brain
 loops:
   github-issues:
@@ -136,8 +136,11 @@ loops:
 
 ## 4. Coordinate pools and supporting files
 
+- **Taxonomy & views**: Optional `group:` labels organize loops for `bf status --loops --group <name>` and `bf run --group <name> [--due|--failed]`. Optional `view:` binds `BF_VIEW` fail-closed inside the child process to a read-only allowlist declared under `views:`. `bf view export <VIEW> <DEST>` materializes a standalone, scrubbed, indexed projection (`views.<name>.exclude_attrs`) for file-reading sandboxes.
+- **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (exposed via `BF_SCHEDULE`); event triggers accept optional `cooldown:` (minimum wait after a successful event run before firing again, never triggered by `exit 10` skips). Exit `10` marks a cycle run `skipped` (increments `skips`, advances cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off silently without incrementing `failures`/`consecutive_failures`, dead-lettering events, or emitting `loop.failed`). Staying `deferred` beyond its overdue window (`max(3*every, every+1h)` or cron delay on scheduled loops, `24h` on event-only loops, `6h` on daemons) surfaces `overdue` in `bf status`.
+
 - **Zero hidden magic**: You can omit `run:` only for zero-argument scripts at `<dir>/<name>` (or `.sh`/`.py`) under `sensors/`, `routines/`, or `agents/`. Always declare `ingest:` explicitly on loops that write records to `memories/`.
-- **Concurrency pools, timeouts, and `env_from`**: Map `concurrency:` to named pools (integer `workers` `1..32`, or `{workers?: 1..32, timeout?: Duration, env_from?: [VAR, ...]}`) and assign slow or shared-credential loops with `pool:` so long runs never starve quick sensors and inherit their pool's default timeout and `env_from:` allowlist automatically (unioned with loop-level `env_from:`, preserving order; loops without `pool:` never inherit pool `env_from:`, and pool `env_from:` enforces the same blocked-variable rules). Event triggers always dispatch ahead of schedules.
+- **Concurrency pools, timeouts, `active_hours`, and `env_from`**: Map `concurrency:` to named pools (integer `workers` `1..32`, or `{workers?: 1..32, timeout?: Duration, active_hours?: "HH:MM-HH:MM", env_from?: [VAR, ...]}`) and assign slow or shared-credential loops with `pool:` so long runs never starve quick sensors and inherit their pool's default timeout, `active_hours:` window (overridable per trigger), and `env_from:` allowlist automatically (unioned with loop-level `env_from:`, preserving order; loops without `pool:` never inherit pool `env_from:`, and pool `env_from:` enforces the same blocked-variable rules). Event triggers always dispatch ahead of schedules.
 - **Offline recovery**: `bf watch` backs off failing scheduled loops (`1m..6h`), event triggers (`10s..60s`), and daemons (`1s..5m`), and sweeps failed scheduled loops and daemons automatically after recovery, wake jumps, or `SIGUSR1` (see [Operations](operations.md)).
 - **Supporting folders**: Keep reusable API clients in `clients/` and prompt templates in `prompts/`.
 

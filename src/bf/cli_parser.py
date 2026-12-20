@@ -198,6 +198,14 @@ def _register_core_commands(sub: Any) -> None:
         metavar="REF",
         help="Restrict review to specific compiled note ref(s) (repeatable).",
     )
+    sp.add_argument(
+        "--due",
+        nargs="?",
+        const="30d",
+        default=None,
+        metavar="WINDOW",
+        help="List open tasks with {: due=YYYY-MM-DD} due within WINDOW (default: 30d) or 'all'.",
+    )
     _add_view_opt(sp)
     _add_limit(sp, "all_items", 20, "stale items")
     _add_format(sp, ("json", "jsonl", "text"))
@@ -235,6 +243,7 @@ def _register_inspect_commands(sub: Any) -> None:
     )
     a = sp.add_argument
     a("--loops", action="store_true", help="Include full per-loop status table/map (text and JSON).")
+    a("--group", metavar="GROUP", help="Filter --loops output to loops in GROUP.")
     a("--check", action="store_true", help="Exit 1 when brain health reports attention or config problems.")
     a(
         "--watch",
@@ -281,6 +290,7 @@ def _register_loop_commands(sub: Any) -> None:
         dry_run="Validate and preview actions without running.",
     )
     sp.add_argument("loops", nargs="*", help="Enabled cycle loop names or glob patterns to run.")
+    sp.add_argument("--group", metavar="GROUP", help="Select enabled cycle loops declared in GROUP.")
     rgrp = sp.add_mutually_exclusive_group()
     rgrp.add_argument("--due", action="store_true", help="Run scheduled and event-triggered loops due now.")
     rgrp.add_argument("--all", dest="all_loops", action="store_true", help="Run all enabled cycle loops.")
@@ -409,6 +419,28 @@ def _register_control_commands(sub: Any) -> None:
         dry_run="Preview orphans without deleting.",
     )
 
+    vw_sp = _add_cmd(
+        sub,
+        "view",
+        "Materialize declared read-only views from bf.yaml.",
+        with_brain=False,
+        epilog="Example: bf view export foyer .bf/cache/views/foyer",
+    )
+    _add_brain_opt(vw_sp, dest="view_brain")
+    vw_sub = vw_sp.add_subparsers(dest="view_action", metavar="ACTION", parser_class=_Parser)
+    vw_sub.required = True
+    vw_exp = _add_cmd(
+        vw_sub,
+        "export",
+        "Export a declared view as a standalone, scrubbed, indexed brain directory.",
+        epilog="Example: bf view export foyer ~/exports/foyer",
+        dry_run="Validate and preview exported counts without writing files.",
+    )
+    vw_exp.add_argument("view_name", metavar="VIEW", help="View name declared under bf.yaml views:.")
+    vw_exp.add_argument("dest", metavar="DEST", help="Target directory for the standalone projection.")
+    vw_exp.add_argument("--force", action="store_true", help="Rebuild projection even when source fingerprint matches.")
+    _add_format(vw_exp, ("json", "text"))
+
 
 def build_parser() -> _Parser:
     """Build the complete `bf` CLI `argparse` parser."""
@@ -416,9 +448,9 @@ def build_parser() -> _Parser:
         "Start small (core):\n"
         "  init, build, query, read, review, check, status, schema\n\n"
         "Automate when ready (sensors, loops & supervision):\n"
-        "  ingest, run, watch, emit, events, logs, pause, resume, state\n\n"
+        "  ingest, run, watch, emit, events, logs, pause, resume, state, view\n\n"
         "Brain: --brain > BF_BRAIN > enclosing bf.yaml > ~/brain.\n"
-        "Exit codes: 0=ok, 1=error, 2=invalid input, 130=SIGINT, 143=SIGTERM."
+        "Exit codes: 0=ok, 1=error, 2=invalid input, 130=SIGINT, 143=SIGTERM (loop scripts: 10=skipped, 75=deferred)."
     )
     p = _Parser(
         prog="bf",

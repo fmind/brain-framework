@@ -505,6 +505,8 @@ def prepare_unit(
     base_env: Mapping[str, str] | None = None,
     unit_env: Mapping[str, str] | None = None,
     unit_env_from: Sequence[str] = (),
+    unit_view: str = "",
+    schedule_names: Sequence[str] = (),
     extra_args: Sequence[str] = (),
     create_state: bool = True,
 ) -> tuple[list[str], dict[str, str], bytes | None, tuple[str, ...]]:
@@ -538,5 +540,7 @@ def prepare_unit(
         "BF_TRIGGER": trigger,
         "BF_RUN": run_id,
         **({"BF_EVENTS_MISSED": str(events_missed)} if events_missed > 0 else {}),
+        **({"BF_VIEW": unit_view} if unit_view else {}),
+        **({"BF_SCHEDULE": ",".join(schedule_names)} if schedule_names else {}),
     }
     return argv, {**env, **bf_env}, stdin_bytes, secret_vals

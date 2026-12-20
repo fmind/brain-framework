@@ -76,6 +76,12 @@
           "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
           "type": "string"
         },
+        "cooldown": {
+          "description": "Minimum wait after a successful event run before another event run starts (1s..7d, e.g. '30m', '1h').",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
         "debounce": {
           "description": "Trailing-edge coalesce window before firing (1s..1h, e.g. 10s).",
           "maxLength": 32,
@@ -186,6 +192,11 @@
           "type": "array",
           "uniqueItems": true
         },
+        "group": {
+          "description": "Optional taxonomy label for grouping loops (e.g. sensor, routine, agent).",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
         "ingest": {
           "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
           "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?})."
@@ -207,6 +218,11 @@
           "description": "Max cycle runtime as explicit duration (1s..24h, e.g. 5m, 15m).",
           "maxLength": 32,
           "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "view": {
+          "description": "Optional read-only view declared under bf.yaml views:, enforced automatically via BF_VIEW.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
         "when": {
@@ -255,6 +271,13 @@
       "description": "Named concurrency pool worker cap, default cycle timeout, and/or inherited env_from allowlist.",
       "minProperties": 1,
       "properties": {
+        "active_hours": {
+          "description": "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this pool when a trigger omits active_hours:.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
         "env_from": {
           "description": "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
           "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
@@ -315,6 +338,11 @@
           "description": "Cron misfire skip threshold (1s..7d, e.g. '3h'); skip a missed cron fire older than max_delay.",
           "maxLength": 32,
           "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional trigger identifier exposed via BF_SCHEDULE when this schedule fires.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
         "overlap": {
@@ -384,6 +412,24 @@
           "description": "Short description of this read-only view.",
           "maxLength": 512,
           "type": "string"
+        },
+        "exclude_attrs": {
+          "additionalProperties": {
+            "anyOf": [
+              { "maxLength": 128, "minLength": 1, "type": "string" },
+              {
+                "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              }
+            ]
+          },
+          "description": "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$" },
+          "type": "object"
         },
         "notes": {
           "description": "Allowed note folders, path prefixes, or exact note paths under concepts/, projects/, or actions/.",
@@ -543,7 +589,7 @@
         }
       ],
       "default": 4,
-      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout)."
+      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, active_hours: '07:00-21:00', env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout)."
     },
     "description": {
       "description": "Short description of this brain's scope for humans and AI agents.",
@@ -606,7 +652,7 @@
       "minLength": 1,
       "type": "string"
     },
-    "version": { "const": 21, "description": "Brain configuration format version.", "type": "integer" },
+    "version": { "const": 22, "description": "Brain configuration format version.", "type": "integer" },
     "views": {
       "additionalProperties": { "$ref": "#/$defs/View" },
       "description": "Declarative read-only allowlist views enforced by --view NAME or BF_VIEW.",

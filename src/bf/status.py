@@ -6,6 +6,7 @@ import math
 import signal
 import sys
 import threading
+from collections.abc import Mapping
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -228,6 +229,21 @@ def _compute_reasons(
     return tuple(rsn for rsn in render.REASON_ORDER if flags[rsn])
 
 
+_DEFERRED_EVENT_OVERDUE_S = 86_400
+_DEFERRED_DAEMON_OVERDUE_S = 21_600
+
+
+def _is_deferred_overdue(loop: LoopSpec, doc: Mapping[str, Any], instant: datetime) -> bool:
+    """Return True when an event-only loop or daemon has stayed `deferred` beyond its grace window."""
+    if doc.get("status") != "deferred" or loop.schedules:
+        return False
+    since = cron.parse_iso_utc(str(doc.get("deferred_since") or ""))
+    if since is None:
+        return False
+    limit_s = _DEFERRED_DAEMON_OVERDUE_S if loop.mode == "daemon" else _DEFERRED_EVENT_OVERDUE_S
+    return (instant.astimezone(UTC) - since).total_seconds() >= limit_s
+
+
 def _inspect_loop(
     store: Store, name: str, loop: LoopSpec, first_seq: int, instant: datetime, tz_name: str
 ) -> _LoopView:
@@ -252,7 +268,11 @@ def _inspect_loop(
             paused_now=paused_now,
             crashed=raw_crashed,
             degraded=bool(isinstance(lr, dict) and lr.get("incomplete") is True),
-            overdue=not paused_now and cron.is_schedule_overdue(loop, doc, instant, tz_name=tz_name),
+            overdue=not paused_now
+            and (
+                cron.is_schedule_overdue(loop, doc, instant, tz_name=tz_name)
+                or _is_deferred_overdue(loop, doc, instant)
+            ),
         )
         if loop.enabled
         else ()
@@ -292,7 +312,12 @@ def _collect_loop_attention(
         if type(missed) is int and missed > 0:
             att["incomplete_missed"] = missed
     elif primary == "overdue":
-        problems.append(f"loops.{v.name}: overdue schedule")
+        if v.st == "deferred":
+            problems.append(f"loops.{v.name}: deferred overdue")
+            if v.err_s:
+                att["error"] = " ".join(v.err_s.split())[:256]
+        else:
+            problems.append(f"loops.{v.name}: overdue schedule")
     if v.ev_missed > 0 and primary in {"failed", "crashed", "events_missed"}:
         problems.append(f"loops.{v.name}: missed {v.ev_missed} compacted event(s)")
         att["events_missed"] = v.ev_missed
@@ -302,6 +327,8 @@ def _collect_loop_attention(
 def _build_loop_entry(v: _LoopView) -> dict[str, Any]:
     optional: dict[str, Any] = {
         "description": v.loop.description,
+        "group": v.loop.group,
+        "view": v.loop.view,
         "trigger": _loop_trigger_label(v.loop),
         "pool": v.loop.pool if (v.loop.mode != "daemon" and v.loop.pool != "default") else None,
         "paused": v.paused_now or None,
@@ -315,6 +342,7 @@ def _build_loop_entry(v: _LoopView) -> dict[str, Any]:
         "error": v.err_s,
         "dead_lettered": state.int_field(v.doc, "dead_lettered") or None,
         "events_missed": v.ev_missed or None,
+        "skips": state.int_field(v.doc, "skips") or None,
         "reasons": list(v.reasons) or None,
         "ingest_mode": v.loop.ingest_mode if v.loop.ingest else None,
     }
@@ -355,10 +383,24 @@ def _config_error_status(store: Store, err: Error, *, check_inside: bool, view_n
     }
 
 
+def _validate_status_scope(*, include_loops: bool, group: str, view: str) -> str:
+    if group and (not include_loops or not models.NAME_RE.fullmatch(group)):
+        raise InputError(
+            "--group requires --loops"
+            if not include_loops
+            else "--group must use lowercase letters, digits, and hyphens"
+        )
+    requested_view = config.active_view_name(view)
+    if requested_view and include_loops:
+        raise InputError(f"--loops is not permitted under view {requested_view!r}")
+    return requested_view
+
+
 def status_summary(
     store: Store,
     *,
     include_loops: bool = False,
+    group: str = "",
     cfg: config.Config | None = None,
     check_inside: bool = True,
     now: datetime | None = None,
@@ -366,9 +408,7 @@ def status_summary(
     view: str = "",
 ) -> dict[str, Any]:
     """Strictly read-only brain counts, failing/degraded/overdue/crashed attention loops, orphans, and optional `loops`."""
-    requested_view = config.active_view_name(view)
-    if requested_view and include_loops:
-        raise InputError(f"--loops is not permitted under view {requested_view!r}")
+    requested_view = _validate_status_scope(include_loops=include_loops, group=group, view=view)
     try:
         active_cfg = config.load(store) if cfg is None else cfg
     except Error as err:
@@ -413,7 +453,7 @@ def status_summary(
         lv = _inspect_loop(store, name, loop, first_seq, instant, active_cfg.timezone)
         if loop.enabled:
             _collect_loop_attention(lv, problems, attention, paused_names)
-        if include_loops:
+        if include_loops and (not group or loop.group == group):
             loops_out[name] = _build_loop_entry(lv)
 
     if cached_corpus is not None:

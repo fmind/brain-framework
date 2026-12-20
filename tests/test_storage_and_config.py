@@ -35,7 +35,7 @@ def test_models_sanitization_json_and_dates() -> None:
     with pytest.raises(Error, match="forbidden control"):
         models.clean_text("bad\x00byte")
 
-    assert models.FORMAT == 21
+    assert models.FORMAT == 22
     assert not models.invisible("plain-ascii")
     assert not models.invisible("éàü")
     assert models.invisible("bidir\u202eattack")
@@ -540,7 +540,6 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         ("loops:\n  l1:\n    when: daemon\n    run: [echo]\n", "failed schema rule"),
         ("loops:\n  l1:\n    mode: worker\n    run: [echo]\n", "must be one of"),
         ("loops:\n  l1:\n    mode: [daemon]\n    run: [echo]\n", "expected type|must be"),
-        ("loops:\n  l1:\n    mode: daemon\n    when: 1h\n    run: [echo]\n", "loops.l1.when: property is forbidden"),
         (
             "loops:\n  l1:\n    mode: daemon\n    window:\n      backfill: 1h\n    run: [echo]\n",
             "loops.l1.window: property is forbidden",

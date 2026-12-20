@@ -1,4 +1,4 @@
-"""Tests for the bf v21 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
+"""Tests for the bf v22 CLI surface, JSON/JSONL/text/raw outputs, sanitized stderr, and exit codes (0/1/2/130/143)."""
 
 from __future__ import annotations
 

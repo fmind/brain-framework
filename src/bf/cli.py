@@ -93,11 +93,12 @@ def _emit_result(
         _write_text(text_fn(res, color=_use_color(args)))
         return
     if fmt == "jsonl":
-        rows = res["stale"] if review else res["items"]
+        rows = (res["due_tasks"] if "due_tasks" in res else res["stale"]) if review else res["items"]
         for row in rows:
             sys.stdout.buffer.write(terminal(row))
         sys.stdout.flush()
-        if res.get("truncated"):
+        trunc = bool(res.get("due_truncated") if (review and "due_tasks" in res) else res.get("truncated"))
+        if trunc:
             sys.stderr.write(f"bf: warning: truncated to {len(rows)} items; pass -n/--limit or --all for more\n")
         if excl_n := int(res.get("excluded_count") or 0):
             sys.stderr.write(f"bf: hint: {excl_n} excluded source(s); pass --all-sources\n")
@@ -164,6 +165,9 @@ def _cmd_status(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, status
 
     view_arg = getattr(args, "active_view", "")
+    group_arg = str(args.group or "")
+    if group_arg and (args.watch is not None or view_arg or not args.loops):
+        raise InputError("--group requires --loops and cannot be combined with --watch or --view")
     if args.watch is not None:
         if view_arg:
             raise InputError("--watch is not permitted under --view / BF_VIEW")
@@ -173,7 +177,7 @@ def _cmd_status(args: argparse.Namespace, brain_arg: str) -> int:
             raise InputError("--watch cannot be combined with --check")
         status.validate_watch_interval(args.watch)
         return status.watch_status(config.select(brain_arg), interval=args.watch, color=_use_color(args))
-    res = status.status_summary(config.select(brain_arg), include_loops=args.loops, view=view_arg)
+    res = status.status_summary(config.select(brain_arg), include_loops=args.loops, group=group_arg, view=view_arg)
     _emit_result(res, args.format or "json", args, status.render.format_status_text)
     return (0 if res.get("ok", True) else 1) if args.check else 0
 
@@ -280,7 +284,7 @@ def _cmd_emit(args: argparse.Namespace, brain_arg: str) -> int:
     elif args.data is None and args.dedupe:
         raise InputError("--dedupe requires a non-empty string 'id' in --data")
     store = config.select(brain_arg)
-    brain_name = config.load(store).name
+    cfg = config.load(store)
     if args.data == "-":
         _check_piped_stdin("pipe JSON object or pass --data JSON")
         raw_in = sys.stdin.buffer.read(events.MAX_EVENT_LINE + 1)
@@ -288,7 +292,7 @@ def _cmd_emit(args: argparse.Namespace, brain_arg: str) -> int:
             raw_in, events.MAX_EVENT_LINE, dedupe=args.dedupe, empty_msg="--data - received empty stdin"
         )
     ev, deduped = events.append_event(store, args.kind, args.source, raw_data, dedupe=args.dedupe, dry_run=args.dry_run)
-    _emit({"ok": True, "brain": brain_name, "event": ev, "deduped": deduped, "dry_run": args.dry_run})
+    _emit({"ok": True, "brain": cfg.name, "event": ev, "deduped": deduped, "dry_run": args.dry_run})
     return 0
 
 
@@ -311,9 +315,11 @@ def _cmd_check(args: argparse.Namespace, brain_arg: str) -> int:
 def _cmd_run(args: argparse.Namespace, brain_arg: str, extra: list[str], has_passthrough: bool) -> int:
     from bf import config, loops
 
-    if bool(args.loops) + bool(args.due) + bool(args.all_loops) + bool(args.failed_only) != 1:
-        raise InputError("specify loop names/patterns, --due, --all, or --failed (mutually exclusive)")
-    if (extra or has_passthrough) and (args.due or args.all_loops or args.failed_only):
+    group_arg = str(args.group or "")
+    loops.validate_run_selectors(
+        args.loops, group=group_arg, due_only=args.due, all_loops=args.all_loops, failed_only=args.failed_only
+    )
+    if (extra or has_passthrough) and (args.due or args.all_loops or args.failed_only or group_arg):
         raise InputError("passthrough -- arguments require a single loop")
     store = config.select(brain_arg)
     stop_ev, term_ev = _SigFlag(), _SigFlag()
@@ -326,6 +332,7 @@ def _cmd_run(args: argparse.Namespace, brain_arg: str, extra: list[str], has_pas
         res = loops.run_loops(
             store,
             args.loops,
+            group=group_arg,
             due_only=args.due,
             all_loops=args.all_loops,
             failed_only=args.failed_only,
@@ -463,6 +470,20 @@ def _cmd_build(args: argparse.Namespace, brain_arg: str) -> int:
     return 0 if res["ok"] else 1
 
 
+def _cmd_view(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, views
+
+    res = views.export_view(
+        config.select(brain_arg),
+        args.view_name,
+        args.dest,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    _emit_result(res, args.format, args, render_text.format_view_export_text)
+    return 0
+
+
 def _cmd_review(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, review
 
@@ -473,6 +494,7 @@ def _cmd_review(args: argparse.Namespace, brain_arg: str) -> int:
         limit=lim_rev,
         all_items=args.all_items,
         refs=clean_refs,
+        due=args.due,
         view=getattr(args, "active_view", ""),
     )
     _emit_result(res, args.format, args, render_text.format_review_text, review=True)
@@ -496,6 +518,7 @@ HANDLERS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "query": _cmd_query,
     "build": _cmd_build,
     "review": _cmd_review,
+    "view": _cmd_view,
 }
 
 
@@ -503,7 +526,12 @@ def _resolve_brain_arg(args: argparse.Namespace) -> str:
     root_vals = getattr(args, "root_brain", None) or []
     if args.command in {"init", "schema"} and root_vals:
         raise InputError(f"bf {args.command} does not accept --brain")
-    vals = [*root_vals, *(getattr(args, "state_brain", None) or ()), *(getattr(args, "brain", None) or ())]
+    vals = [
+        *root_vals,
+        *(getattr(args, "state_brain", None) or ()),
+        *(getattr(args, "view_brain", None) or ()),
+        *(getattr(args, "brain", None) or ()),
+    ]
     _nonempty_opts(("--brain", vals))
     if len({expand(Path(v)).resolve() for v in vals}) > 1:
         raise InputError("conflicting --brain values")

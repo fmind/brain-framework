@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from bf import config, engine, index, markdown, models
@@ -427,6 +427,119 @@ def _load_review_scope(
     return entries, resolved, True
 
 
+def validate_due_window(raw: str | None) -> tuple[str, int | None]:
+    """Validate optional `bf review --due [WINDOW]` (`'all'` or `1s..3650d` duration)."""
+    if raw is None:
+        return "", None
+    val = raw.strip()
+    if not val:
+        raise InputError("--due must be a duration (e.g. 7d, 30d) or 'all'")
+    if val == "all":
+        return "all", None
+    try:
+        secs = models.parse_duration(val, "--due", maximum=3650 * 86_400)
+    except Error as err:
+        raise InputError(f"--due: {err}; expected a duration (e.g. 7d, 30d) or 'all'") from err
+    return val, secs
+
+
+def _extract_due_tasks(entry: Mapping[str, Any], today_iso: str, cutoff_iso: str) -> list[dict[str, Any]]:
+    if str(entry.get("status") or "stable") in _TERMINAL_STATUSES:
+        return []
+    ref = str(entry["ref"])
+    out: list[dict[str, Any]] = []
+    for task in entry.get("tasks") or ():
+        if not isinstance(task, Mapping) or task.get("done"):
+            continue
+        meta = task.get("meta")
+        if not isinstance(meta, Mapping) or not isinstance(raw_due := meta.get("due"), str):
+            continue
+        try:
+            due_iso = date.fromisoformat(raw_due.strip()).isoformat()
+        except ValueError:
+            continue
+        if cutoff_iso and due_iso > cutoff_iso:
+            continue
+        extra = {k: v for k, v in meta.items() if k != "due"}
+        out.append(
+            {
+                "ref": ref,
+                "section": str(task.get("section") or ""),
+                "due": due_iso,
+                "overdue": due_iso < today_iso,
+                "text": str(task.get("text") or ""),
+                **({"meta": extra} if extra else {}),
+            }
+        )
+    return out
+
+
+def _evaluate_entries(
+    note_entries: Sequence[dict[str, Any]],
+    st: _ReviewState,
+    *,
+    due_label: str,
+    due_secs: int | None,
+    limit: int,
+    all_items: bool,
+) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    stale: list[dict[str, Any]] = []
+    due_tasks_all: list[dict[str, Any]] = []
+    cutoff_iso = (
+        ""
+        if (due_label in {"", "all"} or due_secs is None)
+        else (st.instant + timedelta(seconds=due_secs)).date().isoformat()
+    )
+    tasks_open = 0
+    for entry in sorted(note_entries, key=lambda x: str(x["ref"])):
+        open_n, stale_item = _evaluate_note(entry, st)
+        tasks_open += open_n
+        if stale_item is not None:
+            stale.append(stale_item)
+        if due_label:
+            due_tasks_all.extend(_extract_due_tasks(entry, st.today_iso, cutoff_iso))
+    stale.sort(key=lambda x: (-len(x["reasons"]), -int(x.get("newer_count") or len(x.get("newer", ()))), x["ref"]))
+    if not due_label:
+        return stale, tasks_open, {}
+    due_tasks_all.sort(key=lambda t: (t["due"], t["ref"], t["section"], t["text"]))
+    return (
+        stale,
+        tasks_open,
+        {
+            "due_window": due_label,
+            "total_tasks_due": len(due_tasks_all),
+            "due_tasks": due_tasks_all if all_items else due_tasks_all[:limit],
+            "due_truncated": (not all_items) and len(due_tasks_all) > limit,
+        },
+    )
+
+
+def _review_unbuilt(
+    store: Store,
+    cfg: config.Config,
+    build_sig: str,
+    notes_count: int | None,
+    active_view: config.ViewSpec | None,
+) -> list[str]:
+    if active_view is None:
+        return engine.unbuilt_note_dirs(store, fast=True, cfg=cfg, build_sig=build_sig, notes_count=notes_count)
+    if not active_view.notes:
+        return []
+    v_dirs = active_view.note_folders()
+    allowed_authored = [
+        p for p in markdown.authored_notes(store, folders=v_dirs, skipped=[]) if active_view.allows_note(p)
+    ]
+    return engine.unbuilt_note_dirs(
+        store,
+        folders=v_dirs,
+        authored=allowed_authored,
+        fast=False,
+        cfg=cfg,
+        build_sig=build_sig,
+        allow_note=active_view.allows_note,
+    )
+
+
 def review(
     store: Store,
     *,
@@ -434,11 +547,13 @@ def review(
     limit: int = 20,
     all_items: bool = False,
     refs: Sequence[str] = (),
+    due: str | None = None,
     view: str = "",
 ) -> dict[str, Any]:
     """Read-only staleness (`newer_evidence`, `due`, `future_updated`) and open task summary (indexed with JSONL fallback)."""
     models.check_limit(limit, all_items=all_items)
     clean_refs = validate_review_refs(refs)
+    due_label, due_secs = validate_due_window(due)
     cfg = config.load(store)
     active_view = config.resolve_view(cfg, view)
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
@@ -487,34 +602,10 @@ def review(
                 store, src, st, scanned_records, include_incoming=src not in excluded_sources
             )
 
-    stale: list[dict[str, Any]] = []
-    tasks_open = 0
-    for entry in sorted(note_entries, key=lambda x: str(x["ref"])):
-        open_n, stale_item = _evaluate_note(entry, st)
-        tasks_open += open_n
-        if stale_item is not None:
-            stale.append(stale_item)
-
-    stale.sort(key=lambda x: (-len(x["reasons"]), -int(x.get("newer_count") or len(x.get("newer", ()))), x["ref"]))
-    if active_view is not None:
-        if active_view.notes:
-            v_dirs = active_view.note_folders()
-            allowed_authored = [
-                p for p in markdown.authored_notes(store, folders=v_dirs, skipped=[]) if active_view.allows_note(p)
-            ]
-            unbuilt = engine.unbuilt_note_dirs(
-                store,
-                folders=v_dirs,
-                authored=allowed_authored,
-                fast=False,
-                cfg=cfg,
-                build_sig=build_sig,
-                allow_note=active_view.allows_note,
-            )
-        else:
-            unbuilt = []
-    else:
-        unbuilt = engine.unbuilt_note_dirs(store, fast=True, cfg=cfg, build_sig=build_sig, notes_count=notes_count)
+    stale, tasks_open, due_extra = _evaluate_entries(
+        note_entries, st, due_label=due_label, due_secs=due_secs, limit=limit, all_items=all_items
+    )
+    unbuilt = _review_unbuilt(store, cfg, build_sig, notes_count, active_view)
     return {
         "ok": not st.problems,
         "brain": cfg.name,
@@ -524,6 +615,7 @@ def review(
         "total_tasks_open": tasks_open,
         "stale": stale if all_items else stale[:limit],
         "truncated": (not all_items) and len(stale) > limit,
+        **due_extra,
         **({"unbuilt_notes": unbuilt} if unbuilt else {}),
         **({"index_stale": True} if stale_idx else {}),
         "problems": list(dict.fromkeys(st.problems)),

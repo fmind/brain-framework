@@ -52,16 +52,17 @@ def _compute_failure_counters(
     latest: Mapping[str, Any],
     ended_iso: str,
     *,
-    ok: bool,
+    outcome: Literal["ok", "skipped", "deferred", "failed"],
     is_incomplete: bool,
     trigger: str,
     cursor_seq: int | None,
 ) -> tuple[dict[str, Any], bool, bool]:
-    consec = 0 if ok else state.int_field(latest, "consecutive_failures") + 1
+    ok = outcome in {"ok", "skipped"}
+    deferred = outcome == "deferred"
+    prev_consec = state.int_field(latest, "consecutive_failures")
+    consec = 0 if ok else (prev_consec if deferred else prev_consec + 1)
     prev_sf = (
-        state.int_field(latest, "schedule_failures")
-        if type(latest.get("schedule_failures")) is int
-        else state.int_field(latest, "consecutive_failures")
+        state.int_field(latest, "schedule_failures") if type(latest.get("schedule_failures")) is int else prev_consec
     )
     prev_ef = state.int_field(latest, "event_failures")
     prev_incomp = state.int_field(latest, "incomplete_runs")
@@ -72,12 +73,12 @@ def _compute_failure_counters(
     else:
         sched_fails = prev_sf if trigger == "event" else prev_sf + 1
         ev_fails = prev_ef + 1 if trigger == "event" else prev_ef
-        incomp_runs = prev_incomp if trigger == "event" else 0
+        incomp_runs = prev_incomp if (trigger == "event" or deferred) else 0
     dead_lettered = state.int_field(latest, "dead_lettered")
     last_dl_seq = state.int_field(latest, "last_dead_letter_seq")
     advance_cursor = ok and cursor_seq is not None
     dead_letter = False
-    if not ok and trigger == "event" and cursor_seq is not None and ev_fails >= MAX_EVENT_RETRIES:
+    if outcome == "failed" and trigger == "event" and cursor_seq is not None and ev_fails >= MAX_EVENT_RETRIES:
         advance_cursor, dead_letter, ev_fails = True, True, 0
         dead_lettered += 1
         last_dl_seq = cursor_seq
@@ -114,6 +115,26 @@ def _next_schedule_last(
     return sched_last
 
 
+def _outcome_for_code(code: int) -> Literal["ok", "skipped", "deferred", "failed"]:
+    if code == 0:
+        return "ok"
+    if code == models.EXIT_SKIPPED:
+        return "skipped"
+    if code == models.EXIT_TEMPFAIL:
+        return "deferred"
+    return "failed"
+
+
+def _outcome_meta(outcome: Literal["ok", "skipped", "deferred", "failed"]) -> tuple[str, str, str]:
+    if outcome == "skipped":
+        return "ok", "loop.skipped", "INFO"
+    if outcome == "deferred":
+        return "deferred", "loop.deferred", "WARN"
+    if outcome == "ok":
+        return "ok", "loop.succeeded", "INFO"
+    return "failed", "loop.failed", "ERROR"
+
+
 def record_run(
     store: Store,
     name: str,
@@ -123,6 +144,7 @@ def record_run(
     ended: datetime,
     dur_ms: int,
     code: int,
+    outcome: Literal["ok", "skipped", "deferred", "failed"] | None = None,
     err_msg: str = "",
     stderr: str = "",
     summary: Mapping[str, Any] | None = None,
@@ -133,12 +155,15 @@ def record_run(
     secrets: Sequence[str] = (),
     cfg: config.Config | None = None,
 ) -> dict[str, Any]:
-    """Update `.bf/state/<name>.json`, hold watermarks on `incomplete`, append `logs/<name>.jsonl`, and emit `loop.*`."""
+    """Update `.bf/state/<name>.json`, hold watermarks on `incomplete`/`deferred`, append `logs/<name>.jsonl`, and emit `loop.*`."""
     if cfg is None:
         with suppress(Error):
             cfg = config.load(store)
-    cfg_name, ended_iso, ok = (cfg.name if cfg is not None else store.root.name), now_utc(ended), code == 0
-    is_incomplete = isinstance(summary, Mapping) and summary.get("incomplete") is True
+    eff_outcome = _outcome_for_code(code) if outcome is None else outcome
+    ok = eff_outcome in {"ok", "skipped"}
+    state_status, msg, sev = _outcome_meta(eff_outcome)
+    cfg_name, ended_iso = (cfg.name if cfg is not None else store.root.name), now_utc(ended)
+    is_incomplete = eff_outcome == "ok" and isinstance(summary, Mapping) and summary.get("incomplete") is True
     raw_err = err_msg if ok else (err_msg.strip() or stderr.strip() or f"exit code {code}")
     err_clean = models.redact_secrets(raw_err, secrets=secrets)[-4096:]
     err_clean = err_clean if (ok or err_clean.strip()) else f"exit code {code}"
@@ -147,7 +172,7 @@ def record_run(
     lp = cfg.loops.get(name) if cfg is not None else None
     advance_wm = ok and not is_incomplete
     has_change = (
-        ok
+        eff_outcome == "ok"
         and isinstance(safe_sum, Mapping)
         and any(
             type(val := safe_sum.get(k)) is int and val > 0
@@ -158,7 +183,7 @@ def record_run(
     with writer(store):
         latest = load_unit_state(store, name, recover=True)
         counters, advance_cursor, dead_letter = _compute_failure_counters(
-            latest, ended_iso, ok=ok, is_incomplete=is_incomplete, trigger=trigger, cursor_seq=cursor_seq
+            latest, ended_iso, outcome=eff_outcome, is_incomplete=is_incomplete, trigger=trigger, cursor_seq=cursor_seq
         )
         stored_seq = state.int_field(latest, "event_seq")
         disk_seq = latest_event_seq(store) if advance_cursor else 0
@@ -173,19 +198,26 @@ def record_run(
         paused_active = state.is_paused(latest, ended)
         doc = {
             "name": name,
-            "status": "ok" if ok else "failed",
+            "status": state_status,
             "updated": ended_iso,
             "last_start": started_iso,
             "last_end": ended_iso,
             "last_success": started_iso if advance_wm else str(latest.get("last_success") or ""),
             "last_change": ended_iso if has_change else str(latest.get("last_change") or ""),
+            "deferred_since": (str(latest.get("deferred_since") or "") or ended_iso)
+            if eff_outcome == "deferred"
+            else "",
+            "last_event_ok": (
+                ended_iso if (trigger == "event" and eff_outcome == "ok") else str(latest.get("last_event_ok") or "")
+            ),
             "last_scheduled": (
                 started_iso if advance_wm and trigger == "schedule" else str(latest.get("last_scheduled") or "")
             ),
             "schedule_last": _next_schedule_last(latest, started_iso, schedule_keys, lp, advance=advance_wm),
             "event_seq": seq,
             "runs": state.int_field(latest, "runs") + 1,
-            "failures": state.int_field(latest, "failures") + int(not ok),
+            "skips": state.int_field(latest, "skips") + int(eff_outcome == "skipped"),
+            "failures": state.int_field(latest, "failures") + int(eff_outcome == "failed"),
             **counters,
             "pending_events_missed": pending_missed,
             "paused": paused_active,
@@ -196,8 +228,9 @@ def record_run(
         }
         save_unit_state(store, doc, locked=True)
 
-    msg, sev = f"loop.{'succeeded' if ok else 'failed'}", "INFO" if ok else "ERROR"
-    if not ok or (cfg is not None and _has_loop_succeeded_subscriber(cfg, name)):
+    if eff_outcome == "failed" or (
+        eff_outcome == "ok" and cfg is not None and _has_loop_succeeded_subscriber(cfg, name)
+    ):
         with suppress(Error, OSError):
             events.append_event(store, msg, name, {"run": run_id, "exit_code": code, "duration_ms": dur_ms}, now=ended)
     log_meta = {
@@ -278,6 +311,51 @@ def _handle_loop_stdout(
         return 1, {}, err_msg
 
 
+def _resolve_cycle_outcome(
+    store: Store,
+    loop: LoopSpec,
+    resolved_run: Sequence[str],
+    code: int,
+    out_bytes: bytes,
+    err_txt: str,
+    *,
+    ingest_src: str,
+    ingest_mode: Literal["upsert", "snapshot"],
+    now: datetime | None,
+    secret_vals: Sequence[str],
+) -> tuple[int, Literal["ok", "skipped", "deferred", "failed"], dict[str, Any], str]:
+    if code == models.EXIT_SKIPPED:
+        return code, "skipped", {}, ""
+    if code == models.EXIT_TEMPFAIL:
+        safe_err = models.redact_secrets(err_txt, secrets=secret_vals)
+        raw_fail = _last_error_line(safe_err) or f"deferred (exit code {code})"
+        return (
+            code,
+            "deferred",
+            {},
+            (models.redact_secrets(raw_fail, secrets=secret_vals).strip() or "deferred")[-1024:],
+        )
+    if code != 0:
+        safe_err = models.redact_secrets(err_txt, secrets=secret_vals)
+        raw_fail = _last_error_line(safe_err) or _bf_error_summary(resolved_run, out_bytes) or f"exit code {code}"
+        return (
+            code,
+            "failed",
+            {},
+            (models.redact_secrets(raw_fail, secrets=secret_vals).strip() or f"exit code {code}")[-1024:],
+        )
+    new_code, summary, err_msg = _handle_loop_stdout(
+        store,
+        loop,
+        out_bytes,
+        ingest_src=ingest_src,
+        ingest_mode=ingest_mode,
+        now=now,
+        secret_vals=secret_vals,
+    )
+    return new_code, _outcome_for_code(new_code), summary, err_msg
+
+
 def execute_one_loop(
     store: Store,
     item: DueItem,
@@ -303,6 +381,9 @@ def execute_one_loop(
         resolved_run, ingest_src, ingest_mode, ingest_schema, timeout = resolve_loop(store, loop)
 
         win_start_iso = now_utc(win_start)
+        sched_labels = (
+            tuple(dict.fromkeys((s.name or s.raw) for s in schedules)) if (trigger == "schedule" and schedules) else ()
+        )
         argv, env, stdin_bytes, secret_vals = prepare_unit(
             store,
             loop.name,
@@ -316,6 +397,8 @@ def execute_one_loop(
             base_env=active_cfg.env,
             unit_env=loop.env,
             unit_env_from=loop.env_from,
+            unit_view=loop.view,
+            schedule_names=sched_labels,
             extra_args=extra_args,
             create_state=not dry_run,
         )
@@ -330,12 +413,15 @@ def execute_one_loop(
                 "argv": argv,
                 "window": {"start": win_start_iso, "end": started_iso},
                 "env_keys": sorted(env),
+                **({"schedule": ",".join(sched_labels)} if sched_labels else {}),
+                **({"group": loop.group} if loop.group else {}),
+                **({"view": loop.view} if loop.view else {}),
                 **({"missing_env_from": missing_env} if missing_env else {}),
                 **ing,
             }
 
         t0, summary, err_msg, err_txt, recorded = time.monotonic(), {}, "", "", False
-        init_seq = cursor_target_seq if trigger != "event" else None
+        init_seq = cursor_target_seq if trigger != "event" else 0
         mark_unit_state(
             store,
             loop.name,
@@ -366,22 +452,18 @@ def execute_one_loop(
                     "exit_code": stop_code,
                     "duration_ms": dur_ms,
                 }
-            if code != 0:
-                safe_err = models.redact_secrets(err_txt, secrets=secret_vals)
-                raw_fail = (
-                    _last_error_line(safe_err) or _bf_error_summary(resolved_run, out_bytes) or f"exit code {code}"
-                )
-                err_msg = (models.redact_secrets(raw_fail, secrets=secret_vals).strip() or f"exit code {code}")[-1024:]
-            else:
-                code, summary, err_msg = _handle_loop_stdout(
-                    store,
-                    loop,
-                    out_bytes,
-                    ingest_src=ingest_src,
-                    ingest_mode=ingest_mode,
-                    now=now,
-                    secret_vals=secret_vals,
-                )
+            code, outcome, summary, err_msg = _resolve_cycle_outcome(
+                store,
+                loop,
+                resolved_run,
+                code,
+                out_bytes,
+                err_txt,
+                ingest_src=ingest_src,
+                ingest_mode=ingest_mode,
+                now=now,
+                secret_vals=secret_vals,
+            )
             ended = datetime.now(UTC) if now is None else instant
             dur_ms = max(0, int((time.monotonic() - t0) * 1000))
             summary = record_run(
@@ -392,6 +474,7 @@ def execute_one_loop(
                 ended=ended,
                 dur_ms=dur_ms,
                 code=code,
+                outcome=outcome,
                 err_msg=err_msg,
                 stderr=err_txt,
                 summary=summary,
@@ -411,7 +494,7 @@ def execute_one_loop(
     return {
         "loop": loop.name,
         "run": run_id,
-        "status": "ok" if code == 0 else "failed",
+        "status": outcome,
         "exit_code": code,
         "duration_ms": dur_ms,
         **({"events_missed": eff_missed} if eff_missed > 0 else {}),

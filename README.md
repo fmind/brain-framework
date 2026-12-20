@@ -172,7 +172,7 @@ bf review --format text                             # Spot stale decisions and o
 Declare plain shell or Python scripts in `bf.yaml` to keep your brain updated and run always-on agents without an external orchestrator. `bf watch` supervises scheduled sensors, passive channel daemons, and event-driven agents together, forwarding only the secrets each loop allowlists:
 
 ```yaml
-version: 21
+version: 22
 name: my-brain
 concurrency:
   default: 4

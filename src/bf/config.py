@@ -1,4 +1,4 @@
-"""bf.yaml v21 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
+"""bf.yaml v22 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
 
 from __future__ import annotations
 
@@ -340,6 +340,7 @@ class EventMatch:
     where: Mapping[str, Any] = field(default_factory=lambda: _EMPTY_MAP)
     debounce: int = 0
     active_hours: tuple[int, int] | None = None
+    cooldown: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,6 +363,8 @@ class LoopSpec:
     env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
     env_from: tuple[str, ...] = ()
     pool: str = "default"
+    group: str = ""
+    view: str = ""
 
 
 def _check_tz(tz: str, label: str) -> str:
@@ -402,22 +405,29 @@ def _parse_active_hours(raw: object, label: str) -> tuple[int, int] | None:
         raise Error(f"{label}: {err}") from err
 
 
-def _parse_event_trigger(item: dict[str, Any], label: str) -> EventMatch:
+def _parse_event_trigger(
+    item: dict[str, Any], label: str, *, default_active_hours: tuple[int, int] | None = None
+) -> EventMatch:
     ev = item["event"]
     deb_s = models.parse_duration(item["debounce"], f"{label}.debounce", maximum=3600) if "debounce" in item else 0
-    active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours")
+    cd_s = models.parse_duration(item["cooldown"], f"{label}.cooldown", maximum=7 * 86_400) if "cooldown" in item else 0
+    active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours") or default_active_hours
     if isinstance(ev, str):
-        return EventMatch(kind=ev, debounce=deb_s, active_hours=active)
+        return EventMatch(kind=ev, debounce=deb_s, active_hours=active, cooldown=cd_s)
     where = MappingProxyType(_check_where(ev["where"], f"{label}.event.where")) if "where" in ev else _EMPTY_MAP
-    return EventMatch(str(ev.get("kind", "")), str(ev.get("source", "")), where, deb_s, active)
+    return EventMatch(str(ev.get("kind", "")), str(ev.get("source", "")), where, deb_s, active, cd_s)
 
 
-def _parse_schedule_trigger(item: object, label: str) -> ScheduleSpec:
+def _parse_schedule_trigger(
+    item: object, label: str, *, default_active_hours: tuple[int, int] | None = None
+) -> ScheduleSpec:
     bf_s: int | None = None
     ov_s: int | None = None
     max_d: int | None = None
-    active: tuple[int, int] | None = None
+    active: tuple[int, int] | None = default_active_hours
+    trig_name = ""
     if isinstance(item, dict):
+        trig_name = str(item.get("name") or "")
         bf_s = models.parse_duration(item["backfill"], f"{label}.backfill") if "backfill" in item else None
         ov_s = (
             models.parse_duration(item["overlap"], f"{label}.overlap", allow_zero=True) if "overlap" in item else None
@@ -427,36 +437,47 @@ def _parse_schedule_trigger(item: object, label: str) -> ScheduleSpec:
             if "max_delay" in item
             else None
         )
-        active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours")
+        active = _parse_active_hours(item.get("active_hours"), f"{label}.active_hours") or default_active_hours
         if "every" in item:
             if max_d is not None:
                 raise Error(f"{label}.max_delay: only supported on cron schedules")
             secs = models.parse_duration(item["every"], f"{label}.every")
-            return ScheduleSpec(f"every:{secs}", every=secs, backfill=bf_s, overlap=ov_s, active_hours=active)
+            return ScheduleSpec(
+                f"every:{secs}", every=secs, backfill=bf_s, overlap=ov_s, active_hours=active, name=trig_name
+            )
         raw_expr, expr_lbl = str(item["cron"]), f"{label}.cron"
     elif isinstance(item, str) and "\n" not in item and models.DURATION_RE.fullmatch(item.strip()):
         secs = models.parse_duration(item, label)
-        return ScheduleSpec(f"every:{secs}", every=secs)
+        return ScheduleSpec(f"every:{secs}", every=secs, active_hours=active)
     else:
         raw_expr, expr_lbl = str(item), label
     expr = _validate_cron(raw_expr, expr_lbl)
-    return ScheduleSpec(f"cron:{expr}", cron=expr, backfill=bf_s, overlap=ov_s, max_delay=max_d, active_hours=active)
+    return ScheduleSpec(
+        f"cron:{expr}", cron=expr, backfill=bf_s, overlap=ov_s, max_delay=max_d, active_hours=active, name=trig_name
+    )
 
 
-def _parse_when(raw_when: object, label: str) -> tuple[tuple[ScheduleSpec, ...], tuple[EventMatch, ...]]:
+def _parse_when(
+    raw_when: object, label: str, *, default_active_hours: tuple[int, int] | None = None
+) -> tuple[tuple[ScheduleSpec, ...], tuple[EventMatch, ...]]:
     if raw_when is None:
         return (), ()
     items = raw_when if isinstance(raw_when, list) else [raw_when]
     schedules: list[ScheduleSpec] = []
     seen_sched: set[str] = set()
+    seen_names: set[str] = set()
     events_list: list[EventMatch] = []
     for item in items:
         if isinstance(item, dict) and "event" in item:
-            events_list.append(_parse_event_trigger(item, label))
+            events_list.append(_parse_event_trigger(item, label, default_active_hours=default_active_hours))
             continue
-        spec = _parse_schedule_trigger(item, label)
+        spec = _parse_schedule_trigger(item, label, default_active_hours=default_active_hours)
         if spec.raw in seen_sched:
             raise Error(f"{label}: duplicate schedule trigger {spec.raw!r}")
+        if spec.name:
+            if spec.name in seen_names:
+                raise Error(f"{label}: duplicate schedule name {spec.name!r}")
+            seen_names.add(spec.name)
         seen_sched.add(spec.raw)
         schedules.append(spec)
     return tuple(schedules), tuple(events_list)
@@ -492,14 +513,16 @@ def _parse_loop(
     *,
     pool_timeouts: Mapping[str, int] = _EMPTY_MAP,
     pool_env_from: Mapping[str, tuple[str, ...]] = _EMPTY_MAP,
+    pool_active_hours: Mapping[str, tuple[int, int]] = _EMPTY_MAP,
 ) -> LoopSpec:
     label = f"bf.yaml loops.{name}"
     loop_mode: Literal["cycle", "daemon"] = "daemon" if raw.get("mode") == "daemon" else "cycle"
-    schedules, events_list = _parse_when(raw.get("when"), f"{label}.when")
-    ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
-    own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
     explicit_pool = str(raw.get("pool") or "")
     pool_name = explicit_pool or "default"
+    default_active = pool_active_hours.get(pool_name) if loop_mode != "daemon" else None
+    schedules, events_list = _parse_when(raw.get("when"), f"{label}.when", default_active_hours=default_active)
+    ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
+    own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
     default_timeout = pool_timeouts.get(pool_name, pool_timeouts.get("default", 300))
     timeout_s = (
         models.parse_duration(raw["timeout"], f"{label}.timeout", maximum=86_400)
@@ -527,6 +550,8 @@ def _parse_loop(
         env=MappingProxyType(_parse_env_map(raw.get("env"), f"{label}.env")),
         env_from=tuple(dict.fromkeys((*inherited_env, *own_env_from))),
         pool=pool_name,
+        group=str(raw.get("group") or ""),
+        view=str(raw.get("view") or ""),
     )
 
 
@@ -542,11 +567,14 @@ def resolve_loop(store: Store, loop: LoopSpec) -> tuple[tuple[str, ...], str, Li
     return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout
 
 
-def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int], dict[str, tuple[str, ...]]]:
+def _parse_concurrency(
+    raw: object,
+) -> tuple[int, dict[str, int], dict[str, int], dict[str, tuple[str, ...]], dict[str, tuple[int, int]]]:
     if isinstance(raw, dict):
         pools: dict[str, int] = {}
         timeouts: dict[str, int] = {}
         env_from: dict[str, tuple[str, ...]] = {}
+        active_hours: dict[str, tuple[int, int]] = {}
         for raw_k, raw_v in raw.items():
             key = str(raw_k)
             if isinstance(raw_v, dict):
@@ -555,13 +583,17 @@ def _parse_concurrency(raw: object) -> tuple[int, dict[str, int], dict[str, int]
                     timeouts[key] = models.parse_duration(
                         raw_v["timeout"], f"bf.yaml concurrency.{key}.timeout", maximum=86_400
                     )
+                if "active_hours" in raw_v and (
+                    parsed_ah := _parse_active_hours(raw_v["active_hours"], f"bf.yaml concurrency.{key}.active_hours")
+                ):
+                    active_hours[key] = parsed_ah
                 if "env_from" in raw_v:
                     env_from[key] = _parse_env_from(raw_v["env_from"], f"bf.yaml concurrency.{key}.env_from")
             else:
                 pools[key] = int(raw_v)
         default_cap = pools.get("default", 4)
-        return default_cap, {"default": default_cap, **pools}, timeouts, env_from
-    return (raw if type(raw) is int else 4), {}, {}, {}
+        return default_cap, {"default": default_cap, **pools}, timeouts, env_from, active_hours
+    return (raw if type(raw) is int else 4), {}, {}, {}, {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,6 +610,7 @@ class ViewSpec:
     description: str = ""
     notes: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()
+    exclude_attrs: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _EMPTY_MAP)
 
     def allows_note(self, ref: str) -> bool:
         """Return True if brain-relative note/asset `ref` is permitted by this view's `notes:` allowlist."""
@@ -638,6 +671,7 @@ class Config:
     views: Mapping[str, ViewSpec] = field(default_factory=lambda: _EMPTY_MAP)
     pool_timeouts: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
     pool_env_from: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _EMPTY_MAP)
+    pool_active_hours: Mapping[str, tuple[int, int]] = field(default_factory=lambda: _EMPTY_MAP)
 
     @property
     def source_schemas(self) -> dict[str, str]:
@@ -705,6 +739,23 @@ def _validate_view_note(raw_path: str, label: str) -> str:
     return cleaned
 
 
+def _parse_view_exclude_attrs(raw: object, label: str) -> Mapping[str, tuple[str, ...]]:
+    if not isinstance(raw, dict) or not raw:
+        return _EMPTY_MAP
+    out: dict[str, tuple[str, ...]] = {}
+    for raw_k, raw_v in raw.items():
+        key = models.clean(str(raw_k).strip(), f"{label}.{raw_k}")
+        items = raw_v if isinstance(raw_v, list) else [raw_v]
+        vals = tuple(
+            dict.fromkeys(
+                cleaned.lower() for item in items if (cleaned := models.clean(str(item).strip(), f"{label}.{key}"))
+            )
+        )
+        if vals:
+            out[key] = vals
+    return MappingProxyType(out) if out else _EMPTY_MAP
+
+
 def _parse_views(raw_views: object) -> dict[str, ViewSpec]:
     if not isinstance(raw_views, dict):
         return {}
@@ -724,7 +775,14 @@ def _parse_views(raw_views: object) -> dict[str, ViewSpec]:
             if src in RESERVED_MEMORY_SOURCES:
                 raise Error(f"bf.yaml views.{name}.sources: source {src!r} is reserved")
             sources_list.append(src)
-        out[name] = ViewSpec(name=name, description=desc, notes=notes, sources=tuple(dict.fromkeys(sources_list)))
+        exclude_attrs = _parse_view_exclude_attrs(spec.get("exclude_attrs"), f"bf.yaml views.{name}.exclude_attrs")
+        out[name] = ViewSpec(
+            name=name,
+            description=desc,
+            notes=notes,
+            sources=tuple(dict.fromkeys(sources_list)),
+            exclude_attrs=exclude_attrs,
+        )
     return out
 
 
@@ -765,7 +823,10 @@ def _parse_check(raw_check: object) -> CheckConfig:
 
 
 def _check_loop_cross_refs(
-    loops: Mapping[str, LoopSpec], sources: Mapping[str, SourceSpec], valid_pools: Mapping[str, int]
+    loops: Mapping[str, LoopSpec],
+    sources: Mapping[str, SourceSpec],
+    valid_pools: Mapping[str, int],
+    views: Mapping[str, ViewSpec] = _EMPTY_MAP,
 ) -> None:
     by_source: dict[str, tuple[str, str]] = {
         name: (f"sources.{name}", spec.schema_name or name) for name, spec in sources.items()
@@ -775,6 +836,8 @@ def _check_loop_cross_refs(
             raise Error(
                 f"bf.yaml loops.{lp_name}.pool: unknown concurrency pool {lp.pool!r}; declare it under concurrency:"
             )
+        if lp.view and lp.view not in views:
+            raise Error(f"bf.yaml loops.{lp_name}.view: unknown view {lp.view!r}; declare it under views:")
         if lp.ingest:
             eff_schema = lp.schema_name or lp.ingest
             if (prev := by_source.get(lp.ingest)) is not None and prev[1] != eff_schema:
@@ -797,10 +860,13 @@ def _parse_config(raw: dict[str, object]) -> Config:
     views = MappingProxyType(_parse_views(raw.get("views")))
     check_cfg = _parse_check(raw.get("check"))
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
-    concurrency, raw_pools, raw_pool_timeouts, raw_pool_env_from = _parse_concurrency(raw.get("concurrency"))
+    concurrency, raw_pools, raw_pool_timeouts, raw_pool_env_from, raw_pool_active = _parse_concurrency(
+        raw.get("concurrency")
+    )
     pools = MappingProxyType(raw_pools)
     pool_timeouts = MappingProxyType(raw_pool_timeouts)
     pool_env_from = MappingProxyType(raw_pool_env_from)
+    pool_active_hours = MappingProxyType(raw_pool_active)
     base_env = MappingProxyType(_parse_env_map(raw.get("env"), "bf.yaml env"))
     raw_loops = rl if isinstance(rl := raw.get("loops"), dict) else {}
     loops = MappingProxyType(
@@ -810,11 +876,12 @@ def _parse_config(raw: dict[str, object]) -> Config:
                 v if isinstance(v, dict) else {},
                 pool_timeouts=pool_timeouts,
                 pool_env_from=pool_env_from,
+                pool_active_hours=pool_active_hours,
             )
             for k, v in raw_loops.items()
         }
     )
-    _check_loop_cross_refs(loops, sources, raw_pools or {"default": concurrency})
+    _check_loop_cross_refs(loops, sources, raw_pools or {"default": concurrency}, views)
     source_excludes = [src.name for src in sources.values() if src.search_exclude]
     loop_excludes = [lp.ingest for lp in loops.values() if lp.ingest and lp.search_exclude]
     search_exclude = tuple(dict.fromkeys((*source_excludes, *loop_excludes)))
@@ -833,6 +900,7 @@ def _parse_config(raw: dict[str, object]) -> Config:
         views,
         pool_timeouts,
         pool_env_from,
+        pool_active_hours,
     )
 
 
@@ -960,3 +1028,17 @@ def expand_loop_selectors(
                 raise InputError(f"loop {token!r} is disabled in bf.yaml")
             resolved.append(token)
     return list(dict.fromkeys(resolved))
+
+
+def loops_in_group(cfg: Config, group: str, *, allow_daemons: bool = False, allow_disabled: bool = False) -> list[str]:
+    """Return loop names belonging to `group`, raising `InputError` on invalid or empty group selectors."""
+    if not models.NAME_RE.fullmatch(group):
+        raise InputError("--group must use lowercase letters, digits, and hyphens")
+    matches = [
+        name
+        for name, lp in cfg.loops.items()
+        if lp.group == group and (allow_disabled or lp.enabled) and (allow_daemons or lp.mode != "daemon")
+    ]
+    if not matches:
+        raise InputError(f"group {group!r} matched no matching loops in bf.yaml")
+    return matches

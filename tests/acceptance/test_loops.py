@@ -316,3 +316,84 @@ class TestOrphanPruning:
         assert (fresh_brain / ".bf" / "state" / "active-old.json").exists()
         assert (fresh_brain / "logs" / "active-old.jsonl").exists()
         assert read_jsonl(fresh_brain / "logs" / "active-old.jsonl")[0]["msg"] == "active-old"
+
+
+@allure.story("Groups, views, and exit codes 10 and 75")
+class TestGroupsViewsAndExitCodes:
+    @allure.title("Group filters run and status without duplicating engine primitives")
+    def test_group_run_and_status(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf run --group` and `bf status --loops --group` MUST select only matching loops."""
+        write_bf_yaml(
+            fresh_brain,
+            f"loops:\n  a1:\n    group: agent\n    when: 1h\n    run: {py_run('pass')}\n"
+            f"  s1:\n    group: sensor\n    when: 1h\n    run: {py_run('pass')}\n",
+        )
+        run_res = bf_cli.ok_json("run", "--group", "agent", brain=fresh_brain)
+        assert [r["loop"] for r in run_res["results"]] == ["a1"]
+        st_res = bf_cli.ok_json("status", "--loops", "--group", "agent", brain=fresh_brain)
+        assert list(st_res["loops"]) == ["a1"]
+        assert st_res["loops"]["a1"]["group"] == "agent"
+
+    @allure.title("Loop view binds BF_VIEW fail-closed inside child runs")
+    def test_loop_view_injected_fail_closed(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`loops.<name>.view` MUST inject `BF_VIEW` and surface `view` in dry-run and status."""
+        write_text(
+            fresh_brain,
+            "concepts/public.md",
+            "---\ntype: concept\nstatus: stable\ndescription: pub\n---\n# Public\nhello\n",
+        )
+        write_bf_yaml(
+            fresh_brain,
+            "views:\n  ops:\n    notes: [concepts/public.md]\n"
+            f"loops:\n  ops-loop:\n    view: ops\n    run: {py_run('import os; assert os.environ["BF_VIEW"] == "ops"')}\n",
+        )
+        dry = bf_cli.ok_json("run", "ops-loop", "--dry-run", brain=fresh_brain)
+        assert dry["results"][0]["view"] == "ops"
+        assert "BF_VIEW" in dry["results"][0]["env_keys"]
+        assert bf_cli.ok_json("run", "ops-loop", brain=fresh_brain)["results"][0]["status"] == "ok"
+
+    @allure.title("Exit codes 10 and 75 map cleanly to skipped and deferred")
+    def test_exit_codes_skipped_and_deferred(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """Exit `10` MUST report `skipped` cleanly and exit `75` MUST report `deferred` without failure."""
+        write_bf_yaml(
+            fresh_brain,
+            f"loops:\n  skip-it:\n    run: {py_run('import sys; sys.exit(10)')}\n"
+            f"  defer-it:\n    when: 1h\n    run: {py_run('import sys; sys.exit(75)')}\n",
+        )
+        skip_res = bf_cli.ok_json("run", "skip-it", brain=fresh_brain)
+        assert skip_res["ok"] is True
+        assert skip_res["results"][0]["status"] == "skipped"
+
+        defer_run = bf_cli.run("run", "defer-it", brain=fresh_brain)
+        assert defer_run.returncode == 1
+        assert json.loads(defer_run.stdout)["results"][0]["status"] == "deferred"
+        st_res = bf_cli.ok_json("status", "--loops", brain=fresh_brain)
+        assert st_res["ok"] is True
+        assert st_res["attention"] == []
+        assert st_res["loops"]["defer-it"]["status"] == "deferred"
+
+    @allure.title("Pool-level active_hours applies to member loops and allows trigger override")
+    def test_pool_active_hours_inheritance(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`concurrency.<pool>.active_hours` MUST validate cleanly and defer or override as declared."""
+        write_bf_yaml(
+            fresh_brain,
+            "concurrency:\n  sensors:\n    workers: 2\n    active_hours: '07:00-22:00'\n"
+            f"loops:\n  s1:\n    pool: sensors\n    when: 1h\n    run: {py_run('pass')}\n",
+        )
+        assert bf_cli.ok_json("check", "--only", "config", brain=fresh_brain)["ok"] is True
+
+    @allure.title("Named schedules, event cooldowns, and skips counter validate and track cleanly")
+    def test_named_schedules_cooldown_and_skips(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`name:`/`BF_SCHEDULE`, `cooldown:`, and `skips` MUST work end-to-end via the CLI."""
+        write_bf_yaml(
+            fresh_brain,
+            f"loops:\n  multi:\n    when:\n      - cron: '0 8 * * *'\n        name: morning\n"
+            f"      - event: records.ingested\n        cooldown: 30m\n"
+            f"    run: {py_run('import sys; sys.exit(10)')}\n",
+        )
+        assert bf_cli.ok_json("check", "--only", "config", brain=fresh_brain)["ok"] is True
+        assert bf_cli.ok_json("run", "multi", brain=fresh_brain)["results"][0]["status"] == "skipped"
+        st_show = bf_cli.ok_json("state", "show", "multi", brain=fresh_brain)
+        assert st_show["state"]["skips"] == 1
+        st_loops = bf_cli.ok_json("status", "--loops", brain=fresh_brain)
+        assert st_loops["loops"]["multi"]["skips"] == 1

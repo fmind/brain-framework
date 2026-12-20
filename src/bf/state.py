@@ -31,6 +31,7 @@ _SUMMARY_KEEP_KEYS = (
 )
 _UNIT_INT_FIELDS = (
     "runs",
+    "skips",
     "failures",
     "consecutive_failures",
     "schedule_failures",
@@ -46,9 +47,11 @@ _UNIT_STR_FIELDS = (
     "last_end",
     "last_schedule_end",
     "last_event_end",
+    "last_event_ok",
     "last_success",
     "last_change",
     "last_scheduled",
+    "deferred_since",
     "error",
     "paused_until",
 )
@@ -379,7 +382,7 @@ def ack_loop_state(store: Store, name: str, *, dry_run: bool = False, now: datet
 def _clear_error_fields(raw: Mapping[str, Any], name: str, *, now_iso: str) -> dict[str, Any]:
     cur_status = str(raw.get("status") or "idle")
     has_ok = bool(str(raw.get("last_success") or ""))
-    next_status = ("ok" if has_ok else "idle") if cur_status == "failed" else cur_status
+    next_status = ("ok" if has_ok else "idle") if cur_status in {"failed", "deferred"} else cur_status
     raw_lr = raw.get("last_run")
     clean_lr = (
         {k: v for k, v in raw_lr.items() if k not in {"incomplete", "incomplete_missed"}}
@@ -391,6 +394,7 @@ def _clear_error_fields(raw: Mapping[str, Any], name: str, *, now_iso: str) -> d
         "name": name,
         "status": next_status,
         "updated": now_iso,
+        "deferred_since": "",
         "error": "",
         "consecutive_failures": 0,
         "schedule_failures": 0,

@@ -21,7 +21,7 @@ class TestSafeYamlParsing:
         write_text(
             fresh_brain,
             "bf.yaml",
-            "version: 21\nname: &base demo\ntimezone: UTC\nenv:\n  DUP: *base\n",
+            "version: 22\nname: &base demo\ntimezone: UTC\nenv:\n  DUP: *base\n",
         )
 
         with allure.step("Validate bf.yaml containing YAML anchor and alias"):

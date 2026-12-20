@@ -106,7 +106,7 @@ class _WatchSupervisor:
         with suppress(models.Error, OSError):
             raw = state.read_unit_state(self.store, name)
             return raw is not None and (
-                state.int_field(raw, "consecutive_failures") >= 1 or raw.get("status") == "failed"
+                state.int_field(raw, "consecutive_failures") >= 1 or raw.get("status") in {"failed", "deferred"}
             )
         return False
 
@@ -225,8 +225,8 @@ class _WatchSupervisor:
                 return
             except models.FAILURES as err:
                 res = loop_exec.record_failure(self.store, name, trig, err)
-            ok_r = res["status"] in {"ok", "dry_run", "stopped"}
-            recovered = was_failed and res["status"] == "ok"
+            ok_r = res["status"] in {"ok", "dry_run", "stopped", "skipped", "deferred"}
+            recovered = was_failed and res["status"] in {"ok", "skipped"}
             self.out.record_summary(self.cfg.name, loops_ran=1, ok=ok_r)
             self._emit_event("watch.loop", {**res, "ok": ok_r, "trigger": trig})
         finally:

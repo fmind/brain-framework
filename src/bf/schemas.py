@@ -103,6 +103,11 @@ _VIEW_NOTE_PAT = r"^(?:concepts|projects|actions)(?:/[^\s/\\]+)*$"
 
 _LOOP_PROPS: dict[str, Any] = {
     "description": _desc(_str(512), "Short description of what this loop does for humans and AI agents."),
+    "group": _desc(_NAME_REF, "Optional taxonomy label for grouping loops (e.g. sensor, routine, agent)."),
+    "view": _desc(
+        _NAME_REF,
+        "Optional read-only view declared under bf.yaml views:, enforced automatically via BF_VIEW.",
+    ),
     "mode": _desc(
         _enum("cycle", "daemon"),
         "Loop execution mode: 'cycle' (run to completion) or 'daemon' (long-running under bf watch).",
@@ -171,7 +176,7 @@ _BRAIN_PROPS: dict[str, Any] = {
     ),
     "concurrency": _desc(
         _CONCURRENCY_VAL,
-        "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout).",
+        "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, active_hours: '07:00-21:00', env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout).",
         default=4,
     ),
     "env": _desc(_ENV_MAP, "Shared explicit environment variables for loops (empty string unsets inherited keys)."),
@@ -208,6 +213,10 @@ _BRAIN_DEFS = {
         {
             "event": _desc(_EVENT_VAL, "Event kind string or matcher object."),
             "debounce": _desc(_DUR_STR, "Trailing-edge coalesce window before firing (1s..1h, e.g. 10s)."),
+            "cooldown": _desc(
+                _DUR_STR,
+                "Minimum wait after a successful event run before another event run starts (1s..7d, e.g. '30m', '1h').",
+            ),
             "active_hours": _desc(
                 _ACTIVE_HOURS_STR,
                 "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); events outside the window defer until it opens.",
@@ -240,6 +249,10 @@ _BRAIN_DEFS = {
                 "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
                 default="5m",
             ),
+            "active_hours": _desc(
+                _ACTIVE_HOURS_STR,
+                "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this pool when a trigger omits active_hours:.",
+            ),
             "env_from": _desc(
                 _ENV_FROM,
                 "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
@@ -254,6 +267,9 @@ _BRAIN_DEFS = {
             {
                 "every": _desc(_DUR_STR, "Interval schedule duration (e.g. 1h, 1d)."),
                 "cron": _desc(_CRON_STR, "5-field POSIX cron expression or @macro."),
+                "name": _desc(
+                    _NAME_REF, "Optional trigger identifier exposed via BF_SCHEDULE when this schedule fires."
+                ),
                 "backfill": _desc(_DUR_STR, "Per-trigger initial BF_START window override."),
                 "overlap": _desc(_OVERLAP, "Per-trigger BF_START rewind override."),
                 "max_delay": _desc(
@@ -297,6 +313,19 @@ _BRAIN_DEFS = {
                 "sources": _desc(
                     _arr(_SRC_REF, max_items=128, unique=True),
                     "Allowed memory source names (always searchable inside this view even if marked search: exclude globally).",
+                ),
+                "exclude_attrs": _desc(
+                    _obj(
+                        extra={
+                            "anyOf": [
+                                _str(128, min_len=1),
+                                _arr(_str(128, min_len=1), min_items=1, max_items=64, unique=True),
+                            ]
+                        },
+                        names=r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                        min_props=1,
+                    ),
+                    "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
                 ),
             },
             title="View",

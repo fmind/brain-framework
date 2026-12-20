@@ -2,6 +2,24 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## Unreleased
+
+Lean `bf.yaml` `version: 22` release adding loop groups, declarative loop views, pool-level `active_hours:` inheritance, exit codes `10` (`skipped`) and `75` (`deferred` with prolonged overdue guard), and `bf review --due [WINDOW]`.
+
+### Breaking changes
+
+- **`bf.yaml` `version: 22`**: bump `version: 21` to `version: 22` (no migration machinery).
+
+### Added
+
+- **Loop taxonomy (`loops.<name>.group`)**: filter `bf status --loops --group <G>` and `bf run --group <G> [--due|--failed]`.
+- **Declarative loop views (`loops.<name>.view`)**: bind `BF_VIEW` fail-closed inside child loop processes from `views:` in `bf.yaml`.
+- **Standalone view export (`bf view export <VIEW> <DEST>`)**: materialize an isolated, scrubbed, indexed `version: 22` projection from a declared view using optional `views.<name>.exclude_attrs` (stripping matching note lines/sections outside code fences and matching memory records, refusing symlinks/unmarked dirs/active `BF_VIEW`).
+- **Named schedules (`BF_SCHEDULE`), event `cooldown:`, and `skips` counter**: schedule triggers accept optional `name:` exposed via `BF_SCHEDULE`; event triggers accept optional `cooldown:` throttling after successful event runs (never `exit 10` skips); `skips` is tracked in loop state and surfaced in `bf state show` and `bf status --loops`.
+- **Pool-level `active_hours:` inheritance**: `concurrency.<pool>.active_hours` sets a default wall-clock window inherited by triggers of cycle loops in that pool (overridable per trigger).
+- **Exit codes `10` (`skipped`) and `75` (`deferred`)**: cycle loops exiting `10` advance cursors/schedules silently without `last_change` or ingest/emit; cycle loops and daemons exiting `75` (`EX_TEMPFAIL`) enter `deferred`, hold watermarks/cursors, back off silently without `loop.failed`/dead-letter, and surface `overdue` in `bf status` if stuck past their grace window (`max(3*every, every+1h)` / cron delay on scheduled loops, `24h` on event-only loops, `6h` on daemons).
+- **`bf review --due [WINDOW]`**: list open `{: due=YYYY-MM-DD}` tasks sorted by due date (`30d` default, duration, or `all`) with `overdue` flags across JSON, JSONL, and text outputs.
+
 ## [v38.0.0](https://github.com/fmind/brain-framework/releases/tag/v38.0.0) - 2026-12-19
 
 A major release aligning notes, links, and metadata with Open Knowledge Format (OKF) v0.3, removing `bf://` URIs, inline `{rel=...}` link attributes, and `?rel=...` query strings in favor of pure CommonMark relative links and structured YAML objects, confining cross-brain links to declared relative filesystem paths, and adding token-lean `bf read --meta`, `bf read --shallow`, and canonical link normalization (keeping `bf.yaml` at `version: 21`, bumping `.bf/cache/index.sqlite3` to `SCHEMA_VERSION = 5`).

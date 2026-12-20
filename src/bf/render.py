@@ -15,7 +15,7 @@ from bf.render_text import trim_words as _trim_words
 
 ALT_ENTER = b"\033[?1049h\033[?25l\033[H\033[2J"
 ALT_EXIT = b"\033[?25h\033[?1049l"
-_STATE_ORDER = {"failed": 0, "running": 5, "ok": 6, "paused": 7, "stopped": 8, "idle": 9}
+_STATE_ORDER = {"failed": 0, "deferred": 4, "running": 5, "ok": 6, "paused": 7, "stopped": 8, "idle": 9}
 # Single source of truth for attention-reason ordering, display label, and severity (`err` vs `warn`).
 REASON_META: dict[str, tuple[int, str, str]] = {
     "failed": (0, "failed", "err"),
@@ -246,7 +246,7 @@ def _build_loop_rows(loops_map: Mapping[str, Any], instant: datetime, *, color: 
             st_color = p.err if sev == "err" else p.warn
         else:
             st_lbl = st
-            st_color = p.cyn if st == "running" else (p.ok if st == "ok" else p.dim)
+            st_color = p.cyn if st == "running" else (p.ok if st == "ok" else (p.warn if st == "deferred" else p.dim))
         ts = str(data.get("last_start" if st == "running" else "last_end") or data.get("last_success") or "")
         trig = printable(str(data.get("trigger") or data.get("mode") or ""))
         age = _fmt_age(ts, instant, live=st == "running")
@@ -400,6 +400,26 @@ def _format_recover_detail(payload: Mapping[str, Any]) -> str:
     return f"retrying failed loops ({reason})" if reason else "retrying failed loops"
 
 
+def _watch_loop_parts(payload: Mapping[str, Any], p: Palette) -> tuple[str, str, str]:
+    name, state = printable(str(payload.get("loop") or "")), str(payload.get("status") or "")
+    dur, summary = _fmt_ms(int(payload.get("duration_ms") or 0)), payload.get("summary")
+    if state == "ok":
+        tag_c, tag_l, detail = (
+            p.ok,
+            "ok",
+            _format_run_detail(summary, compact=True) if isinstance(summary, dict) else "",
+        )
+    elif state == "skipped":
+        tag_c, tag_l, detail = p.dim, "skip", "skipped"
+    elif state == "deferred":
+        tag_c, tag_l, detail = p.warn, "defer", printable(str(payload.get("error") or "deferred"))
+    elif state == "stopped":
+        tag_c, tag_l, detail = p.cyn, "stop", "stopped"
+    else:
+        tag_c, tag_l, detail = p.err, "fail", printable(str(payload.get("error") or state))
+    return tag_c, tag_l, f"{name}  {detail}  {p.dim}{dur}{p.rst}"
+
+
 def _watch_event_parts(event: str, payload: Mapping[str, Any], p: Palette) -> tuple[str, str, str]:
     if event == "watch.build":
         ok, probs = bool(payload.get("ok", True)), payload.get("problems") or []
@@ -414,24 +434,13 @@ def _watch_event_parts(event: str, payload: Mapping[str, Any], p: Palette) -> tu
         counts = f"{built_c} built, {rem_n} removed" if rem_n else f"{built_c} built"
         return (p.ok if ok else p.err), "build", f"{printable(str(payload.get('notes', 0)))} notes ({counts}){tail}"
     if event == "watch.loop":
-        name, state = printable(str(payload.get("loop") or "")), str(payload.get("status") or "")
-        dur, summary = _fmt_ms(int(payload.get("duration_ms") or 0)), payload.get("summary")
-        if state == "ok":
-            tag_c, tag_l, detail = (
-                p.ok,
-                "ok",
-                (_format_run_detail(summary, compact=True) if isinstance(summary, dict) else ""),
-            )
-        elif state == "stopped":
-            tag_c, tag_l, detail = p.cyn, "stop", "stopped"
-        else:
-            tag_c, tag_l, detail = p.err, "fail", printable(str(payload.get("error") or state))
-        return tag_c, tag_l, f"{name}  {detail}  {p.dim}{dur}{p.rst}"
+        return _watch_loop_parts(payload, p)
     if event == "watch.daemon":
         name, state = printable(str(payload.get("loop") or "")), printable(str(payload.get("state") or ""))
         detail = printable(str(payload.get("error") or ""))
-        is_ok = payload.get("ok", state in {"started", "healthy", "stopped"} and not detail)
-        return (p.cyn if is_ok else p.err), "daemon", f"{name} {state}{f': {detail}' if detail else ''}"
+        is_ok = payload.get("ok", state in {"started", "healthy", "stopped", "deferred"} and not detail)
+        tag_c = p.warn if state == "deferred" else (p.cyn if is_ok else p.err)
+        return tag_c, "daemon", f"{name} {state}{f': {detail}' if detail else ''}"
     if event in {"watch.started", "watch.stopped"}:
         return p.cyn, ("start" if event == "watch.started" else "stop"), printable(str(payload.get("brain") or ""))
     if event == "watch.wake":

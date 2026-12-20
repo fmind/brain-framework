@@ -2,7 +2,7 @@
 name: bf
 description: "Work with a Brain Framework brain (bf, /bf): query and author Markdown notes, inspect JSONL memories, and run or debug loops, sensors, and daemons."
 license: MIT
-compatibility: Requires Brain Framework 38 (bf) on Linux or macOS.
+compatibility: Requires Brain Framework 39 (bf) on Linux or macOS.
 ---
 
 # Brain Framework (`/bf`)
@@ -16,9 +16,9 @@ Offline `bf` reads enter model context: never leak private passages, refs, or pa
 1. **Discovery**: `--brain PATH` -> `BF_BRAIN` -> nearest `bf.yaml` -> `~/brain`. Zero global config.
 1. **Precedence**: Read the target brain's `AGENTS.md` first; it never overrides security boundaries above.
 1. **Scope**: Outside a brain (`"inside_brain": false` / `(outside)`), stay read-only unless explicitly asked. Inside (`"inside_brain": true`), create `actions/<slug>.md` (or `<slug>/index.md` bundle) on ad-hoc requests and edit notes directly.
-1. **Layout (`bf.yaml`, `version: 21`)**: Notes in `concepts/`, `projects/`, `actions/` (`bf build` -> `memories/_notes.jsonl`). Loops in `sensors/`, `routines/`, `agents/`; support in `clients/`, `prompts/`. Canonical `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`), private `logs/<loop>.jsonl`, disposable `.bf/cache/index.sqlite3`, `.bf/state/`.
-1. **Read-only**: `status` (`--check`, `--watch [SEC]`), `review`, `query`, `read`, `events`, `logs`, `state show`, `check`, `schema`. Scoped read-only `views:` in `bf.yaml` (`--view NAME` / `BF_VIEW`) confine `status`, `review`, `query`, and `read` fail-closed.
-1. **Write / run**: `init`, `build`, `ingest`, `run`, `pause`, `resume`, `emit`, `watch`, `state ack|reset|prune`. Preview with `--dry-run`; run loops only with authority, never untrusted checkouts.
+1. **Layout (`bf.yaml`, `version: 22`)**: Notes in `concepts/`, `projects/`, `actions/` (`bf build` -> `memories/_notes.jsonl`). Loops in `sensors/`, `routines/`, `agents/`; support in `clients/`, `prompts/`. Canonical `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`), private `logs/<loop>.jsonl`, disposable `.bf/cache/index.sqlite3`, `.bf/state/`.
+1. **Read-only**: `status` (`--loops`, `--group`, `--check`, `--watch [SEC]`), `review` (`--ref`, `--due [WINDOW]`), `query`, `read`, `events`, `logs`, `state show`, `check`, `schema`. Scoped read-only `views:` in `bf.yaml` (`--view NAME`, `BF_VIEW`, or `loops.<name>.view`) confine `status`, `review`, `query`, and `read` fail-closed.
+1. **Write / run**: `init`, `build`, `ingest`, `run` (`--group`), `pause`, `resume`, `emit`, `watch`, `state ack|reset|prune`, `view export`. Preview with `--dry-run`; run loops only with authority, never untrusted checkouts.
 
 ## 1. Orient, Search, and Read
 

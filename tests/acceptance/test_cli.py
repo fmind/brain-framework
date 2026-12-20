@@ -169,7 +169,7 @@ class TestLeanOfflineRuntime:
 class TestBrainScaffold:
     @allure.title("Fresh initialized brain passes check and status immediately")
     def test_fresh_brain_passes_immediately(self, bf_cli: BfCli, tmp_path: Path) -> None:
-        """`bf init` MUST scaffold a valid `version: 21` 3x3 brain that passes `check` and `status`."""
+        """`bf init` MUST scaffold a valid `version: 22` 3x3 brain that passes `check` and `status`."""
         target = tmp_path / "starter"
         with allure.step("Initialize brain"):
             bf_cli.ok("init", str(target), "--name", "starter")
@@ -182,7 +182,7 @@ class TestBrainScaffold:
         assert (target / "concepts").is_dir()
         assert (target / "projects").is_dir()
         assert (target / "actions").is_dir()
-        assert "version: 21" in (target / "bf.yaml").read_text(encoding="utf-8")
+        assert "version: 22" in (target / "bf.yaml").read_text(encoding="utf-8")
 
     @allure.severity(allure.severity_level.CRITICAL)
     @allure.title("Init refuses to overwrite a non-empty directory")
@@ -197,3 +197,30 @@ class TestBrainScaffold:
 
         assert res.returncode == 1
         assert tree_snapshot(target) == before
+
+
+@allure.story("Standalone view export")
+class TestViewExport:
+    @allure.title("Export materializes a scrubbed standalone projection and refuses active views")
+    def test_view_export_scrubs_and_guards(self, bf_cli: BfCli, fresh_brain: Path, tmp_path: Path) -> None:
+        """`bf view export` MUST scrub excluded attributes, index the output, and refuse `--view`/`BF_VIEW`."""
+        write_text(
+            fresh_brain,
+            "concepts/shared.md",
+            "---\ntype: concept\nstatus: stable\ndescription: shared\n---\n# Shared\n"
+            "- Public item\n- Private item {: scope=private}\n",
+        )
+        write_bf_yaml(
+            fresh_brain,
+            "views:\n  pub:\n    notes: [concepts/shared.md]\n    exclude_attrs:\n      scope: private\nloops: {}\n",
+        )
+        dest = tmp_path / "proj"
+        res = bf_cli.ok_json("view", "export", "pub", str(dest), brain=fresh_brain)
+        assert res["notes"] == 1
+        assert res["reused"] is False
+        exported_txt = (dest / "concepts" / "shared.md").read_text(encoding="utf-8")
+        assert "Public item" in exported_txt
+        assert "Private item" not in exported_txt
+        assert bf_cli.ok_json("view", "export", "pub", str(dest), brain=fresh_brain)["reused"] is True
+        blocked = bf_cli.run("view", "export", "pub", str(dest), brain=fresh_brain, env={"BF_VIEW": "pub"})
+        assert blocked.returncode == 2

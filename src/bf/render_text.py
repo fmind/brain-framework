@@ -236,9 +236,10 @@ def format_review_text(res: dict[str, Any], *, color: bool = False) -> str:
         if isinstance(scoped_refs, list) and scoped_refs
         else ""
     )
+    due_count_s = f"  due_tasks={int(res['total_tasks_due'])}" if "total_tasks_due" in res else ""
     lines = [
         f"Review{scope_tag}: {p.bold}{printable(str(res.get('brain', '')))}{p.rst}  [{badge}]",
-        f"  stale={total_stale}  open_tasks={open_tasks}",
+        f"  stale={total_stale}  open_tasks={open_tasks}{due_count_s}",
     ]
     if stale:
         table_rows = [
@@ -256,6 +257,24 @@ def format_review_text(res: dict[str, Any], *, color: bool = False) -> str:
         ]
         hdr, rows = format_table((("REF", 3), ("REASONS", 7), ("DETAIL", 0)), table_rows, color=color)
         lines.extend(["", hdr, *rows])
+    if due_tasks := res.get("due_tasks"):
+        due_rows = [
+            (
+                (printable(str(it.get("due", ""))), p.err if it.get("overdue") else p.warn),
+                (
+                    printable(f"{it.get('ref', '')}#{it['section']}" if it.get("section") else str(it.get("ref", ""))),
+                    p.cyn,
+                ),
+                (single_line(it.get("text") or "", limit=100), ""),
+            )
+            for it in due_tasks
+        ]
+        d_hdr, d_rows = format_table((("DUE", 10), ("REF", 3), ("TASK", 0)), due_rows, color=color)
+        lines.extend(["", d_hdr, *d_rows])
+    if res.get("due_truncated") and not res.get("truncated"):
+        shown_d = len(due_tasks or ())
+        total_d = int(res.get("total_tasks_due") or shown_d)
+        lines.append(f"\n  {p.dim}(showing {shown_d} of {total_d} due tasks; pass -n/--limit or --all){p.rst}")
     _append_footers(lines, res, color=color)
     if probs:
         lines.extend(["", *(f"  ! {printable(str(pr))}" for pr in probs)])
@@ -374,6 +393,7 @@ def format_state_show_text(res: Mapping[str, Any], *, color: bool = False) -> st
         f"State: {p.bold}{loop}{p.rst} ({brain})  [{_state_badge(st, color=color)}]{exists_tag}",
         (
             f"  runs={int(st.get('runs') or 0):,}"
+            f"  skips={int(st.get('skips') or 0):,}"
             f"  failures={int(st.get('failures') or 0):,}"
             f"  consecutive_failures={int(st.get('consecutive_failures') or 0):,}"
             f"  event_seq={int(st.get('event_seq') or 0):,}"
@@ -384,7 +404,7 @@ def format_state_show_text(res: Mapping[str, Any], *, color: bool = False) -> st
         lines.append(f"  {p.warn if warn_extras else p.dim}{'  '.join(extras)}{p.rst}")
     lines.extend(
         f"  {p.dim}{key}={printable(val)}{p.rst}"
-        for key in ("last_start", "last_end", "last_success", "last_change", "last_scheduled")
+        for key in ("last_start", "last_end", "last_success", "last_change", "last_scheduled", "deferred_since")
         if (val := str(st.get(key) or ""))
     )
     if isinstance(sl := st.get("schedule_last"), Mapping) and sl:
@@ -459,3 +479,20 @@ def format_state_ack_text(res: Mapping[str, Any], *, color: bool = False) -> str
         badge = f"{p.dim}NO-OP{p.rst}"
         detail = "no dead-lettered events to clear" if exists else "no loop state file yet"
     return f"State ack: {p.bold}{loop}{p.rst} ({brain})  [{badge}]\n  {detail}\n"
+
+
+def format_view_export_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a compact summary for `bf view export VIEW DEST --format text`."""
+    p = ansi_codes(color)
+    brain, view_n = printable(str(res.get("brain") or "")), printable(str(res.get("view") or ""))
+    dest = printable(str(res.get("dest") or ""))
+    notes_n, src_n = int(res.get("notes") or 0), int(res.get("sources") or 0)
+    if res.get("dry_run"):
+        badge = f"{p.cyn}DRY-RUN{p.rst}"
+    elif res.get("reused"):
+        badge = f"{p.dim}REUSED{p.rst}"
+    else:
+        badge = f"{p.ok}EXPORTED{p.rst}"
+    return (
+        f"View export: {p.bold}{view_n}{p.rst} ({brain})  [{badge}]\n  dest={dest}  notes={notes_n}  sources={src_n}\n"
+    )
