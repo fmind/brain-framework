@@ -39,7 +39,7 @@ wheels = [
 
 [[package]]
 name = "brain-framework"
-version = "38.0.0"
+version = "39.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema-rs" },

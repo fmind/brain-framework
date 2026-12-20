@@ -2,7 +2,7 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
-## Unreleased
+## [v39.0.0](https://github.com/fmind/brain-framework/releases/tag/v39.0.0) - 2026-12-20
 
 Lean `bf.yaml` `version: 22` release adding loop groups, declarative loop views, pool-level `active_hours:` inheritance, exit codes `10` (`skipped`) and `75` (`deferred` with prolonged overdue guard), and `bf review --due [WINDOW]`.
 
