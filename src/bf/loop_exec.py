@@ -207,6 +207,11 @@ def record_run(
             "deferred_since": (str(latest.get("deferred_since") or "") or ended_iso)
             if eff_outcome == "deferred"
             else "",
+            "first_failed_at": (
+                (str(latest.get("first_failed_at") or "") or ended_iso)
+                if eff_outcome == "failed"
+                else ("" if ok else str(latest.get("first_failed_at") or ""))
+            ),
             "last_event_ok": (
                 ended_iso if (trigger == "event" and eff_outcome == "ok") else str(latest.get("last_event_ok") or "")
             ),
@@ -356,6 +361,35 @@ def _resolve_cycle_outcome(
     return new_code, _outcome_for_code(new_code), summary, err_msg
 
 
+def _run_gate_stage(
+    store: Store,
+    loop: LoopSpec,
+    gate_argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    stdin_bytes: bytes | None,
+    stop_event: StopFlag | None,
+    err_cb: proc.LineHook,
+    secret_vals: Sequence[str],
+) -> tuple[bool, int, bytes | None, str]:
+    """Run optional declarative `gate:` command. Returns `(proceed, code, next_stdin, err_txt)`."""
+    if not gate_argv:
+        return True, 0, stdin_bytes, ""
+    g_code, g_out, g_err = proc.exec_argv(
+        gate_argv,
+        cwd=store.root,
+        env=env,
+        timeout=loop.gate_timeout,
+        stdin_data=stdin_bytes,
+        stop_event=stop_event,
+        on_stderr_line=err_cb,
+        secrets=secret_vals,
+    )
+    if g_code == 0:
+        return True, 0, (g_out or stdin_bytes), ""
+    return False, g_code, None, g_err
+
+
 def execute_one_loop(
     store: Store,
     item: DueItem,
@@ -398,10 +432,19 @@ def execute_one_loop(
             unit_env=loop.env,
             unit_env_from=loop.env_from,
             unit_view=loop.view,
+            unit_home=loop.home,
             schedule_names=sched_labels,
             extra_args=extra_args,
             create_state=not dry_run,
         )
+        tokens = {
+            "brain": str(store.root),
+            "loop": loop.name,
+            "state": env["BF_STATE"],
+            "start": win_start_iso,
+            "end": started_iso,
+        }
+        gate_argv = proc.resolve_gate_argv(store, loop.name, loop.gate, tokens) if loop.gate else []
         if dry_run:
             ing = {"ingest": {"source": ingest_src, "mode": ingest_mode, "schema": ingest_schema}} if ingest_src else {}
             missing_env = proc.find_missing_env_from(store, loop.env_from)
@@ -411,11 +454,14 @@ def execute_one_loop(
                 "status": "dry_run",
                 "trigger": trigger,
                 "argv": argv,
+                **({"gate_argv": gate_argv} if gate_argv else {}),
                 "window": {"start": win_start_iso, "end": started_iso},
                 "env_keys": sorted(env),
                 **({"schedule": ",".join(sched_labels)} if sched_labels else {}),
                 **({"group": loop.group} if loop.group else {}),
                 **({"view": loop.view} if loop.view else {}),
+                **({"home": loop.home} if loop.home != "inherit" else {}),
+                **({"network": True} if loop.network else {}),
                 **({"missing_env_from": missing_env} if missing_env else {}),
                 **ing,
             }
@@ -432,16 +478,28 @@ def execute_one_loop(
         )
         try:
             err_cb = state.make_stderr_logger(store, loop.name, run_id, secrets=secret_vals)
-            code, out_bytes, err_txt = proc.exec_argv(
-                argv,
-                cwd=store.root,
+            proceed, code, run_stdin, err_txt = _run_gate_stage(
+                store,
+                loop,
+                gate_argv,
                 env=env,
-                timeout=timeout,
-                stdin_data=stdin_bytes,
+                stdin_bytes=stdin_bytes,
                 stop_event=stop_event,
-                on_stderr_line=err_cb,
-                secrets=secret_vals,
+                err_cb=err_cb,
+                secret_vals=secret_vals,
             )
+            out_bytes = b""
+            if proceed:
+                code, out_bytes, err_txt = proc.exec_argv(
+                    argv,
+                    cwd=store.root,
+                    env=env,
+                    timeout=timeout,
+                    stdin_data=run_stdin,
+                    stop_event=stop_event,
+                    on_stderr_line=err_cb,
+                    secrets=secret_vals,
+                )
             if stop_event is not None and stop_event.is_set() and code == 130:
                 stop_code = 143 if (term_event is not None and term_event.is_set()) else 130
                 dur_ms = max(0, int((time.monotonic() - t0) * 1000))

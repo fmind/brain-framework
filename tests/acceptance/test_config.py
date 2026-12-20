@@ -21,7 +21,7 @@ class TestSafeYamlParsing:
         write_text(
             fresh_brain,
             "bf.yaml",
-            "version: 22\nname: &base demo\ntimezone: UTC\nenv:\n  DUP: *base\n",
+            "version: 23\nname: &base demo\ntimezone: UTC\nenv:\n  DUP: *base\n",
         )
 
         with allure.step("Validate bf.yaml containing YAML anchor and alias"):
@@ -83,59 +83,67 @@ class TestEnvironmentPrecedence:
 
     @allure.severity(allure.severity_level.CRITICAL)
     @allure.title(
-        "Named pool env_from inherits onto pooled loops, leaves unpooled loops isolated, and blocks unsafe keys"
+        "Group env_from inherits onto member loops, leaves ungrouped loops isolated, rejects concurrency objects, and blocks unsafe keys"
     )
-    def test_pool_env_from_inheritance_and_blocked_keys(self, bf_cli: BfCli, fresh_brain: Path) -> None:
-        """`concurrency.<pool>.env_from` MUST inherit onto loops with `pool: <name>`, union with loop `env_from:`, and reject blocked keys."""
-        allure.dynamic.parameter("pool_secret", "synth-pool-secret-777", mode=allure.parameter_mode.MASKED)
+    def test_group_env_from_inheritance_and_blocked_keys(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`groups.<name>.env_from` MUST inherit onto member loops, union with loop `env_from:`, reject `concurrency.<pool>` objects, and reject blocked keys."""
+        allure.dynamic.parameter("group_secret", "synth-group-secret-777", mode=allure.parameter_mode.MASKED)
         write_text(
             fresh_brain,
             ".env",
-            "POOL_TOKEN=synth-pool-secret-777\nLOOP_TOKEN=synth-loop-secret-888\nDEFAULT_TOKEN=synth-def-999\n",
+            "GROUP_TOKEN=synth-group-secret-777\nLOOP_TOKEN=synth-loop-secret-888\nDEFAULT_TOKEN=synth-def-999\n",
             mode=0o600,
         )
         script = (
             "import json, os, sys; "
-            "print(f\"tok={os.environ.get('POOL_TOKEN', '')}\", file=sys.stderr); "
-            "print(json.dumps({'id': 'p1', 'title': 'Pool env', 'text': json.dumps("
-            "{'pool': os.environ.get('POOL_TOKEN'), 'loop': os.environ.get('LOOP_TOKEN'), "
+            "print(f\"tok={os.environ.get('GROUP_TOKEN', '')}\", file=sys.stderr); "
+            "print(json.dumps({'id': 'p1', 'title': 'Group env', 'text': json.dumps("
+            "{'group': os.environ.get('GROUP_TOKEN'), 'loop': os.environ.get('LOOP_TOKEN'), "
             "'default': os.environ.get('DEFAULT_TOKEN')})}))"
         )
         write_bf_yaml(
             fresh_brain,
             "concurrency:\n"
-            "  default: { workers: 4, env_from: [DEFAULT_TOKEN] }\n"
-            "  shared: { workers: 2, env_from: [POOL_TOKEN] }\n"
-            "loops:\n"
-            "  pooled:\n"
+            "  default: 4\n"
+            "  shared: 2\n"
+            "groups:\n"
+            "  shared:\n"
             "    pool: shared\n"
+            "    env_from: [GROUP_TOKEN]\n"
+            "loops:\n"
+            "  grouped:\n"
+            "    group: shared\n"
             f"    run: {py_run(script)}\n"
             "    env_from: [LOOP_TOKEN]\n"
             "    ingest: upsert\n"
-            "  unpooled:\n"
+            "  ungrouped:\n"
             f"    run: {py_run(script)}\n"
             "    ingest: upsert\n",
         )
 
-        with allure.step("Verify bf check --strict passes and run pooled vs unpooled loops"):
+        with allure.step("Verify bf check --strict passes and run grouped vs ungrouped loops"):
             assert bf_cli.ok_json("check", "--strict", brain=fresh_brain)["ok"] is True
-            bf_cli.ok("run", "pooled", "unpooled", brain=fresh_brain)
+            bf_cli.ok("run", "grouped", "ungrouped", brain=fresh_brain)
 
-        pooled_obs = json.loads(bf_cli.ok_json("read", "pooled:p1", brain=fresh_brain)["record"]["text"])
-        unpooled_obs = json.loads(bf_cli.ok_json("read", "unpooled:p1", brain=fresh_brain)["record"]["text"])
-        assert pooled_obs == {
-            "pool": "synth-pool-secret-777",
+        grouped_obs = json.loads(bf_cli.ok_json("read", "grouped:p1", brain=fresh_brain)["record"]["text"])
+        ungrouped_obs = json.loads(bf_cli.ok_json("read", "ungrouped:p1", brain=fresh_brain)["record"]["text"])
+        assert grouped_obs == {
+            "group": "synth-group-secret-777",
             "loop": "synth-loop-secret-888",
             "default": None,
         }
-        assert unpooled_obs == {"pool": None, "loop": None, "default": None}
+        assert ungrouped_obs == {"group": None, "loop": None, "default": None}
 
-        logs_out = bf_cli.ok_json("logs", "pooled", brain=fresh_brain)
-        assert "synth-pool-secret-777" not in json.dumps(logs_out)
+        logs_out = bf_cli.ok_json("logs", "grouped", brain=fresh_brain)
+        assert "synth-group-secret-777" not in json.dumps(logs_out)
 
-        with allure.step("Reject blocked environment variables in concurrency.<pool>.env_from"):
+        with allure.step("Reject concurrency object forms and blocked environment variables in groups.<name>.env_from"):
+            write_bf_yaml(fresh_brain, "concurrency:\n  shared: { workers: 2, timeout: 10m }\n")
+            res_obj = bf_cli.run("check", brain=fresh_brain)
+            assert res_obj.returncode == 1
+            assert res_obj.json()["ok"] is False
             for blocked in ("PATH", "BF_CUSTOM", "UV_CACHE_DIR"):
-                write_bf_yaml(fresh_brain, f"concurrency:\n  shared:\n    env_from: [{blocked}]\n")
+                write_bf_yaml(fresh_brain, f"groups:\n  shared:\n    env_from: [{blocked}]\n")
                 res = bf_cli.run("check", brain=fresh_brain)
                 assert res.returncode == 1
                 assert res.json()["ok"] is False
@@ -155,9 +163,10 @@ class TestDurationsAndCron:
         """Explicit duration units (`s`/`m`/`h`/`d`), `overlap: 0s`, 5-field cron, and `@daily` MUST pass."""
         write_bf_yaml(
             fresh_brain,
-            "concurrency:\n  default: { workers: 4, timeout: 10m }\n  agents: { workers: 2, timeout: 15m }\n"
+            "concurrency:\n  default: 4\n  agents: 2\n"
+            "groups:\n  agents:\n    pool: agents\n    timeout: 15m\n"
             "sources:\n  ext-usage:\n    description: External telemetry.\n    search: exclude\n"
-            "loops:\n  worker:\n    pool: agents\n    run: [python3, -c, pass]\n"
+            "loops:\n  worker:\n    group: agents\n    run: [python3, -c, pass]\n"
             "    window: { backfill: 7d, overlap: 0s }\n    when: ['30m', '15 9 * * mon-fri', '@daily']\n",
         )
         assert bf_cli.ok_json("check", "--strict", brain=fresh_brain)["ok"] is True

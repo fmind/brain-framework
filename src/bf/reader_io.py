@@ -102,8 +102,8 @@ def find_record_scan(store: Store, source: str, ref: str) -> tuple[str, dict[str
     return None
 
 
-def _matches_alias(raw: str, candidates: set[str], brain_name: str) -> bool:
-    return raw in candidates or refs.strip_local_uri(raw, brain_name, strip_anchor=False) in candidates
+def _matches_alias(raw: str, candidates: set[str]) -> bool:
+    return raw in candidates or refs.strip_local_uri(raw, strip_anchor=False) in candidates
 
 
 def _scan_alias_files(
@@ -111,7 +111,6 @@ def _scan_alias_files(
     paths: Sequence[str],
     identity: str,
     *,
-    brain_name: str = "",
     view: ViewSpec | None = None,
     scanned: int = 0,
 ) -> tuple[tuple[str, dict[str, Any]] | None, int]:
@@ -131,7 +130,7 @@ def _scan_alias_files(
                     with suppress(Error):
                         rec = models.decode(stripped, path, check_duplicates=False)
                         if isinstance(rec, dict) and any(
-                            _matches_alias(al, candidates, brain_name) for al in refs.record_aliases(rec)
+                            _matches_alias(al, candidates) for al in refs.record_aliases(rec)
                         ):
                             is_note_bucket = path == NOTES_FILE and rec.get("kind") == "note"
                             safe_rec = rec if is_note_bucket else {**rec, "kind": "memory"}
@@ -157,7 +156,6 @@ def _lookup_alias_tiered(
     fresh_meta: dict[str, tuple[int, int]],
     stale_buckets: set[str],
     *,
-    brain_name: str = "",
     view: ViewSpec | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     scanned = 0
@@ -167,9 +165,7 @@ def _lookup_alias_tiered(
             if note_hit := index.lookup_alias(con, store, identity, kind="note", allow_row=allow_note):
                 return str(note_hit["ref"]), note_hit
         elif "_notes" in stale_buckets:
-            note_scan, scanned = _scan_alias_files(
-                store, (NOTES_FILE,), identity, brain_name=brain_name, view=view, scanned=scanned
-            )
+            note_scan, scanned = _scan_alias_files(store, (NOTES_FILE,), identity, view=view, scanned=scanned)
             if note_scan is not None:
                 return note_scan
 
@@ -184,7 +180,7 @@ def _lookup_alias_tiered(
         mem_hits.append((memory_file(str(mem_idx.get("source", ""))), mem_idx))
     if stale_mem:
         mem_scan, scanned = _scan_alias_files(
-            store, [memory_file(s) for s in stale_mem], identity, brain_name=brain_name, view=view, scanned=scanned
+            store, [memory_file(s) for s in stale_mem], identity, view=view, scanned=scanned
         )
         if mem_scan is not None:
             mem_hits.append(mem_scan)
@@ -199,7 +195,6 @@ def find_by_alias(
 ) -> tuple[str, dict[str, Any]] | None:
     """Resolve `identity` via `aliases` or `entity` (per-source SQLite index when fresh, else JSONL scan)."""
     with ReadCtx(brain_name=brain_name, view=view) if _ctx is None else nullcontext(_ctx) as ctx:
-        eff_brain = ctx.brain_name or brain_name
         eff_view = ctx.view if ctx.view is not None else view
         mem_sources, con, fresh_meta, stale_buckets, any_stale = ctx.get_alias_state(store)
         if con is not None:
@@ -225,7 +220,6 @@ def find_by_alias(
                     mem_sources,
                     fresh_meta,
                     stale_buckets,
-                    brain_name=eff_brain,
                     view=eff_view,
                 )
             except ScanLimitError:
@@ -235,9 +229,7 @@ def find_by_alias(
         all_stale = ({"_notes"} if (eff_view is None or eff_view.notes) and store.exists(NOTES_FILE) else set()) | set(
             mem_sources
         )
-        return _lookup_alias_tiered(
-            store, None, identity, mem_sources, {}, all_stale, brain_name=eff_brain, view=eff_view
-        )
+        return _lookup_alias_tiered(store, None, identity, mem_sources, {}, all_stale, view=eff_view)
 
 
 def lookup_direct_record(

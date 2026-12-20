@@ -1,7 +1,7 @@
 {
   "name": "bf",
   "displayName": "Brain Framework",
-  "version": "39.0.0",
+  "version": "40.0.0",
   "description": "Agent skill for Brain Framework (bf): query and author plain-file Markdown notes, inspect JSONL memories, and operate offline knowledge loops.",
   "category": "Developer Tools",
   "keywords": [

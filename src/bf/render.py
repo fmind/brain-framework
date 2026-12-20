@@ -15,14 +15,15 @@ from bf.render_text import trim_words as _trim_words
 
 ALT_ENTER = b"\033[?1049h\033[?25l\033[H\033[2J"
 ALT_EXIT = b"\033[?25h\033[?1049l"
-_STATE_ORDER = {"failed": 0, "deferred": 4, "running": 5, "ok": 6, "paused": 7, "stopped": 8, "idle": 9}
+_STATE_ORDER = {"failed": 0, "deferred": 6, "running": 7, "ok": 8, "paused": 9, "stopped": 10, "idle": 11}
 # Single source of truth for attention-reason ordering, display label, and severity (`err` vs `warn`).
 REASON_META: dict[str, tuple[int, str, str]] = {
     "failed": (0, "failed", "err"),
     "crashed": (1, "crashed", "err"),
-    "events_missed": (2, "lagging", "warn"),
-    "degraded": (3, "degraded", "warn"),
-    "overdue": (4, "overdue", "warn"),
+    "dead_lettered": (2, "dead-letter", "warn"),
+    "events_missed": (3, "lagging", "warn"),
+    "degraded": (4, "degraded", "warn"),
+    "overdue": (5, "overdue", "warn"),
 }
 REASON_ORDER: tuple[str, ...] = tuple(REASON_META)
 
@@ -113,6 +114,8 @@ def _reason_detail(
     if reason == "crashed":
         err = single_line((entry.get("error") if prefer_entry_error else "") or "crashed (lock not held)")
         return f"{err}{lag}"
+    if reason == "dead_lettered":
+        return f"{int(entry.get('dead_lettered') or 0)} dead-lettered event(s)"
     if reason == "events_missed":
         return f"missed {em} compacted event(s)"
     if reason == "degraded":
@@ -124,11 +127,26 @@ def _reason_detail(
         )
         return format_degraded_msg(missed, wrap=wrap_degraded)
     if reason == "overdue":
+        eff_st = state or str(entry.get("status") or "")
+        if eff_st == "deferred":
+            err = single_line(entry.get("error") or "")
+            return f"deferred overdue: {err}" if err else "deferred overdue"
         return "overdue schedule"
     return single_line(entry.get("error") or reason)
 
 
-def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None) -> str:
+def _fmt_healthy_metrics(entry: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    if runs := int(entry.get("runs") or 0):
+        parts.append(f"runs={runs:,}")
+    if skips := int(entry.get("skips") or 0):
+        parts.append(f"skips={skips:,}")
+    if dur := int(entry.get("duration_ms") or 0):
+        parts.append(_fmt_ms(dur))
+    return "  ".join(parts)
+
+
+def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None, verbose: bool = False) -> str:
     state = str(entry.get("status") or "idle")
     pool_tag = f"[{printable(str(entry['pool']))}] " if entry.get("pool") else ""
     dl_n = int(entry.get("dead_lettered") or 0)
@@ -157,6 +175,9 @@ def _fmt_detail(entry: Mapping[str, Any], *, now: datetime | None = None) -> str
         return f"{pool_tag}{detail}{backoff_suffix}"
     if state == "ok" and isinstance(lr := entry.get("last_run"), Mapping) and (detail := _format_run_detail(lr)):
         return f"{pool_tag}{detail}{dl_suffix}"
+    if not verbose:
+        metrics = _fmt_healthy_metrics(entry)
+        return f"{pool_tag}{metrics}{dl_suffix}".strip()
     desc = _trim_words(printable(str(entry.get("description") or "")), 100)
     return f"{pool_tag}{desc}{dl_suffix}"
 
@@ -206,7 +227,11 @@ def _primary_reason(data: Mapping[str, Any]) -> str:
     if "failed" in reasons or st == "failed" or consec > 0:
         return "failed"
     for rsn in REASON_ORDER[1:]:
-        if rsn in reasons or (rsn == "events_missed" and int(data.get("events_missed") or 0) > 0):
+        if (
+            rsn in reasons
+            or (rsn == "dead_lettered" and int(data.get("dead_lettered") or 0) > 0)
+            or (rsn == "events_missed" and int(data.get("events_missed") or 0) > 0)
+        ):
             return rsn
     return ""
 
@@ -216,19 +241,25 @@ def _loop_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
     st = str(data.get("status") or "idle")
     ts = str(data.get("last_start" if st == "running" else "last_end") or data.get("last_success") or "")
     if st == "paused":
-        return (7, 0, 0.0, name)
+        return (_STATE_ORDER["paused"], 0, 0.0, name)
     if rsn := _primary_reason(data):
         prio, _, _ = REASON_META[rsn]
         tie = (
             -int(data.get("consecutive_failures") or 0)
             if rsn == "failed"
-            else (-int(data.get("events_missed") or 0) if rsn == "events_missed" else 0)
+            else (
+                -int(data.get("dead_lettered") or 0)
+                if rsn == "dead_lettered"
+                else (-int(data.get("events_missed") or 0) if rsn == "events_missed" else 0)
+            )
         )
         return (prio, tie, _neg_epoch(ts), name)
-    return (_STATE_ORDER.get(st, 9), 0, _neg_epoch(ts), name)
+    return (_STATE_ORDER.get(st, _STATE_ORDER["idle"]), 0, _neg_epoch(ts), name)
 
 
-def _build_loop_rows(loops_map: Mapping[str, Any], instant: datetime, *, color: bool) -> tuple[str, list[str], int]:
+def _build_loop_rows(
+    loops_map: Mapping[str, Any], instant: datetime, *, color: bool, verbose: bool = False
+) -> tuple[str, list[str], int]:
     p = ansi_codes(color)
     enabled = [(name, data) for name, data in loops_map.items() if isinstance(data, dict) and data.get("enabled", True)]
     enabled.sort(key=_loop_sort_key)
@@ -256,7 +287,7 @@ def _build_loop_rows(loops_map: Mapping[str, Any], instant: datetime, *, color: 
                 (trig, ""),
                 (printable(st_lbl)[:16], st_color),
                 (age, ""),
-                (_fmt_detail(data, now=instant), ""),
+                (_fmt_detail(data, now=instant, verbose=verbose), ""),
             )
         )
     hdr, rows = format_table(
@@ -307,13 +338,15 @@ def _alert_lines(summary: Mapping[str, Any]) -> list[str]:
     return alerts
 
 
-def format_status_text(summary: Mapping[str, Any], *, color: bool = False, now: datetime | None = None) -> str:
+def format_status_text(
+    summary: Mapping[str, Any], *, color: bool = False, now: datetime | None = None, verbose: bool = False
+) -> str:
     """Format a compact, calm bird's-eye overview for humans (all loops when `loops` is included, attention-only otherwise)."""
     instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
     p = ansi_codes(color)
     lines = _summary_head(summary, color=color)
     if isinstance(loops_map := summary.get("loops"), Mapping) and loops_map:
-        hdr, rows, disabled = _build_loop_rows(loops_map, instant, color=color)
+        hdr, rows, disabled = _build_loop_rows(loops_map, instant, color=color, verbose=verbose)
         if rows:
             lines.extend(["", hdr, *rows])
         if disabled:
@@ -447,6 +480,13 @@ def _watch_event_parts(event: str, payload: Mapping[str, Any], p: Palette) -> tu
         slept = max(0, round(float(payload.get("slept_seconds") or 0)))
         settle = max(0, round(float(payload.get("settle_seconds") or 0)))
         return p.cyn, "wake", f"resumed after {_fmt_coarse_duration(slept)} (settling {settle}s)"
+    if event == "watch.network":
+        net_state = printable(str(payload.get("state") or ""))
+        if net_state == "online":
+            return p.ok, "network", "online (resuming network loops)"
+        held = int(payload.get("held") or 0)
+        detail = f"offline (holding {held} loop(s))" if held else "offline"
+        return p.warn, "network", detail
     if event == "watch.recover":
         return p.cyn, "recover", _format_recover_detail(payload)
     msg = printable(str(payload.get("error") or payload.get("message") or event))

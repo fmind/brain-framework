@@ -31,81 +31,153 @@ class _Block:
     group: int = 0
 
 
-def _scan_code_span(line: str, start: int) -> int:
-    """Return index immediately past a CommonMark backtick code span, or past the opening run if unclosed."""
+@dataclass(frozen=True, slots=True)
+class _LineScanIndex:
+    """Precomputed O(N) bracket, paren, code-span, and delimiter lookup tables for a single line."""
+
+    code_end: dict[int, int]
+    bracket_close: dict[int, int]
+    paren_close: dict[int, int]
+    next_non_ws: list[int]
+    next_gt: list[int]
+    next_dq: list[int]
+    next_sq: list[int]
+    next_rb: list[int]
+
+
+def _next_unescaped_table(line: str, target: str) -> list[int]:
     n = len(line)
-    end_open = start
-    while end_open < n and line[end_open] == "`":
-        end_open += 1
-    ticks = end_open - start
-    pos = end_open
+    out = [-1] * (n + 1)
+    nxt = -1
+    i = n - 1
+    while i >= 0:
+        if line[i] == target:
+            bs = 0
+            j = i - 1
+            while j >= 0 and line[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 0:
+                nxt = i
+        out[i] = nxt
+        i -= 1
+    return out
+
+
+def _next_non_ws_table(line: str) -> list[int]:
+    n = len(line)
+    out = [n] * (n + 1)
+    nxt = n
+    for i in range(n - 1, -1, -1):
+        if line[i] not in " \t":
+            nxt = i
+        out[i] = nxt
+    return out
+
+
+def _build_code_end_map(line: str) -> dict[int, int]:
+    runs: list[tuple[int, int, int]] = []
+    pos, n = 0, len(line)
     while pos < n:
         if line[pos] == "`":
-            run_end = pos
-            while run_end < n and line[run_end] == "`":
-                run_end += 1
-            if run_end - pos == ticks:
-                return run_end
-            pos = run_end
+            end = pos
+            while end < n and line[end] == "`":
+                end += 1
+            runs.append((pos, end, end - pos))
+            pos = end
         else:
             pos += 1
-    return end_open
+    last_by_len: dict[int, int] = {}
+    code_end: dict[int, int] = {}
+    for start, end, length in reversed(runs):
+        if (close_end := last_by_len.get(length)) is not None:
+            code_end[start] = close_end
+        else:
+            code_end[start] = end
+        last_by_len[length] = end
+    return code_end
 
 
-def _find_bracket_close(line: str, open_idx: int) -> int:
-    """Find matching `]` for `[` at `open_idx`, skipping escapes and inline code spans; return `-1` if unclosed."""
-    n = len(line)
-    pos, depth = open_idx + 1, 1
+def _build_bracket_close(line: str, code_end: Mapping[int, int]) -> dict[int, int]:
+    bracket_close: dict[int, int] = {}
+    b_stack: list[int] = []
+    pos, n = 0, len(line)
     while pos < n:
         ch = line[pos]
         if ch == "\\" and pos + 1 < n:
             pos += 2
         elif ch == "`":
-            pos = _scan_code_span(line, pos)
+            pos = code_end.get(pos, pos + 1)
         elif ch == "[":
-            depth += 1
+            b_stack.append(pos)
             pos += 1
         elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return pos
+            if b_stack:
+                bracket_close[b_stack.pop()] = pos
             pos += 1
         else:
             pos += 1
-    return -1
+    return bracket_close
 
 
-def _scan_inline_dest(line: str, open_paren: int) -> int:
-    """Find matching `)` for an inline Markdown link destination starting at `open_paren`, or `-1` if invalid."""
-    n = len(line)
-    pos = open_paren + 1
-    while pos < n and line[pos] in " \t":
-        pos += 1
-    if pos < n and line[pos] == "<":
-        end_ang = line.find(">", pos + 1)
-        if end_ang == -1:
-            return -1
-        pos = end_ang + 1
-    depth = 1
-    quote = ""
+def _build_paren_close(
+    line: str, code_end: Mapping[int, int], next_dq: Sequence[int], next_sq: Sequence[int]
+) -> dict[int, int]:
+    paren_close: dict[int, int] = {}
+    p_stack: list[int] = []
+    pos, n = 0, len(line)
     while pos < n:
         ch = line[pos]
         if ch == "\\" and pos + 1 < n:
             pos += 2
-            continue
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch in {'"', "'"}:
-            quote = ch
+        elif ch == "`" and not p_stack:
+            pos = code_end.get(pos, pos + 1)
+        elif ch in {'"', "'"} and p_stack and pos > 0 and line[pos - 1] in " \t":
+            q_end = (next_dq if ch == '"' else next_sq)[pos + 1]
+            pos = q_end + 1 if q_end != -1 else pos + 1
         elif ch == "(":
-            depth += 1
+            p_stack.append(pos)
+            pos += 1
         elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return pos
-        pos += 1
-    return -1
+            if p_stack:
+                paren_close[p_stack.pop()] = pos
+            pos += 1
+        else:
+            pos += 1
+    return paren_close
+
+
+def _build_line_index(line: str) -> _LineScanIndex:
+    code_end = _build_code_end_map(line)
+    next_non_ws = _next_non_ws_table(line)
+    next_gt = _next_unescaped_table(line, ">")
+    next_dq = _next_unescaped_table(line, '"')
+    next_sq = _next_unescaped_table(line, "'")
+    next_rb = _next_unescaped_table(line, "]")
+    bracket_close = _build_bracket_close(line, code_end)
+    paren_close = _build_paren_close(line, code_end, next_dq, next_sq)
+    return _LineScanIndex(code_end, bracket_close, paren_close, next_non_ws, next_gt, next_dq, next_sq, next_rb)
+
+
+def _scan_inline_dest_indexed(line: str, open_paren: int, idx: _LineScanIndex) -> int:
+    n = len(line)
+    pos = idx.next_non_ws[open_paren + 1]
+    if pos < n and line[pos] == "<":
+        end_ang = idx.next_gt[pos + 1]
+        if end_ang == -1:
+            return -1
+        tail = idx.next_non_ws[end_ang + 1]
+        if tail < n and line[tail] == ")":
+            return tail
+        if tail < n and line[tail] in {'"', "'"}:
+            q_table = idx.next_dq if line[tail] == '"' else idx.next_sq
+            q_end = q_table[tail + 1]
+            if q_end != -1:
+                after_q = idx.next_non_ws[q_end + 1]
+                if after_q < n and line[after_q] == ")":
+                    return after_q
+        return -1
+    return idx.paren_close.get(open_paren, -1)
 
 
 def _extract_inline_target(raw_inner: str) -> str:
@@ -165,21 +237,23 @@ def extract_ref_defs(markdown_body: str) -> dict[str, str]:
     return _collect_ref_defs(_split_md_lines(markdown_body)[0])
 
 
-def _try_parse_link(line: str, start: int, ref_defs: Mapping[str, str]) -> tuple[bool, str, str, int] | None:
+def _try_parse_link(
+    line: str, start: int, ref_defs: Mapping[str, str], idx: _LineScanIndex
+) -> tuple[bool, str, str, int] | None:
     is_img = line[start] == "!"
     bracket = start + 1 if is_img else start
-    close_b = _find_bracket_close(line, bracket)
+    close_b = idx.bracket_close.get(bracket, -1)
     if close_b == -1:
         return None
     label = line[bracket + 1 : close_b]
     after = close_b + 1
     if after < len(line) and line[after] == "(":
-        close_p = _scan_inline_dest(line, after)
+        close_p = _scan_inline_dest_indexed(line, after, idx)
         if close_p == -1:
             return None
         target = _extract_inline_target(line[after + 1 : close_p])
         return is_img, label, target, close_p + 1
-    if after < len(line) and line[after] == "[" and (ref_end := line.find("]", after + 1)) != -1:
+    if after < len(line) and line[after] == "[" and (ref_end := idx.next_rb[after + 1]) != -1:
         ref_key = (line[after + 1 : ref_end] or label).strip().lower()
         if ref_key in ref_defs:
             return is_img, label, ref_defs[ref_key], ref_end + 1
@@ -187,12 +261,13 @@ def _try_parse_link(line: str, start: int, ref_defs: Mapping[str, str]) -> tuple
 
 
 def _strip_line_urls(line: str, ref_defs: Mapping[str, str]) -> str:
+    idx = _build_line_index(line)
     out: list[str] = []
     pos, n = 0, len(line)
     while pos < n:
         ch = line[pos]
         if ch == "`":
-            end = _scan_code_span(line, pos)
+            end = idx.code_end.get(pos, pos + 1)
             out.append(line[pos:end])
             pos = end
         elif ch == "<" and (m := _AUTOLINK_RE.match(line, pos)):
@@ -203,7 +278,7 @@ def _strip_line_urls(line: str, ref_defs: Mapping[str, str]) -> str:
             elif prev_space and (pos == n or line[pos] in _PUNCT_AFTER):
                 out[-1] = out[-1][:-1]
         elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
-            hit := _try_parse_link(line, pos, ref_defs)
+            hit := _try_parse_link(line, pos, ref_defs, idx)
         ) is not None:
             out.append(hit[1])
             pos = hit[3]
@@ -252,16 +327,17 @@ def strip_markdown_urls(text: str) -> str:
 
 
 def _iter_line_targets(line: str, ref_defs: Mapping[str, str]) -> Iterator[str]:
+    idx = _build_line_index(line)
     pos, n = 0, len(line)
     while pos < n:
         ch = line[pos]
         if ch == "`":
-            pos = _scan_code_span(line, pos)
+            pos = idx.code_end.get(pos, pos + 1)
         elif ch == "<" and (m := _AUTOLINK_RE.match(line, pos)):
             yield m.group(0)[1:-1]
             pos = m.end()
         elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
-            hit := _try_parse_link(line, pos, ref_defs)
+            hit := _try_parse_link(line, pos, ref_defs, idx)
         ) is not None:
             if hit[2]:
                 yield hit[2]
@@ -312,12 +388,13 @@ def extract_used_link_ids(
 
 
 def _replace_line_urls_with_ids(line: str, ref_defs: Mapping[str, str], target_to_id: Mapping[str, str]) -> str:
+    idx = _build_line_index(line)
     out: list[str] = []
     pos, n = 0, len(line)
     while pos < n:
         ch = line[pos]
         if ch == "`":
-            end = _scan_code_span(line, pos)
+            end = idx.code_end.get(pos, pos + 1)
             out.append(line[pos:end])
             pos = end
         elif ch == "<" and (m := _AUTOLINK_RE.match(line, pos)):
@@ -325,7 +402,7 @@ def _replace_line_urls_with_ids(line: str, ref_defs: Mapping[str, str], target_t
             out.append(f"[{lid}]" if lid is not None else m.group(0))
             pos = m.end()
         elif (ch == "[" or (ch == "!" and pos + 1 < n and line[pos + 1] == "[")) and (
-            hit := _try_parse_link(line, pos, ref_defs)
+            hit := _try_parse_link(line, pos, ref_defs, idx)
         ) is not None:
             is_img, label, target, end_pos = hit
             lid = target_to_id.get(target) if target else None
@@ -548,6 +625,7 @@ class _MatchWalk:
     pending_tbl: tuple[int, int, str, list[tuple[int, int, str]]] | None = None
     emitted_ctx: set[int] = field(default_factory=set)
     out_blocks: list[_Block] = field(default_factory=list)
+    matched_idxs: set[int] = field(default_factory=set)
     match_count: int = 0
 
     def flush_table(self) -> None:
@@ -559,6 +637,7 @@ class _MatchWalk:
             _emit_stack(t_stack, self.emitted_ctx, self.out_blocks)
             self.emitted_ctx.add(t_idx)
             self.out_blocks.append(_Block("table_header", t_txt, group=t_grp))
+            self.matched_idxs.add(t_idx)
             self.match_count += 1
 
     def flush_heading(self) -> None:
@@ -568,6 +647,7 @@ class _MatchWalk:
         self.pending_heading = None
         if h_idx not in self.emitted_ctx:
             _emit_stack(h_stack, self.emitted_ctx, self.out_blocks)
+            self.matched_idxs.add(h_idx)
             self.match_count += 1
 
     def on_heading(self, idx: int, blk: _Block) -> None:
@@ -592,7 +672,7 @@ class _MatchWalk:
         if _matches_any(th_toks, self.clauses) and _matches_all(comb_th, self.clauses):
             self.pending_tbl = (idx, blk.group, blk.text, list(self.heading_stack))
 
-    def on_body(self, blk: _Block) -> None:
+    def on_body(self, idx: int, blk: _Block) -> None:
         if blk.kind != "table_row":
             self.flush_table()
             self.active_tbl = None
@@ -612,22 +692,82 @@ class _MatchWalk:
             self.emitted_ctx.add(self.active_tbl[0])
             self.out_blocks.append(_Block("table_header", self.active_tbl[2], group=self.active_tbl[1]))
         self.out_blocks.append(blk)
+        self.matched_idxs.add(idx)
         self.match_count += 1
 
 
-def filter_matching_blocks(text: str, query_text: str) -> tuple[str, int]:
+def _expand_context_indices(blocks: Sequence[_Block], matched: set[int], context: int) -> set[int]:
+    if context <= 0 or not matched:
+        return set(matched)
+    selected = set(matched)
+    n = len(blocks)
+    for m_idx in matched:
+        if blocks[m_idx].kind in {"heading", "table_header"}:
+            continue
+        for step_dir in (-1, 1):
+            cur = m_idx + step_dir
+            taken = 0
+            while 0 <= cur < n and taken < context:
+                kind = blocks[cur].kind
+                if kind == "heading":
+                    break
+                if kind != "table_header":
+                    selected.add(cur)
+                    taken += 1
+                cur += step_dir
+    return selected
+
+
+def _emit_selected_blocks(blocks: Sequence[_Block], selected: set[int]) -> list[_Block]:
+    emitted_ctx: set[int] = set()
+    final_blocks: list[_Block] = []
+    heading_stack: list[tuple[int, int, str]] = []
+    active_tbl: tuple[int, int, str] | None = None
+    for idx, blk in enumerate(blocks):
+        if blk.kind == "heading":
+            active_tbl = None
+            while heading_stack and heading_stack[-1][1] >= blk.level:
+                heading_stack.pop()
+            heading_stack.append((idx, blk.level, blk.text))
+            if idx in selected:
+                _emit_stack(heading_stack, emitted_ctx, final_blocks)
+            continue
+        if blk.kind == "table_header":
+            active_tbl = (idx, blk.group, blk.text)
+            if idx in selected and idx not in emitted_ctx:
+                _emit_stack(heading_stack, emitted_ctx, final_blocks)
+                emitted_ctx.add(idx)
+                final_blocks.append(blk)
+            continue
+        if blk.kind != "table_row":
+            active_tbl = None
+        if idx not in selected:
+            continue
+        _emit_stack(heading_stack, emitted_ctx, final_blocks)
+        if blk.kind == "table_row" and active_tbl is not None and active_tbl[0] not in emitted_ctx:
+            emitted_ctx.add(active_tbl[0])
+            final_blocks.append(_Block("table_header", active_tbl[2], group=active_tbl[1]))
+        final_blocks.append(blk)
+    return final_blocks
+
+
+def filter_matching_blocks(text: str, query_text: str, *, context: int = 0) -> tuple[str, int]:
     """Filter Markdown/text blocks matching `query_text` (accent-folded AND), preserving enclosing headings and table headers."""
     clauses = index.parse_query_clauses(query_text, fold=fold_ascii)
     if not clauses or not text.strip():
         return "", 0
+    blocks = _split_blocks(text)
     walk = _MatchWalk(clauses)
-    for idx, blk in enumerate(_split_blocks(text)):
+    for idx, blk in enumerate(blocks):
         if blk.kind == "heading":
             walk.on_heading(idx, blk)
         elif blk.kind == "table_header":
             walk.on_table_header(idx, blk)
         else:
-            walk.on_body(blk)
+            walk.on_body(idx, blk)
     walk.flush_table()
     walk.flush_heading()
-    return _join_blocks(walk.out_blocks), walk.match_count
+    if context <= 0 or walk.match_count == 0:
+        return _join_blocks(walk.out_blocks), walk.match_count
+    selected = _expand_context_indices(blocks, walk.matched_idxs, context)
+    return _join_blocks(_emit_selected_blocks(blocks, selected)), walk.match_count

@@ -201,9 +201,7 @@ def _delete_refs(con: sqlite3.Connection, ref_list: Sequence[str]) -> None:
         _delete_cascade(con, f"ref IN {ph}", chunk, direct_ref_expr=ph)
 
 
-def _collect_obj_links(
-    ref: str, obj: Mapping[str, Any], brain_name: str, link_rows: list[tuple[str, str, str, str, str]]
-) -> None:
+def _collect_obj_links(ref: str, obj: Mapping[str, Any], link_rows: list[tuple[str, str, str, str, str]]) -> None:
     for lk in obj.get("links") or ():
         if isinstance(lk, Mapping) and isinstance(lk.get("to"), str):
             kind = str(lk.get("kind") or "")
@@ -211,7 +209,7 @@ def _collect_obj_links(
             meta = lk.get("meta") if isinstance(lk.get("meta"), Mapping) else {}
             rel = str(meta.get("rel") or "")
             link_rows.extend(
-                (ref, to_ref, kind, anchor, rel) for to_ref in refs.link_match_targets(kind, str(lk["to"]), brain_name)
+                (ref, to_ref, kind, anchor, rel) for to_ref in refs.link_match_targets(kind, str(lk["to"]))
             )
 
 
@@ -220,7 +218,6 @@ def _prepare_chunk_rows(
     next_rid: int,
     forced_kind: str,
     bucket_key: str,
-    brain_name: str,
     *,
     index_fts: bool = True,
 ) -> tuple[
@@ -240,7 +237,7 @@ def _prepare_chunk_rows(
         alias_set: set[str] = set()
         for raw_al in raw_aliases:
             alias_set.add(raw_al)
-            if (stripped := refs.strip_local_uri(raw_al, brain_name, strip_anchor=False)) and stripped != raw_al:
+            if (stripped := refs.strip_local_uri(raw_al, strip_anchor=False)) and stripped != raw_al:
                 alias_set.add(stripped)
         alias_vals = tuple(sorted(alias_set))
         rec_rows.append(
@@ -271,7 +268,7 @@ def _prepare_chunk_rows(
             )
         if alias_vals:
             alias_rows.extend((a, ref) for a in alias_vals)
-        _collect_obj_links(ref, obj, brain_name, link_rows)
+        _collect_obj_links(ref, obj, link_rows)
     return next_rid, rec_rows, fts_rows, alias_rows, link_rows
 
 
@@ -282,7 +279,6 @@ def _flush_chunk(
     seen_refs: set[str],
     forced_kind: str,
     bucket_key: str,
-    brain_name: str,
     *,
     index_fts: bool = True,
 ) -> int:
@@ -291,7 +287,7 @@ def _flush_chunk(
     if cross_dups := [r for r in chunk_map if r in seen_refs]:
         _delete_refs(con, cross_dups)
     next_rid, rec_rows, fts_rows, alias_rows, link_rows = _prepare_chunk_rows(
-        chunk_map, next_rid, forced_kind, bucket_key, brain_name, index_fts=index_fts
+        chunk_map, next_rid, forced_kind, bucket_key, index_fts=index_fts
     )
     con.execute("SAVEPOINT sp_chunk")
     try:
@@ -317,7 +313,6 @@ def _flush_chunk(
 def _batch_insert(
     con: sqlite3.Connection,
     rows: Iterable[tuple[int, int, Mapping[str, Any]]],
-    brain_name: str,
     *,
     bucket_key: str,
     index_fts: bool = True,
@@ -332,11 +327,9 @@ def _batch_insert(
             continue
         chunk[ref] = (offset, byte_len, obj)
         if len(chunk) >= _CHUNK_SIZE:
-            next_rid = _flush_chunk(
-                con, chunk, next_rid, seen_refs, forced_kind, bucket_key, brain_name, index_fts=index_fts
-            )
+            next_rid = _flush_chunk(con, chunk, next_rid, seen_refs, forced_kind, bucket_key, index_fts=index_fts)
             chunk.clear()
-    _flush_chunk(con, chunk, next_rid, seen_refs, forced_kind, bucket_key, brain_name, index_fts=index_fts)
+    _flush_chunk(con, chunk, next_rid, seen_refs, forced_kind, bucket_key, index_fts=index_fts)
     return len(seen_refs)
 
 
@@ -345,7 +338,6 @@ def _index_jsonl_source(
     store: Store,
     bucket_key: str,
     rel_path: str,
-    brain_name: str,
     *,
     index_fts: bool = True,
 ) -> int:
@@ -361,7 +353,7 @@ def _index_jsonl_source(
                     if isinstance(parsed, dict):
                         yield offset, len(raw_ln), parsed
 
-        return _insert_records(con, bucket_key, rel_path, info, _rows(), brain_name, index_fts=index_fts)
+        return _insert_records(con, bucket_key, rel_path, info, _rows(), index_fts=index_fts)
 
 
 def _maintain_index(con: sqlite3.Connection, *, fts_mutated: bool = True) -> None:
@@ -378,12 +370,11 @@ def _insert_records(
     rel_path: str,
     st: os.stat_result,
     rows: Iterable[tuple[int, int, Mapping[str, Any]]],
-    brain_name: str,
     *,
     index_fts: bool = True,
 ) -> int:
     _delete_bucket_rows(con, bucket_key)
-    count = _batch_insert(con, rows, brain_name, bucket_key=bucket_key, index_fts=index_fts)
+    count = _batch_insert(con, rows, bucket_key=bucket_key, index_fts=index_fts)
     _upsert_source_row(con, bucket_key, rel_path, st, count, fts_indexed=index_fts)
     return count
 
@@ -396,7 +387,6 @@ def _upsert_meta(con: sqlite3.Connection, meta_updates: Mapping[str, str] | None
 def _sync_all_in_tx(
     con: sqlite3.Connection,
     store: Store,
-    brain_name: str,
     *,
     sources: Iterable[str] | None = None,
     excluded_sources: Collection[str] = (),
@@ -433,7 +423,7 @@ def _sync_all_in_tx(
             for key, rel_path, want_fts in to_sync:
                 con.execute("SAVEPOINT sp_src")
                 try:
-                    _index_jsonl_source(con, store, key, rel_path, brain_name, index_fts=want_fts)
+                    _index_jsonl_source(con, store, key, rel_path, index_fts=want_fts)
                 except (Error, OSError):
                     con.execute("ROLLBACK TO sp_src")
                     con.execute("RELEASE sp_src")
@@ -477,7 +467,6 @@ def _refresh_shifted_offsets(
 def _apply_source_delta(
     con: sqlite3.Connection,
     store: Store,
-    brain_name: str,
     bucket_key: str,
     rel_path: str,
     *,
@@ -508,7 +497,7 @@ def _apply_source_delta(
     if not in_sync:
         had_fts = bool(row is not None and int(row[3]))
         try:
-            _index_jsonl_source(con, store, bucket_key, rel_path, brain_name, index_fts=index_fts)
+            _index_jsonl_source(con, store, bucket_key, rel_path, index_fts=index_fts)
         except FileNotFoundError:
             _delete_bucket_rows(con, bucket_key)
         _upsert_meta(con, meta_updates)
@@ -517,7 +506,7 @@ def _apply_source_delta(
     if not append_only and (del_refs := sorted({*rem_list, *changed_refs})):
         _delete_refs(con, del_refs)
     if changed_list:
-        _batch_insert(con, changed_list, brain_name, bucket_key=bucket_key, index_fts=index_fts)
+        _batch_insert(con, changed_list, bucket_key=bucket_key, index_fts=index_fts)
     if not append_only:
         # Refresh shifted byte offsets for unchanged rows without reindexing FTS5.
         _refresh_shifted_offsets(con, bucket_key, changed_refs, row_offsets)
@@ -550,13 +539,12 @@ def sync_source_delta(
 
     def _run(con: sqlite3.Connection, rebuilt: bool) -> None:
         if rebuilt:
-            _sync_all_in_tx(con, store, brain_name, excluded_sources=excluded_sources, meta_updates=meta_updates)
+            _sync_all_in_tx(con, store, excluded_sources=excluded_sources, meta_updates=meta_updates)
             return
         with con:
             mutated, fts_mutated = _apply_source_delta(
                 con,
                 store,
-                brain_name,
                 bucket_key,
                 rel_path,
                 pre_stat=pre_stat,
@@ -588,7 +576,7 @@ def sync_all(
         store,
         brain_name,
         lambda con, _rebuilt: _sync_all_in_tx(
-            con, store, brain_name, sources=sources, excluded_sources=excluded_sources, meta_updates=meta_updates
+            con, store, sources=sources, excluded_sources=excluded_sources, meta_updates=meta_updates
         ),
         locked=locked,
     )

@@ -89,7 +89,13 @@ def _opened_dir(
 
 
 def _check_private_file(
-    parent_fd: int, name: str, rel: str, issues: IssueCollector, *, check_mode: bool = True
+    parent_fd: int,
+    name: str,
+    rel: str,
+    issues: IssueCollector,
+    *,
+    check_mode: bool = True,
+    audit_log_tail: bool = False,
 ) -> None:
     try:
         info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -104,6 +110,19 @@ def _check_private_file(
         issues.err("config", f"{rel}: expected a regular file in private state")
     else:
         _warn_mode_pair(info, rel, "0600" if check_mode else "", issues, kind="config")
+        if audit_log_tail and name.endswith(".jsonl") and info.st_size > 0:
+            try:
+                fd = storage.open_regular(parent_fd, name, rel)
+            except (Error, OSError):
+                return
+            try:
+                if storage.inspect_log_tail(fd, info.st_size):
+                    issues.warn(
+                        "config",
+                        f"{rel}: warning: corrupt or truncated JSONL tail (will self-heal on next append)",
+                    )
+            finally:
+                os.close(fd)
 
 
 def _classify_entry(entry: os.DirEntry[str], rel: str, issues: IssueCollector) -> str | None:
@@ -167,6 +186,7 @@ def _audit_dir_tree(
     seen: list[int],
     check_modes: bool = True,
     managed_only: bool = False,
+    audit_log_tails: bool = False,
 ) -> None:
     """Recursively audit a private tree (`.bf/`, `logs/`, or `actions/*/**/{inputs,outputs}`) for safety and modes."""
     for entry, child_rel, kind in _iter_audit_entries(
@@ -178,9 +198,19 @@ def _audit_dir_tree(
             recurse = not managed_only or entry.name in _BF_MANAGED_SUBDIRS
             with _opened_dir(dir_fd, entry.name, child_rel, issues, check_mode=check_modes and recurse) as sub_fd:
                 if sub_fd is not None and recurse:
-                    _audit_dir_tree(sub_fd, child_rel, issues, depth=depth + 1, seen=seen, check_modes=check_modes)
+                    _audit_dir_tree(
+                        sub_fd,
+                        child_rel,
+                        issues,
+                        depth=depth + 1,
+                        seen=seen,
+                        check_modes=check_modes,
+                        audit_log_tails=audit_log_tails,
+                    )
         elif kind == "file":
-            _check_private_file(dir_fd, entry.name, child_rel, issues, check_mode=check_modes)
+            _check_private_file(
+                dir_fd, entry.name, child_rel, issues, check_mode=check_modes, audit_log_tail=audit_log_tails
+            )
         else:
             issues.err("config", f"{child_rel}: special files are not allowed in private state")
 
@@ -241,7 +271,7 @@ def check_private_runtime_dirs(store: Store, issues: IssueCollector) -> None:
                 _audit_dir_tree(bf_fd, ".bf", issues, depth=0, seen=[0], managed_only=True)
         with _opened_dir(root_fd, "logs", "logs", issues) as logs_fd:
             if logs_fd is not None:
-                _audit_dir_tree(logs_fd, "logs", issues, depth=1, seen=[0])
+                _audit_dir_tree(logs_fd, "logs", issues, depth=1, seen=[0], audit_log_tails=True)
         with _opened_dir(
             root_fd, "actions", "actions", issues, check_mode=False, check_uid=False, error_on_nondir=False
         ) as actions_fd:

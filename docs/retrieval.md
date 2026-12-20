@@ -62,7 +62,7 @@ bf read "/projects/launch.md#decision" --shallow --format text
 bf read "/projects/launch.md#decision" --format text --no-urls
 bf read "/projects/launch.md#decision" --format text --link-ids
 bf read "/projects/launch.md#decision" --links 1,3 --format text
-bf read projects/launch.md --match "accessibility gate" --format text
+bf read projects/launch.md --match "accessibility gate" -C 1 --format text
 
 # Read raw Markdown with a byte cap
 bf read concepts/welcome.md --format raw --max-bytes 2000
@@ -73,9 +73,9 @@ bf read "projects/launch.md#decision" "workspace:brief" --format text
 bf read "team-brain/concepts/policy.md#retention" --format text
 ```
 
-- **JSON vs text/raw**: default `bf read` JSON omits derived and provenance note arrays (`headings`, `links`, `tasks`, `sources`, `sha256`; `--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text. Pass `--meta` for frontmatter/record metadata and OKF trust tier only (no body AST walk), `--shallow` to stop at child subheadings and list skipped subheadings with sizes, `--no-urls` to strip inline link targets and URL autolinks while preserving headings and code spans/fences, `--link-ids` to replace them with deterministic per-note `[label][N]` / `[N]` markers (and resolve only the IDs you need via `--links all` or `--links 1,4,10-12`, returning normalized ready-to-pass refs for relative and cross-brain links), or `--match QUERY` for accent-folded block-level filtering (keeping matching paragraphs, list items, and table rows with their enclosing headings).
-- **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call.
-- **Size hints**: unanchored `bf query -f text` hits include `~size` on notes and memories so you can read small items directly or `--outline` large notes first.
+- **JSON vs text/raw**: default `bf read` JSON omits derived and provenance note arrays (`headings`, `links`, `tasks`, `sources`, `sha256`; `--full` restores them); `-f text` prints a compact header and sanitized Markdown body (preserving links, tables, and memory attributes), and `-f raw` returns sanitized text. Pass `--meta` for frontmatter/record metadata and OKF trust tier only (no body AST walk), `--outline` for heading outlines (including Markdown headings embedded inside memory record text), `--shallow` to stop at child subheadings and list skipped subheadings with sizes, `--no-urls` to strip inline link targets and URL autolinks while preserving headings and code spans/fences, `--link-ids` to replace them with deterministic per-note `[label][N]` / `[N]` markers (and resolve only the IDs you need via `--links all` or `--links 1,4,10-12`, returning normalized ready-to-pass refs for relative and cross-brain links), or `--match QUERY` (with optional `-C/--context N`, `0..20`) for accent-folded block-level filtering keeping enclosing headings and table headers.
+- **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call; add `--budget N` with `-f text` for two-pass fair byte allocation across batch items.
+- **Size hints and section scoring**: `bf query` ranks `level >= 2` sections by distinct matched terms and exact phrase, returns `section_bytes` plus up to 2 secondary `anchors`, and prints `~size` (and `(+#sec2, #sec3)` when multiple sections match) on `-f text` hits so you can jump straight to the right `#anchor`.
 - **Read-only views (`views:`)**: declare named allowlists of `notes:` and `sources:` under `views:` in `bf.yaml` and pass `--view NAME` (or export `BF_VIEW=NAME`) to confine `bf query`, `bf read`, `bf review`, and `bf status` strictly to that slice without writing custom wrapper scripts.
 
 See [Authoring and retrieval contracts](reference.md#authoring-rules) for exact envelope fields and `--max-bytes` rules.

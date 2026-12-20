@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bf import cli, engine, index, markdown, query, reader, records, review, verify
+from bf import cli, engine, index, markdown, query, reader, records, render_read, review, verify
 from bf.models import Error, InputError, encode
 from bf.storage import Store
 
@@ -654,7 +654,7 @@ def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.
     st.write(
         "bf.yaml",
         (
-            f"version: 22\nname: link-ids\nbrains:\n  sib: {sib}\nviews:\n  public:\n    notes: [concepts/guide.md]\n"
+            f"version: 23\nname: link-ids\nbrains:\n  sib: {sib}\nviews:\n  public:\n    notes: [concepts/guide.md]\n"
         ).encode(),
     )
     st_sib.write(
@@ -901,3 +901,142 @@ def test_read_link_ids_and_lazy_links_resolution(tmp_path: Path, capsys: pytest.
     ):
         assert cli.run(bad_args) == 2, f"expected exit 2 for {bad_args}"
         capsys.readouterr()
+
+
+def test_render_read_text_formats_meta_outline_section_record_and_batch_edges() -> None:
+    """Cover `render_read` text formatting across meta, outline, links, section, memory attributes, and batch edges."""
+    meta_out = render_read.format_read_text(
+        {
+            "kind": "meta",
+            "ref": "concepts/m.md",
+            "target_kind": "note",
+            "title": "Meta Title",
+            "bytes": 512,
+            "metadata": {
+                "type": "concept",
+                "status": "stable",
+                "trust": "generated",
+                "generated": "2026-12-01",
+                "links_count": 2,
+                "sources_count": 1,
+                "description": "Short summary",
+                "resource": "https://example.test/res",
+                "tags": ["ops", "bf"],
+                "owner": "alice",
+            },
+        },
+        color=False,
+    )
+    for token in (
+        "generated=2026-12-01",
+        "links=2",
+        "sources=1",
+        "Short summary",
+        "resource=https://example.test/res",
+        "tags=ops,bf",
+        "owner=alice",
+    ):
+        assert token in meta_out
+
+    outline_out = render_read.format_read_text(
+        {
+            "kind": "outline",
+            "ref": "concepts/o.md",
+            "target_kind": "note",
+            "title": "Doc",
+            "created": "2026-11-01",
+            "resource": "issues:9",
+            "lines": 10,
+            "bytes": 120,
+            "headings": [
+                {"level": 1, "id": "doc", "title": "Doc", "lines": 10, "bytes": 120},
+                "skip-non-mapping",
+                {"level": 2, "id": "sec", "title": "Section", "lines": 4, "bytes": 40},
+            ],
+        },
+        color=False,
+    )
+    assert "created=2026-11-01" in outline_out
+    assert "resource=issues:9" in outline_out
+    assert "#doc" not in outline_out
+    assert "#sec" in outline_out
+
+    links_empty = render_read.format_read_text(
+        {"kind": "note", "ref": "concepts/x.md", "links": {}, "missing_ids": [9]},
+        color=False,
+    )
+    assert "(no links matched)" in links_empty
+    assert "missing ids: 9" in links_empty
+
+    sec_out = render_read.format_read_text(
+        {
+            "kind": "section",
+            "ref": "concepts/s.md",
+            "anchor": "a",
+            "heading": {"title": "Alpha"},
+            "text": "",
+            "match": "needle",
+            "subheadings": ["ignore-non-mapping", {"level": 3, "id": "b", "title": "Beta", "lines": 2, "bytes": 15}],
+        },
+        color=False,
+    )
+    assert "no blocks matched" in sec_out
+    assert "#b  Beta" in sec_out
+
+    mem_attrs = {f"k{i}": f"v{i}" for i in range(10)}
+    mem_out = render_read.format_read_text(
+        {
+            "kind": "memory",
+            "ref": "src:1",
+            "record": {
+                "title": "Item",
+                "url": "https://example.test/item",
+                "resource": "concepts/s.md",
+                "description": "Desc",
+                "verified": [{"by": "human", "at": "2026-12-01"}],
+                "attributes": mem_attrs,
+                "links": ["", "https://example.test/ext"],
+                "text": "Body",
+            },
+        },
+        no_urls=True,
+        color=False,
+    )
+    assert "trust=machine-confirmed" in mem_out
+    assert "https://example.test/item" not in mem_out
+    assert "links=" not in mem_out
+    assert "k0=v0" in mem_out
+    assert "k9=v9" not in mem_out
+
+    # Unfiltered note renders url/resource/description and generated dict date cleanly.
+    note_plain = render_read.format_read_text(
+        {
+            "kind": "note",
+            "ref": "concepts/p.md",
+            "record": {
+                "title": "Plain",
+                "url": "https://example.test/p",
+                "resource": "src:1",
+                "description": "Note desc",
+                "generated": {"by": "bot", "at": "2026-12-02"},
+                "text": "Hello",
+            },
+        },
+        color=False,
+    )
+    assert "url=https://example.test/p" in note_plain
+    assert "generated=2026-12-02" in note_plain
+
+    batch_out = render_read.format_read_batch_text(
+        {
+            "results": [
+                "skip-non-mapping",
+                {"ok": True, "kind": "file", "ref": "actions/b/raw.txt", "text": "abcdef"},
+                {"ok": False, "target": "missing:1", "error": "not found"},
+            ]
+        },
+        cap_item=lambda s: s.replace("abcdef", "abc..."),
+        color=False,
+    )
+    assert "abc..." in batch_out
+    assert "ERROR  missing:1  not found" in batch_out

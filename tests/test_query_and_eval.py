@@ -580,9 +580,11 @@ def test_query_snippets_headings_tasks_and_plain_alias_raw_note(brain: Store) ->
     assert any(it["ref"] == "concepts/sub/deep.md" for it in sf2["items"])
     sf3 = query.query(brain, None, kind="memory", scope="meetings")
     assert all(it["kind"] == "memory" for it in sf3["items"])
-    snip_none, anc_none = query._extract_snippet({"description": "x " * 200}, "nomatch", width=40)  # noqa: SLF001
+    snip_none, anc_none, sec_bytes_none, extras_none = query._extract_match_context(  # noqa: SLF001
+        {"description": "x " * 200}, "nomatch", width=40
+    )
     assert len(snip_none) == 40
-    assert anc_none == ""
+    assert (anc_none, sec_bytes_none, extras_none) == ("", 0, [])
     raw_full = reader.read_target(brain, "concepts/snip-test.md", fmt="raw", max_bytes=10_000)
     assert "# Overview" in raw_full
     sec_cap = reader.read_target(brain, "concepts/snip-test.md#quantum", max_bytes=150)
@@ -1274,8 +1276,7 @@ def test_review_hardening_text_accuracy_sanitization_batch_perf_and_runtime_edge
     assert all(s in mem_txt for s in ("priority=high", "Bug desc.", "links=concepts/rich.md"))
 
     q_anchored = render_text.format_query_text(query.query(st, "pricing", scope="concepts/rich.md"), color=False)
-    assert "[deprecated, 2026-11-01]" in q_anchored
-    assert "~" not in q_anchored
+    assert "[deprecated, 2026-11-01, ~36 B]" in q_anchored
     q_unanchored = render_text.format_query_text(
         query.query(st, None, kind="note", scope="concepts/rich.md"), color=False
     )
@@ -1346,8 +1347,10 @@ def test_review_hardening_text_accuracy_sanitization_batch_perf_and_runtime_edge
         "headings": [{"id": "resume", "title": "Re\u0301sume\u0301 Plan", "level": 2}],
         "text": f"{nfd_prefix}Re\u0301sume\u0301 Plan details for launch.",
     }
-    snip_h, anc_h = query._extract_snippet(nfd_rec, "resume", width=80)  # noqa: SLF001
+    snip_h, anc_h, sec_bytes_h, extras_h = query._extract_match_context(nfd_rec, "resume", width=80)  # noqa: SLF001
     assert anc_h == "resume"
+    assert sec_bytes_h > 0
+    assert extras_h == []
     assert "details for launch" in snip_h
     nfd_body = f"{nfd_prefix}re\u0301sume\u0301 target needle here"
     centered = query._center_snippet(nfd_body, ["needle"], width=60)  # noqa: SLF001

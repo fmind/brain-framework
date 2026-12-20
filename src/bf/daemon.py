@@ -301,6 +301,7 @@ class DaemonStream:
                     unit_env=u.env,
                     unit_env_from=u.env_from,
                     unit_view=u.view,
+                    unit_home=u.home,
                 )
                 started = True
                 rc, overflow_err, err_txt, stopped_early = self._run_child_once(

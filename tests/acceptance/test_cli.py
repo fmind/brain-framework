@@ -118,18 +118,23 @@ class TestStreamsAndExitCodes:
 
 @allure.story("Deterministic brain resolution")
 class TestBrainResolution:
-    @allure.title("Explicit --brain flag overrides BF_BRAIN and enclosing directory")
-    def test_flag_beats_environment_and_cwd(self, bf_cli: BfCli) -> None:
-        """Brain resolution MUST follow `--brain` -> `BF_BRAIN` -> enclosing `bf.yaml` -> `~/brain`."""
+    @allure.title("Brain resolution follows --brain, enclosing bf.yaml, BF_BRAIN, then ~/brain")
+    def test_flag_beats_environment_and_cwd(self, bf_cli: BfCli, tmp_path: Path) -> None:
+        """Brain resolution MUST follow `--brain` -> enclosing `bf.yaml` -> `BF_BRAIN` -> `~/brain` (locked under `BF_VIEW`)."""
         brain_a = bf_cli.init(name="alpha", dirname="brain-a")
         brain_b = bf_cli.init(name="beta", dirname="brain-b")
+        outside = tmp_path / "outside"
+        outside.mkdir()
 
         with allure.step("Invoke --brain beta while BF_BRAIN=alpha and cwd=alpha"):
             payload = bf_cli.ok_json("status", brain=brain_b, cwd=brain_a, env={"BF_BRAIN": str(brain_a)})
         assert (payload["brain"], payload["inside_brain"]) == ("beta", False)
 
-        with allure.step("Invoke without --brain while BF_BRAIN=alpha"):
-            assert bf_cli.ok_json("status", cwd=brain_b, env={"BF_BRAIN": str(brain_a)})["brain"] == "alpha"
+        with allure.step("Invoke inside brain-b while BF_BRAIN=alpha (cwd wins)"):
+            assert bf_cli.ok_json("status", cwd=brain_b, env={"BF_BRAIN": str(brain_a)})["brain"] == "beta"
+
+        with allure.step("Invoke outside any brain while BF_BRAIN=alpha (BF_BRAIN wins)"):
+            assert bf_cli.ok_json("status", cwd=outside, env={"BF_BRAIN": str(brain_a)})["brain"] == "alpha"
 
 
 @allure.story("Lean offline runtime")
@@ -138,10 +143,10 @@ class TestLeanOfflineRuntime:
     def test_isolated_offline_workflow_without_external_binaries(self, bf_cli: BfCli, tmp_path: Path) -> None:
         """`bf init`, `build`, `check`, and `query` MUST run offline with zero external CLI deps.
 
-        - Package runtime dependencies stay bounded to at most 3 libraries on Python `>= 3.12`.
+        - Package runtime dependencies stay bounded to at most 4 libraries on Python `>= 3.12` (including `textual` for `bf watch`).
         """
         pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        assert len(pyproject["project"]["dependencies"]) <= 3
+        assert len(pyproject["project"]["dependencies"]) <= 4
         assert pyproject["project"]["requires-python"] == ">=3.12"
 
         minimal_bin = tmp_path / "empty-bin"
@@ -169,7 +174,7 @@ class TestLeanOfflineRuntime:
 class TestBrainScaffold:
     @allure.title("Fresh initialized brain passes check and status immediately")
     def test_fresh_brain_passes_immediately(self, bf_cli: BfCli, tmp_path: Path) -> None:
-        """`bf init` MUST scaffold a valid `version: 22` 3x3 brain that passes `check` and `status`."""
+        """`bf init` MUST scaffold a valid `version: 23` 3x3 brain that passes `check` and `status`."""
         target = tmp_path / "starter"
         with allure.step("Initialize brain"):
             bf_cli.ok("init", str(target), "--name", "starter")
@@ -182,7 +187,7 @@ class TestBrainScaffold:
         assert (target / "concepts").is_dir()
         assert (target / "projects").is_dir()
         assert (target / "actions").is_dir()
-        assert "version: 22" in (target / "bf.yaml").read_text(encoding="utf-8")
+        assert "version: 23" in (target / "bf.yaml").read_text(encoding="utf-8")
 
     @allure.severity(allure.severity_level.CRITICAL)
     @allure.title("Init refuses to overwrite a non-empty directory")

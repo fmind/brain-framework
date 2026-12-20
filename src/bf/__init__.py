@@ -1,12 +1,19 @@
 """Brain Framework: YAML-frontmatter Markdown notes, JSONL memories, JSON Schema contracts, and offline retrieval."""
 
 import os
-from importlib.metadata import PackageNotFoundError, version
 
-try:
-    __version__ = version("brain-framework")
-except PackageNotFoundError:  # pragma: no cover - uninstalled source checkout
-    __version__ = "0.0.0+unknown"
+
+def __getattr__(name: str) -> str:
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            resolved = version("brain-framework")
+        except PackageNotFoundError:  # pragma: no cover - uninstalled source checkout
+            resolved = "0.0.0+unknown"
+        globals()["__version__"] = resolved
+        return resolved
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main() -> None:

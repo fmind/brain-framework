@@ -491,6 +491,64 @@ def _build_unit_env(
     return env, tuple(dict.fromkeys(secret_vals))
 
 
+_MAX_CHANGED_REFS = 512
+_MAX_CHANGED_REFS_BYTES = 60_000
+
+
+def _collect_changed_refs(events: Sequence[dict[str, object]]) -> str | None:
+    saw = False
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for ev in events:
+        if ev.get("kind") != "records.ingested":
+            continue
+        saw = True
+        data = ev.get("data")
+        if not isinstance(data, Mapping) or data.get("refs_truncated") is True:
+            return None
+        has_lists = isinstance(data.get("added_refs"), list) or isinstance(data.get("updated_refs"), list)
+        if not has_lists:
+            if data.get("added") == 0 and data.get("updated") == 0:
+                continue
+            return None
+        for key in ("added_refs", "updated_refs"):
+            for item in data.get(key) or ():
+                if isinstance(item, str) and ":" in item and len(item) <= 512 and item not in seen:
+                    seen.add(item)
+                    ordered.append(item)
+                    if len(ordered) > _MAX_CHANGED_REFS:
+                        return None
+    if not saw:
+        return None
+    encoded = terminal(ordered).rstrip(b"\n").decode("utf-8")
+    return encoded if len(encoded.encode("utf-8")) <= _MAX_CHANGED_REFS_BYTES else None
+
+
+def resolve_gate_argv(
+    store: Store,
+    name: str,
+    gate_argv: Sequence[str],
+    tokens: Mapping[str, str],
+) -> list[str]:
+    """Resolve and validate a loop's declarative `gate:` argv against brain confinement rules."""
+    return _resolve_unit_argv(store, name, gate_argv, tokens, ())
+
+
+def _apply_isolated_home(
+    store: Store, name: str, state_dir: str, env: dict[str, str], bf_env: dict[str, str], *, create_state: bool
+) -> None:
+    iso_home = Path(state_dir) / "home"
+    if create_state:
+        for sub in ((), (".config",), (".cache",), (".local", "share"), (".local", "state")):
+            private_dir(store, ".bf", "state", name, "home", *sub, create=True)
+    env.pop("XDG_RUNTIME_DIR", None)
+    bf_env["HOME"] = str(iso_home)
+    bf_env["XDG_CONFIG_HOME"] = str(iso_home / ".config")
+    bf_env["XDG_CACHE_HOME"] = str(iso_home / ".cache")
+    bf_env["XDG_DATA_HOME"] = str(iso_home / ".local" / "share")
+    bf_env["XDG_STATE_HOME"] = str(iso_home / ".local" / "state")
+
+
 def prepare_unit(
     store: Store,
     name: str,
@@ -506,6 +564,7 @@ def prepare_unit(
     unit_env: Mapping[str, str] | None = None,
     unit_env_from: Sequence[str] = (),
     unit_view: str = "",
+    unit_home: Literal["inherit", "isolated"] = "inherit",
     schedule_names: Sequence[str] = (),
     extra_args: Sequence[str] = (),
     create_state: bool = True,
@@ -529,6 +588,7 @@ def prepare_unit(
     }
     argv = _resolve_unit_argv(store, name, base_argv, tokens, extra_args)
     env, secret_vals = _build_unit_env(store, base_env, unit_env, unit_env_from)
+    changed_refs_json = _collect_changed_refs(events) if events else None
     bf_env = {
         "LC_ALL": "C.UTF-8",
         "LANG": "C.UTF-8",
@@ -540,7 +600,10 @@ def prepare_unit(
         "BF_TRIGGER": trigger,
         "BF_RUN": run_id,
         **({"BF_EVENTS_MISSED": str(events_missed)} if events_missed > 0 else {}),
+        **({"BF_CHANGED_REFS": changed_refs_json} if changed_refs_json is not None else {}),
         **({"BF_VIEW": unit_view} if unit_view else {}),
         **({"BF_SCHEDULE": ",".join(schedule_names)} if schedule_names else {}),
     }
+    if unit_home == "isolated":
+        _apply_isolated_home(store, name, state_dir, env, bf_env, create_state=create_state)
     return argv, {**env, **bf_env}, stdin_bytes, secret_vals

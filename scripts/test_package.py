@@ -109,7 +109,7 @@ def _verify_installed_cli(artifact: Path, bf: str, python: str, home: Path, brai
     init_reply = bf_json("init", str(brain), cwd=home)
     check(init_reply.get("ok") and init_reply.get("brain") == "brain", f"unexpected bf init reply: {init_reply}")
     starter_yaml = (brain / "bf.yaml").read_text()
-    check("version: 22" in starter_yaml and "loops:" in starter_yaml, f"unexpected starter bf.yaml: {starter_yaml}")
+    check("version: 23" in starter_yaml and "loops:" in starter_yaml, f"unexpected starter bf.yaml: {starter_yaml}")
     for req in ("schemas/concepts.json", "schemas/projects.json", "schemas/actions.json"):
         check((brain / req).is_file(), f"missing starter schema {req}")
     for retired in (

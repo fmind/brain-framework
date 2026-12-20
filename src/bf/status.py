@@ -205,6 +205,7 @@ class _LoopView:
     doc: dict[str, Any]
     st: str
     consec: int
+    dead_lettered: int
     ev_seq: int
     ev_missed: int
     err_s: str
@@ -215,13 +216,22 @@ class _LoopView:
 
 
 def _compute_reasons(
-    st: str, consec: int, ev_missed: int, *, paused_now: bool, crashed: bool, degraded: bool, overdue: bool
+    st: str,
+    consec: int,
+    dead_lettered: int,
+    ev_missed: int,
+    *,
+    paused_now: bool,
+    crashed: bool,
+    degraded: bool,
+    overdue: bool,
 ) -> tuple[str, ...]:
     if paused_now:
         return ()
     flags = {
         "failed": st == "failed" or consec > 0,
         "crashed": crashed,
+        "dead_lettered": dead_lettered > 0,
         "events_missed": ev_missed > 0,
         "degraded": degraded,
         "overdue": overdue,
@@ -249,7 +259,9 @@ def _inspect_loop(
 ) -> _LoopView:
     doc, has_state, paused_now, raw_crashed = _read_loop_snapshot(store, name, instant)
     st = str(doc.get("status") or "idle")
-    consec, ev_seq = state.int_field(doc, "consecutive_failures"), state.int_field(doc, "event_seq")
+    consec = state.int_field(doc, "consecutive_failures")
+    dead_lettered = state.int_field(doc, "dead_lettered")
+    ev_seq = state.int_field(doc, "event_seq")
     live_missed = (
         (first_seq - 1) - ev_seq
         if (loop.enabled and loop.events and has_state and first_seq > 1 and ev_seq < first_seq - 1)
@@ -264,6 +276,7 @@ def _inspect_loop(
         _compute_reasons(
             st,
             consec,
+            dead_lettered,
             ev_missed,
             paused_now=paused_now,
             crashed=raw_crashed,
@@ -283,7 +296,38 @@ def _inspect_loop(
         ev_rem = cron.event_backoff_remaining(doc, instant) if loop.events else 0.0
         if (rem := max(sched_rem, ev_rem)) > 0:
             backoff_until = models.now_utc(instant + timedelta(seconds=math.ceil(rem)))
-    return _LoopView(name, loop, doc, st, consec, ev_seq, ev_missed, err_s, lr, paused_now, reasons, backoff_until)
+    return _LoopView(
+        name, loop, doc, st, consec, dead_lettered, ev_seq, ev_missed, err_s, lr, paused_now, reasons, backoff_until
+    )
+
+
+def _attention_primary_fields(v: _LoopView, primary: str, att: dict[str, Any]) -> str:
+    if primary == "failed":
+        att["consecutive_failures"] = v.consec
+        if first_f := str(v.doc.get("first_failed_at") or ""):
+            att["first_failed_at"] = first_f
+        if v.err_s:
+            att["error"] = " ".join(v.err_s.split())[:256]
+        return "last run failed" if v.st == "failed" else f"{v.consec} consecutive failure(s)"
+    if primary == "crashed":
+        msg = "process exited unexpectedly (lock not held)"
+        att.update(status="stopped", error=msg)
+        return msg
+    if primary == "dead_lettered":
+        att["dead_lettered"] = v.dead_lettered
+        return f"{v.dead_lettered} dead-lettered event(s)"
+    if primary == "degraded":
+        missed = v.lr.get("incomplete_missed") if isinstance(v.lr, dict) else None
+        if type(missed) is int and missed > 0:
+            att["incomplete_missed"] = missed
+        return render.format_degraded_msg(missed, wrap=True)
+    if primary == "overdue":
+        if v.st == "deferred":
+            if v.err_s:
+                att["error"] = " ".join(v.err_s.split())[:256]
+            return "deferred overdue"
+        return "overdue schedule"
+    return ""
 
 
 def _collect_loop_attention(
@@ -296,29 +340,11 @@ def _collect_loop_attention(
         return
     primary = v.reasons[0]
     att: dict[str, Any] = {"name": v.name, "mode": v.loop.mode, "reason": primary, "status": v.st}
-    if primary == "failed":
-        why = "last run failed" if v.st == "failed" else f"{v.consec} consecutive failure(s)"
-        problems.append(f"loops.{v.name}: {why}")
-        att["consecutive_failures"] = v.consec
-        if v.err_s:
-            att["error"] = " ".join(v.err_s.split())[:256]
-    elif primary == "crashed":
-        msg = "process exited unexpectedly (lock not held)"
+    if msg := _attention_primary_fields(v, primary, att):
         problems.append(f"loops.{v.name}: {msg}")
-        att.update(status="stopped", error=msg)
-    elif primary == "degraded":
-        missed = v.lr.get("incomplete_missed") if isinstance(v.lr, dict) else None
-        problems.append(f"loops.{v.name}: {render.format_degraded_msg(missed, wrap=True)}")
-        if type(missed) is int and missed > 0:
-            att["incomplete_missed"] = missed
-    elif primary == "overdue":
-        if v.st == "deferred":
-            problems.append(f"loops.{v.name}: deferred overdue")
-            if v.err_s:
-                att["error"] = " ".join(v.err_s.split())[:256]
-        else:
-            problems.append(f"loops.{v.name}: overdue schedule")
-    if v.ev_missed > 0 and primary in {"failed", "crashed", "events_missed"}:
+    if v.dead_lettered > 0 and primary in {"failed", "crashed"}:
+        att["dead_lettered"] = v.dead_lettered
+    if v.ev_missed > 0 and primary in {"failed", "crashed", "dead_lettered", "events_missed"}:
         problems.append(f"loops.{v.name}: missed {v.ev_missed} compacted event(s)")
         att["events_missed"] = v.ev_missed
     attention.append(att)
@@ -337,10 +363,11 @@ def _build_loop_entry(v: _LoopView) -> dict[str, Any]:
         "last_start": v.doc.get("last_start", ""),
         "last_end": v.doc.get("last_end", ""),
         "last_change": v.doc.get("last_change", ""),
+        "first_failed_at": v.doc.get("first_failed_at", ""),
         "duration_ms": state.int_field(v.doc, "duration_ms") or None,
         "last_run": v.lr,
         "error": v.err_s,
-        "dead_lettered": state.int_field(v.doc, "dead_lettered") or None,
+        "dead_lettered": v.dead_lettered or None,
         "events_missed": v.ev_missed or None,
         "skips": state.int_field(v.doc, "skips") or None,
         "reasons": list(v.reasons) or None,

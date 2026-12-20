@@ -178,7 +178,10 @@ def _cmd_status(args: argparse.Namespace, brain_arg: str) -> int:
         status.validate_watch_interval(args.watch)
         return status.watch_status(config.select(brain_arg), interval=args.watch, color=_use_color(args))
     res = status.status_summary(config.select(brain_arg), include_loops=args.loops, group=group_arg, view=view_arg)
-    _emit_result(res, args.format or "json", args, status.render.format_status_text)
+    if (args.format or "json") == "text":
+        _write_text(status.render.format_status_text(res, color=_use_color(args), verbose=bool(args.verbose)))
+    else:
+        _emit_result(res, args.format or "json", args, status.render.format_status_text)
     return (0 if res.get("ok", True) else 1) if args.check else 0
 
 
@@ -211,10 +214,14 @@ def _cmd_events(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, events
 
     _nonempty_opts(("--kind", args.kind), ("--source", args.source))
+    excl_kinds = tuple(args.exclude_kinds or ())
+    if not args.kind and not args.all_kinds and not excl_kinds:
+        excl_kinds = ("notes.built",)
     kw: dict[str, Any] = {
         "since": args.since,
         "kind": args.kind or "",
         "source": args.source or "",
+        "exclude_kinds": excl_kinds,
         "limit": 20 if args.limit is None else args.limit,
         "all_items": args.all_items,
     }
@@ -231,6 +238,7 @@ def _cmd_logs(args: argparse.Namespace, brain_arg: str) -> int:
     _nonempty_opts(("loop", args.loop), ("--run", args.run_id))
     kw: dict[str, Any] = {
         "run_id": args.run_id or "",
+        "since": args.since or "",
         "limit": 20 if args.limit is None else args.limit,
         "all_items": args.all_items,
     }
@@ -240,19 +248,50 @@ def _cmd_logs(args: argparse.Namespace, brain_arg: str) -> int:
     return 0
 
 
+def _cmd_state_kv(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, state
+
+    store = config.select(brain_arg)
+    if args.kv_action == "get":
+        if args.format == "raw" and not args.key:
+            raise InputError("--format raw requires a KEY")
+        res = state.kv_get(store, loop=args.loop, key=args.key)
+        if args.format == "raw":
+            if res["exists"]:
+                val = res["value"]
+                if isinstance(val, str):
+                    _write_text(f"{val}\n")
+                else:
+                    _emit(val)
+            return 0
+        _emit_result(res, args.format, args, render_text.format_state_kv_text)
+        return 0
+    if args.kv_action == "del":
+        _emit(state.kv_delete(store, args.key, loop=args.loop, dry_run=args.dry_run))
+        return 0
+    raw_val = args.value
+    if raw_val == "-":
+        _check_piped_stdin("pipe value bytes or pass VALUE directly")
+        raw_bytes = sys.stdin.buffer.read((1 << 20) + 1)
+        if len(raw_bytes) > (1 << 20):
+            raise Error("KV value exceeds 1048576 bytes")
+        raw_val = raw_bytes.decode("utf-8").rstrip("\r\n")
+    parsed_val = as_input(models.decode, raw_val, "VALUE") if args.as_json else raw_val
+    _emit(state.kv_set(store, args.key, parsed_val, loop=args.loop, ttl=args.ttl or "", dry_run=args.dry_run))
+    return 0
+
+
 def _cmd_state(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, state
 
-    if args.state_action in {"show", "ack"}:
+    if args.state_action == "show":
         if not models.NAME_RE.fullmatch(args.loop):
             raise InputError("loop name must use lowercase letters, digits, and hyphens")
         store = config.select(brain_arg)
-        if args.state_action == "show":
-            res, fn = state.show_loop_state(store, args.loop), render_text.format_state_show_text
-        else:
-            res, fn = state.ack_loop_state(store, args.loop, dry_run=args.dry_run), render_text.format_state_ack_text
-        _emit_result(res, args.format, args, fn)
+        _emit_result(state.show_loop_state(store, args.loop), args.format, args, render_text.format_state_show_text)
         return 0
+    if args.state_action == "kv":
+        return _cmd_state_kv(args, brain_arg)
     if args.state_action == "prune":
         _emit(state.prune_state(config.select(brain_arg), dry_run=args.dry_run))
         return 0
@@ -270,12 +309,15 @@ def _cmd_state(args: argparse.Namespace, brain_arg: str) -> int:
 
 
 def _cmd_emit(args: argparse.Namespace, brain_arg: str) -> int:
-    from bf import config, events
+    from bf import config, events, timers
 
     if not models.EVENT_KIND_RE.fullmatch(args.kind):
         raise InputError("event kind must match ^[a-z][a-z0-9._-]{0,127}$")
     if not models.NAME_RE.fullmatch(args.source):
         raise InputError("event source must use lowercase letters, digits, and hyphens")
+    scheduled = bool(args.at or args.in_dur)
+    if args.timer_id and not scheduled:
+        raise InputError("--id requires --at or --in")
     raw_data: dict[str, Any] = {}
     if args.data is not None and args.data != "-":
         raw_data = _parse_emit_data(
@@ -291,8 +333,113 @@ def _cmd_emit(args: argparse.Namespace, brain_arg: str) -> int:
         raw_data = _parse_emit_data(
             raw_in, events.MAX_EVENT_LINE, dedupe=args.dedupe, empty_msg="--data - received empty stdin"
         )
+    if scheduled:
+        fire_at = timers.resolve_fire_at(at=args.at or "", in_dur=args.in_dur or "")
+        tm = timers.schedule_timer(
+            store,
+            args.kind,
+            args.source,
+            raw_data,
+            fire_at=fire_at,
+            timer_id=args.timer_id or "",
+            dedupe=args.dedupe,
+            dry_run=args.dry_run,
+        )
+        _emit({"ok": True, "brain": cfg.name, "timer": tm, "scheduled": True, "dry_run": args.dry_run})
+        return 0
     ev, deduped = events.append_event(store, args.kind, args.source, raw_data, dedupe=args.dedupe, dry_run=args.dry_run)
     _emit({"ok": True, "brain": cfg.name, "event": ev, "deduped": deduped, "dry_run": args.dry_run})
+    return 0
+
+
+def _cmd_timers(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, timers
+
+    store = config.select(brain_arg)
+    cfg = config.load(store)
+    if args.timers_action == "cancel":
+        _emit(timers.cancel_timer(store, cfg.name, args.timer_id, dry_run=args.dry_run))
+        return 0
+    res = timers.list_timers(
+        store,
+        cfg.name,
+        kind=args.kind or "",
+        source=args.source or "",
+        limit=20 if args.limit is None else args.limit,
+        all_items=args.all_items,
+    )
+    _emit_result(res, args.format, args, render_text.format_timers_text)
+    return 0
+
+
+def _cmd_intent(args: argparse.Namespace, brain_arg: str) -> int:
+    from bf import config, events, intents
+
+    store = config.select(brain_arg)
+    cfg = config.load(store)
+    act = args.intent_action
+    if act == "propose":
+        raw_data: dict[str, Any] = {}
+        if args.data is not None and args.data != "-":
+            raw_data = _parse_emit_data(
+                args.data, events.MAX_EVENT_LINE, dedupe=False, empty_msg="--data must be a JSON object or '-'"
+            )
+        elif args.data == "-":
+            _check_piped_stdin("pipe JSON object or pass --data JSON")
+            raw_in = sys.stdin.buffer.read(events.MAX_EVENT_LINE + 1)
+            raw_data = _parse_emit_data(
+                raw_in, events.MAX_EVENT_LINE, dedupe=False, empty_msg="--data - received empty stdin"
+            )
+        _emit(
+            intents.propose_intent(
+                store,
+                args.kind,
+                args.title,
+                source=args.source or "bf",
+                data=raw_data,
+                expires=args.expires,
+                at=args.at or "",
+                in_dur=args.in_dur or "",
+                dedupe_key=args.dedupe_key or "",
+                view=getattr(args, "active_view", ""),
+                dry_run=args.dry_run,
+            )
+        )
+        return 0
+    if act == "list":
+        res = intents.list_intents(
+            store,
+            cfg.name,
+            status=args.status,
+            kind=args.kind or "",
+            limit=20 if args.limit is None else args.limit,
+            all_items=args.all_items,
+        )
+        _emit_result(res, args.format, args, render_text.format_intents_text)
+        return 0
+    if act == "show":
+        _emit_result(
+            intents.show_intent(store, cfg.name, args.intent_id), args.format, args, render_text.format_intent_show_text
+        )
+        return 0
+    if act == "approve":
+        _emit(
+            intents.approve_intent(
+                store,
+                cfg.name,
+                args.intent_id,
+                sha256_prefix=args.sha256_prefix or "",
+                reason=args.reason or "",
+                at=args.at or "",
+                in_dur=args.in_dur or "",
+                dry_run=args.dry_run,
+            )
+        )
+        return 0
+    if act == "reject":
+        _emit(intents.reject_intent(store, cfg.name, args.intent_id, reason=args.reason or "", dry_run=args.dry_run))
+        return 0
+    _emit(intents.prune_intents(store, cfg.name, older_than=args.older_than, dry_run=args.dry_run))
     return 0
 
 
@@ -372,8 +519,15 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
     targets: list[str] = args.targets
     eff_fmt = args.format
     view_arg = getattr(args, "active_view", "")
+    if args.budget is not None and args.max_bytes is not None:
+        raise InputError("--budget and --max-bytes are mutually exclusive")
+    if args.budget is not None and args.budget < 256:
+        raise InputError("--budget must be at least 256 bytes")
+    if args.budget is not None and eff_fmt != "text":
+        raise InputError("--budget requires --format text")
+    eff_max_bytes = args.max_bytes if len(targets) > 1 or args.budget is None else args.budget
     opts: dict[str, Any] = {
-        "max_bytes": args.max_bytes,
+        "max_bytes": eff_max_bytes,
         "meta": args.meta,
         "outline": args.outline,
         "shallow": args.shallow,
@@ -382,6 +536,7 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
         "link_ids": args.link_ids,
         "links": args.links,
         "match": args.match,
+        "context": args.context,
     }
     reader.validate_read_many_args(targets, fmt=eff_fmt, **opts)
     store = config.select(brain_arg)
@@ -405,6 +560,7 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
             store,
             targets,
             max_bytes=args.max_bytes,
+            budget=args.budget,
             warn_raw_trunc=True,
             color=_use_color(args),
             meta=args.meta,
@@ -414,6 +570,7 @@ def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
             link_ids=args.link_ids,
             links=args.links,
             match=args.match,
+            context=args.context,
             view=view_arg,
         )
         _write_text(rendered)
@@ -512,6 +669,8 @@ HANDLERS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "logs": _cmd_logs,
     "state": _cmd_state,
     "emit": _cmd_emit,
+    "timers": _cmd_timers,
+    "intent": _cmd_intent,
     "check": _cmd_check,
     "ingest": _cmd_ingest,
     "read": _cmd_read,
@@ -529,7 +688,10 @@ def _resolve_brain_arg(args: argparse.Namespace) -> str:
     vals = [
         *root_vals,
         *(getattr(args, "state_brain", None) or ()),
+        *(getattr(args, "kv_brain", None) or ()),
         *(getattr(args, "view_brain", None) or ()),
+        *(getattr(args, "timers_brain", None) or ()),
+        *(getattr(args, "intent_brain", None) or ()),
         *(getattr(args, "brain", None) or ()),
     ]
     _nonempty_opts(("--brain", vals))
@@ -550,7 +712,8 @@ def _resolve_view_arg(args: argparse.Namespace) -> str:
     if len(set(cleaned)) > 1:
         raise InputError("conflicting --view values")
     active = config.active_view_name(cleaned[0] if cleaned else "")
-    if active and args.command not in _VIEW_COMMANDS:
+    intent_propose = args.command == "intent" and getattr(args, "intent_action", "") == "propose"
+    if active and args.command not in _VIEW_COMMANDS and not intent_propose:
         raise InputError(f"bf {args.command} is not permitted when a read-only view is active (--view / BF_VIEW)")
     return active
 

@@ -173,6 +173,16 @@ def _remove_tree_fd(dir_fd: int, name: str, depth: int = 0) -> None:
             os.rmdir(entry.name, dir_fd=dir_fd)
 
 
+def remove_tree_at(parent_fd: int, name: str) -> None:
+    """Recursively remove real directory `name` under `parent_fd` via `O_NOFOLLOW` descriptors."""
+    sub_fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        _remove_tree_fd(sub_fd, name)
+    finally:
+        os.close(sub_fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
 def iter_lines_fd(
     fd: int, name: str, limit: int, *, private: bool = False, closefd: bool = True
 ) -> Generator[tuple[int, bytes]]:
@@ -530,7 +540,7 @@ class Store:
         return (tail.split(b"\n", 1)[1] if b"\n" in tail else b"") if off else tail, off
 
     def append_log(self, name: str, line: bytes, *, max_lines: int = 500, max_bytes: int = 2 << 20) -> None:
-        """Append one private (`0600`) JSONL line to `logs/<name>.jsonl` via `O_APPEND` with amortized compaction."""
+        """Append one durable private (`0600`) JSONL line to `logs/<name>.jsonl` with tail self-healing and per-loop locking."""
         leaf_name, path = f"{name}.jsonl", f"logs/{name}.jsonl"
         entry = line if line.endswith(b"\n") else line + b"\n"
         if len(entry) > max_bytes:
@@ -541,19 +551,71 @@ class Store:
                 _LOG_APPENDS.pop(next(iter(_LOG_APPENDS)))
             count = _LOG_APPENDS.get(key, 0) + 1
             _LOG_APPENDS[key] = count
-        with writer(self, name="logs.lock"):
-            logs_store = private_dir(self, "logs", durable=False)
-            size_after = append_regular(logs_store, leaf_name, entry, mode=0o600, label=path)
+        with writer(self, name=f"log-{name}.lock", subdir="locks"):
+            logs_store = private_dir(self, "logs", durable=True)
+            _heal_log_tail(logs_store, leaf_name, path, max_bytes)
+            size_after = append_regular(logs_store, leaf_name, entry, mode=0o600, label=path, durable=True)
             stride = max(1, max_lines // 4)
-            limit = max_lines if max_lines <= 16 else max_lines + stride
             check_lines = max_lines <= 16 or count == 1 or count % stride == 0
             if size_after > max_bytes or check_lines:
-                tail, off = logs_store.read_tail(leaf_name, max_bytes + 1, label=path)
-                raw_lines = [clean_ln + b"\n" for ln in tail.split(b"\n") if (clean_ln := ln.rstrip(b"\r"))]
-                if off > 0 or size_after > max_bytes or len(raw_lines) > limit:
-                    byte_budget = max(max_bytes * 3 // 4, len(entry)) if size_after > max_bytes else max_bytes
-                    kept = tail_lines(raw_lines, max_lines, byte_budget) or ([entry] if max_lines > 0 else [])
-                    logs_store.write(leaf_name, b"".join(kept), mode=0o600, durable=False)
+                _compact_log(logs_store, leaf_name, path, entry, max_lines, max_bytes, size_after)
+
+
+def _is_valid_log_line(raw: bytes) -> bool:
+    if b"\x00" in raw:
+        return False
+    stripped = raw.strip()
+    if not stripped:
+        return False
+    try:
+        return isinstance(decode(stripped, "log", check_duplicates=False), dict)
+    except Error:
+        return False
+
+
+def inspect_log_tail(fd: int, size: int) -> bool:
+    """Return True if the last 64 KiB of a JSONL log fd has NUL bytes, a missing trailing newline, or a corrupt tail line."""
+    if size <= 0:
+        return False
+    span = min(size, 65536)
+    off = size - span
+    tail = pread_exact(fd, span, off)
+    if b"\x00" in tail:
+        return True
+    if off > 0:
+        if b"\n" not in tail:
+            return True
+        tail = tail.split(b"\n", 1)[1]
+    if tail and not tail.endswith(b"\n"):
+        return True
+    for raw_ln in reversed(tail.split(b"\n")):
+        if raw_ln.strip():
+            return not _is_valid_log_line(raw_ln)
+    return False
+
+
+def _heal_log_tail(logs_store: Store, leaf_name: str, path: str, max_bytes: int) -> None:
+    try:
+        with logs_store.open_for_reads(leaf_name, label=path) as (fd, info):
+            if not inspect_log_tail(fd, info.st_size):
+                return
+    except FileNotFoundError:
+        return
+    tail, _ = logs_store.read_tail(leaf_name, max_bytes + 1, label=path)
+    valid = [ln.rstrip(b"\r") + b"\n" for ln in tail.split(b"\n") if _is_valid_log_line(ln)]
+    logs_store.write(leaf_name, b"".join(valid), mode=0o600, durable=True)
+
+
+def _compact_log(
+    logs_store: Store, leaf_name: str, path: str, entry: bytes, max_lines: int, max_bytes: int, size_after: int
+) -> None:
+    tail, off = logs_store.read_tail(leaf_name, max_bytes + 1, label=path)
+    raw_lines = [ln.rstrip(b"\r") + b"\n" for ln in tail.split(b"\n") if _is_valid_log_line(ln)]
+    limit = max_lines if max_lines <= 16 else max_lines + max(1, max_lines // 4)
+    if off > 0 or size_after > max_bytes or len(raw_lines) > limit:
+        byte_budget = max(max_bytes * 3 // 4, len(entry)) if size_after > max_bytes else max_bytes
+        kept = tail_lines(raw_lines, max_lines, byte_budget) or ([entry] if max_lines > 0 else [])
+        logs_store.write(leaf_name, b"".join(kept), mode=0o600, durable=True)
 
 
 def private_dir(store: Store, *parts: str, create: bool = True, durable: bool = True) -> Store:
@@ -668,8 +730,11 @@ def _open_lock_op(store: Store, lock_name: str, flags: int, op: Callable[[int, i
         return False
 
 
-def is_loop_locked(store: Store, name: str) -> bool:
-    """Strictly read-only non-blocking shared-lock probe returning True when a live process holds `.bf/locks/loop-<name>.lock`."""
+_ORPHAN_LOCK_PREFIXES = ("loop-", "log-", "source-", "view-")
+
+
+def is_lock_held(store: Store, lock_name: str) -> bool:
+    """Strictly read-only non-blocking shared-lock probe returning True when a live process holds `.bf/locks/<lock_name>`."""
 
     def _probe(fd: int, _parent: int, leaf: str) -> bool:
         fstat_regular(fd, f".bf/locks/{leaf}", private=True)
@@ -679,12 +744,17 @@ def is_loop_locked(store: Store, name: str) -> bool:
             return True
         return False
 
-    return _open_lock_op(store, f"loop-{name}.lock", os.O_RDONLY, _probe)
+    return _open_lock_op(store, lock_name, os.O_RDONLY, _probe)
 
 
-def try_unlink_loop_lock(store: Store, lock_name: str, *, wait: float = 0.05) -> bool:
-    """Safely unlink an orphaned `.bf/locks/loop-*.lock` only if `LOCK_EX` succeeds on the live inode."""
-    if not (lock_name.startswith("loop-") and lock_name.endswith(".lock")):
+def is_loop_locked(store: Store, name: str) -> bool:
+    """Strictly read-only non-blocking shared-lock probe returning True when a live process holds `.bf/locks/loop-<name>.lock`."""
+    return is_lock_held(store, f"loop-{name}.lock")
+
+
+def try_unlink_orphan_lock(store: Store, lock_name: str, *, wait: float = 0.05) -> bool:
+    """Safely unlink an orphaned `.bf/locks/{loop,log,source,view}-*.lock` only if `LOCK_EX` succeeds on the live inode."""
+    if not (lock_name.startswith(_ORPHAN_LOCK_PREFIXES) and lock_name.endswith(".lock")):
         return False
     deadline = time.monotonic() + max(0.0, wait)
 
@@ -706,3 +776,10 @@ def try_unlink_loop_lock(store: Store, lock_name: str, *, wait: float = 0.05) ->
         return True
 
     return _open_lock_op(store, lock_name, os.O_RDWR, _unlink)
+
+
+def try_unlink_loop_lock(store: Store, lock_name: str, *, wait: float = 0.05) -> bool:
+    """Safely unlink an orphaned `.bf/locks/loop-*.lock` only if `LOCK_EX` succeeds on the live inode."""
+    if not lock_name.startswith("loop-"):
+        return False
+    return try_unlink_orphan_lock(store, lock_name, wait=wait)

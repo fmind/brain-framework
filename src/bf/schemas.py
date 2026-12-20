@@ -95,10 +95,10 @@ _EVENT_VAL = {"anyOf": [_EVENT_KIND_STR, {"$ref": "#/$defs/EventMatch"}]}
 _TRIG_ITEM = {"anyOf": [_DUR_STR, _CRON_STR, {"$ref": "#/$defs/ScheduleTrigger"}, {"$ref": "#/$defs/EventTrigger"}]}
 _WHEN_VAL = {"anyOf": [_TRIG_ITEM, _arr(_TRIG_ITEM, min_items=1, max_items=32)]}
 _POOL_INT = _int(1, 32)
-_POOL_VAL = {"anyOf": [_POOL_INT, {"$ref": "#/$defs/Pool"}]}
-_POOL_MAP = {**_obj(extra=_POOL_VAL, names=models.NAME, min_props=1), "maxProperties": 32}
+_POOL_MAP = {**_obj(extra=_POOL_INT, names=models.NAME, min_props=1), "maxProperties": 32}
 _CONCURRENCY_VAL = {"anyOf": [_POOL_INT, _POOL_MAP]}
 _INGEST_VAL = {"anyOf": [_enum("upsert", "snapshot"), {"$ref": "#/$defs/Ingest"}]}
+_LOOP_INGEST_VAL = {"anyOf": [{"const": False}, _enum("upsert", "snapshot"), {"$ref": "#/$defs/Ingest"}]}
 _VIEW_NOTE_PAT = r"^(?:concepts|projects|actions)(?:/[^\s/\\]+)*$"
 
 _LOOP_PROPS: dict[str, Any] = {
@@ -119,9 +119,22 @@ _LOOP_PROPS: dict[str, Any] = {
     ),
     "window": {"$ref": "#/$defs/Window"},
     "run": {"$ref": "#/$defs/Argv"},
+    "gate": _desc(
+        {"anyOf": [{"const": False}, {"$ref": "#/$defs/Argv"}]},
+        "Optional pre-run filter command (exit 10 skips run, exit 75 defers, exit 0 passes stdout to run stdin; false opts out of a group default).",
+    ),
+    "gate_timeout": _desc(_DUR_STR, "Max pre-run gate runtime as explicit duration (1s..1h, e.g. 60s).", default="60s"),
+    "network": _desc(
+        _BOOL, "Defer cycle execution while bf watch detects offline connectivity after wake.", default=False
+    ),
+    "home": _desc(
+        _enum("inherit", "isolated"),
+        "Process HOME/XDG profile: 'inherit' (default) or 'isolated' (.bf/state/<loop>/home/).",
+        default="inherit",
+    ),
     "ingest": _desc(
-        _INGEST_VAL,
-        "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?}).",
+        _LOOP_INGEST_VAL,
+        "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?}|false to opt out of a group default).",
     ),
     "emit": _desc(_EVENT_KIND_STR, "Default event kind emitted from stdout JSONL to .bf/state/events.jsonl."),
     "pool": _desc(_NAME_REF, "Named concurrency pool declared under bf.yaml concurrency: (default: 'default')."),
@@ -135,7 +148,11 @@ _LOOP_PROPS: dict[str, Any] = {
 }
 _EMIT_SET = {"type": "object", "required": ["emit"]}
 _IS_DAEMON = {"type": "object", "required": ["mode"], "properties": {"mode": {"const": "daemon"}}}
-_NO_CYCLE = {"properties": dict.fromkeys(("when", "window", "ingest", "timeout", "pool"), False)}
+_NO_CYCLE = {
+    "properties": dict.fromkeys(
+        ("when", "window", "ingest", "timeout", "pool", "gate", "gate_timeout", "network"), False
+    )
+}
 _LOOP_RULES = [{"if": _EMIT_SET, "then": {"not": {"required": ["ingest"]}}}, {"if": _IS_DAEMON, "then": _NO_CYCLE}]
 
 _BRAIN_PROPS: dict[str, Any] = {
@@ -176,8 +193,28 @@ _BRAIN_PROPS: dict[str, Any] = {
     ),
     "concurrency": _desc(
         _CONCURRENCY_VAL,
-        "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, active_hours: '07:00-21:00', env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout).",
+        "Max concurrent cycle loops (1..32) or named integer pools ({default: 4, agents: 2}; declare shared timeout/active_hours/env_from/ingest/window/view defaults under groups:).",
         default=4,
+    ),
+    "groups": _desc(
+        {**_obj(extra={"$ref": "#/$defs/Group"}, names=models.NAME, opt=True), "maxProperties": 64},
+        "Reusable loop profiles inherited by loops declaring group: <name> (per-loop values override).",
+    ),
+    "watch": _obj(
+        {
+            "wake_settle": _desc(
+                _OVERLAP,
+                "Seconds to pause after laptop suspend/wake before retrying network loops (0s..10m).",
+                default="15s",
+            ),
+            "network_probe": _desc(
+                {"$ref": "#/$defs/Argv"},
+                "Optional connectivity probe command run on wake or while offline (exit 0 means online).",
+            ),
+        },
+        min_props=1,
+        opt=True,
+        desc="Optional bf watch wake and connectivity-probe configuration.",
     ),
     "env": _desc(_ENV_MAP, "Shared explicit environment variables for loops (empty string unsets inherited keys)."),
     "loops": _desc(
@@ -226,6 +263,32 @@ _BRAIN_DEFS = {
         title="EventTrigger",
         desc="Event subscription trigger with optional trailing-edge debounce and active-hours window.",
     ),
+    "Group": _obj(
+        {
+            "description": _desc(_str(512), "Short description of this loop profile."),
+            "pool": _desc(_NAME_REF, "Default concurrency pool name declared under concurrency:."),
+            "timeout": _desc(_DUR_STR, "Default cycle timeout (1s..24h, e.g. 5m, 15m)."),
+            "gate": _desc({"$ref": "#/$defs/Argv"}, "Default pre-run filter command inherited by cycle loops."),
+            "gate_timeout": _desc(_DUR_STR, "Default pre-run gate timeout (1s..1h, e.g. 60s)."),
+            "network": _desc(_BOOL, "Default network flag inherited by cycle loops."),
+            "home": _desc(_enum("inherit", "isolated"), "Default HOME/XDG isolation profile inherited by loops."),
+            "active_hours": _desc(
+                _ACTIVE_HOURS_STR,
+                "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this group.",
+            ),
+            "ingest": _desc(
+                _INGEST_VAL,
+                "Default record ingestion setting inherited by cycle loops in this group (override with ingest: false).",
+            ),
+            "window": {"$ref": "#/$defs/Window"},
+            "view": _desc(_NAME_REF, "Default read-only view declared under views: (enforced via BF_VIEW)."),
+            "env": _desc(_ENV_MAP, "Default environment variables merged under loop env:."),
+            "env_from": _desc(_ENV_FROM, "Default host or .env variable names unioned with loop env_from:."),
+        },
+        min_props=1,
+        title="Group",
+        desc="Reusable loop defaults inherited by loops declaring group: <name>.",
+    ),
     "Ingest": _obj(
         {
             "mode": _desc(_enum("upsert", "snapshot"), "Write mode: upsert or snapshot.", default="upsert"),
@@ -241,27 +304,6 @@ _BRAIN_DEFS = {
         desc="Explicit record ingestion settings for memories/<loop>.jsonl.",
     ),
     "Loop": {**_obj(_LOOP_PROPS, title="Loop", desc="One loop entry."), "allOf": _LOOP_RULES},
-    "Pool": _obj(
-        {
-            "workers": _desc(_POOL_INT, "Max concurrent cycle loops in this pool (1..32).", default=4),
-            "timeout": _desc(
-                _DUR_STR,
-                "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
-                default="5m",
-            ),
-            "active_hours": _desc(
-                _ACTIVE_HOURS_STR,
-                "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this pool when a trigger omits active_hours:.",
-            ),
-            "env_from": _desc(
-                _ENV_FROM,
-                "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
-            ),
-        },
-        min_props=1,
-        title="Pool",
-        desc="Named concurrency pool worker cap, default cycle timeout, and/or inherited env_from allowlist.",
-    ),
     "ScheduleTrigger": {
         **_obj(
             {
@@ -326,6 +368,10 @@ _BRAIN_DEFS = {
                         min_props=1,
                     ),
                     "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
+                ),
+                "allow_intents": _desc(
+                    _arr(_EVENT_KIND_STR, max_items=64, unique=True),
+                    "Intent event kinds this read-only view may submit via bf intent propose.",
                 ),
             },
             title="View",

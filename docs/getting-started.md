@@ -31,9 +31,9 @@ Brain: brain  [HEALTHY]
   notes=1  memories=0  loops=0  events=1
 ```
 
-!!! note "If `BF_BRAIN` is already set"
+!!! note "Discovery order with `BF_BRAIN`"
 
-    `bf` checks `BF_BRAIN` before the current directory. Unset `BF_BRAIN` or pass `--brain ~/brain` while trying out a new brain.
+    `bf` checks `--brain`, then the nearest enclosing `bf.yaml`, then `BF_BRAIN`, then `~/brain` (keeping `BF_BRAIN` locked when `BF_VIEW` is active). Running commands inside a brain directory targets that brain automatically.
 
 `bf init` creates the [3x3 layout](index.md#the-3x3-layout), starter note schemas in `schemas/`, a smoke test in `evals/smoke.py`, and the local search cache.
 

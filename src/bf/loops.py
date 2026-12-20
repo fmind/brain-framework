@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from bf import config, cron, events, models, state
+from bf import config, cron, events, models, state, timers
 from bf.config import Config, EventMatch, LoopSpec
 from bf.cron import due_schedules
 from bf.loop_exec import DueItem, execute_one_loop, merge_cursor, record_failure
@@ -376,6 +376,8 @@ def select_due_with_snapshot(
     group: str = "",
 ) -> tuple[list[DueItem], list[dict[str, Any]], DueSnapshot]:
     """Select enabled due/event cycle loops and return the loaded state/event snapshot."""
+    if not dry_run:
+        timers.flush_due(store, now=sched_now)
     loaded_loops, loaded_states, failures, first_disk_seq, latest_disk_seq, _ = _load_due_candidates(
         store, cfg, sched_now, exclude, dry_run=dry_run, now=now
     )
@@ -471,6 +473,8 @@ def next_due_delay(
         store, cfg, now, exclude, snapshot=snapshot, record_errors=False
     )
     soonest = max_wait if min_pause is None else min(max_wait, min_pause)
+    if (timer_wait := timers.next_fire_delay(store, now)) is not None:
+        soonest = min(soonest, timer_wait)
     cached_events: EventsTuple | None = snapshot.events if snapshot is not None else None
     if (
         latest_seq is not None
@@ -721,5 +725,5 @@ def run_loops(
             results.append(run_item(item))
 
     interrupted = bool(stop_event is not None and stop_event.is_set())
-    ok_all = (not interrupted) and all(r["status"] in {"ok", "dry_run", "busy", "skipped"} for r in results)
+    ok_all = (not interrupted) and all(r["status"] in {"ok", "dry_run", "busy", "skipped", "deferred"} for r in results)
     return {"brain": cfg.name, "ok": ok_all, "dry_run": dry_run, "ran": len(results), "results": results}

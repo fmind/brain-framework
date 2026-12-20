@@ -1,4 +1,4 @@
-"""Tests for bf.yaml v22: group, view, exit 10/75 with overdue guard, pool active_hours, and bf review --due."""
+"""Tests for bf.yaml v23: groups, view, exit 10/75 with overdue guard, and bf review --due."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from bf.storage import Store
 
 def _write_brain(root: Path, yaml_body: str) -> Store:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "bf.yaml").write_text(f"version: 22\nname: demo\ntimezone: UTC\n{yaml_body}", encoding="utf-8")
+    (root / "bf.yaml").write_text(f"version: 23\nname: demo\ntimezone: UTC\n{yaml_body}", encoding="utf-8")
     return Store(root)
 
 
@@ -41,14 +41,14 @@ def _run_cli(
 
 
 # ---------------------------------------------------------------------------
-# 1. Format version 22 & CLI help exit codes
+# 1. Format version 23 & CLI help exit codes
 # ---------------------------------------------------------------------------
 
 
-def test_format_version_22_rejects_v21(tmp_path: Path) -> None:
-    assert models.FORMAT == 22
-    (tmp_path / "bf.yaml").write_text("version: 21\nname: old\n", encoding="utf-8")
-    with pytest.raises(models.FormatError, match="version: 22"):
+def test_format_version_23_rejects_v22(tmp_path: Path) -> None:
+    assert models.FORMAT == 23
+    (tmp_path / "bf.yaml").write_text("version: 22\nname: old\n", encoding="utf-8")
+    with pytest.raises(models.FormatError, match="version: 23"):
         config.load(Store(tmp_path))
 
 
@@ -397,38 +397,39 @@ loops:
 
 
 # ---------------------------------------------------------------------------
-# 6. Pool-level active_hours inheritance
+# 6. Group-level active_hours inheritance
 # ---------------------------------------------------------------------------
 
 
-def test_pool_active_hours_inheritance_and_override(tmp_path: Path) -> None:
+def test_group_active_hours_inheritance_and_override(tmp_path: Path) -> None:
     store = _write_brain(
         tmp_path,
         """
 concurrency:
   default: 2
+  sensors: 3
+groups:
   sensors:
-    workers: 3
+    pool: sensors
     active_hours: "07:00-22:00"
   quiet:
-    workers: 1
     active_hours: "08:00-20:00"
 loops:
   inherited:
-    pool: sensors
+    group: sensors
     when:
       - every: 1h
       - event: ping.ev
     run: [python3, -c, "pass"]
   overridden:
-    pool: sensors
+    group: sensors
     when:
       - every: 1h
         active_hours: "09:00-18:00"
       - event: ping.ev
         active_hours: "10:00-17:00"
     run: [python3, -c, "pass"]
-  unpooled:
+  ungrouped:
     when:
       - every: 1h
       - event: ping.ev
@@ -443,34 +444,17 @@ loops:
     assert cfg.loops["inherited"].events[0].active_hours == (7 * 60, 22 * 60)
     assert cfg.loops["overridden"].schedules[0].active_hours == (9 * 60, 18 * 60)
     assert cfg.loops["overridden"].events[0].active_hours == (10 * 60, 17 * 60)
-    assert cfg.loops["unpooled"].schedules[0].active_hours is None
-    assert cfg.loops["unpooled"].events[0].active_hours is None
+    assert cfg.loops["ungrouped"].schedules[0].active_hours is None
+    assert cfg.loops["ungrouped"].events[0].active_hours is None
     assert cfg.loops["daemon-loop"].schedules == ()
 
-    # Pool default applies to default-pool loops when declared as an object
-    store_def = _write_brain(
-        tmp_path / "defpool",
-        """
-concurrency:
-  default:
-    workers: 2
-    active_hours: "07:00-22:00"
-loops:
-  s:
-    when: 1h
-    run: [python3, -c, "pass"]
-""",
-    )
-    assert config.load(store_def).loops["s"].schedules[0].active_hours == (7 * 60, 22 * 60)
-
-    # Invalid active_hours on pool rejected
+    # Invalid active_hours on group rejected
     bad = tmp_path / "bad_ah"
     _write_brain(
         bad,
         """
-concurrency:
+groups:
   sensors:
-    workers: 2
     active_hours: "25:00-26:00"
 loops: {}
 """,
@@ -921,7 +905,7 @@ loops:
 
     # Minimal standalone bf.yaml (no loops/env/brains)
     exp_yaml = (dest / "bf.yaml").read_text(encoding="utf-8")
-    assert "version: 22" in exp_yaml
+    assert "version: 23" in exp_yaml
     assert "TOP_SECRET" not in exp_yaml
     assert "loops:" not in exp_yaml
     assert "brains:" not in exp_yaml

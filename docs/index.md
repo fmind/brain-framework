@@ -56,10 +56,10 @@ Runtime and supporting folders (`memories/`, `logs/`, `.bf/`, optional `schemas/
 
 Memory and loops share the same folder and `bf.yaml`, and either side works on its own:
 
-| Pillar               | Goal                                                                       | Commands                                                                       |
-| :------------------- | :------------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
-| **Memory**           | Write Markdown notes, verify links, search offline, and flag stale facts   | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema`        |
-| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `emit`, `events`, `logs`, `pause`, `resume`, `state` |
+| Pillar               | Goal                                                                       | Commands                                                                               |
+| :------------------- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| **Memory**           | Write Markdown notes, verify links, search offline, and flag stale facts   | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema`                |
+| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `emit`, `events`, `logs`, `pause`, `resume`, `state`, `view` |
 
 ## How it compares
 

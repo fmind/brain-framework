@@ -35,7 +35,7 @@ def test_models_sanitization_json_and_dates() -> None:
     with pytest.raises(Error, match="forbidden control"):
         models.clean_text("bad\x00byte")
 
-    assert models.FORMAT == 22
+    assert models.FORMAT == 23
     assert not models.invisible("plain-ascii")
     assert not models.invisible("éàü")
     assert models.invisible("bidir\u202eattack")
@@ -366,8 +366,12 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
     assert config.inside_brain() is not None
     assert config.load(config.select()).name == "beta"
     monkeypatch.setenv("BF_BRAIN", str(b1))
+    # Enclosing bf.yaml beats ambient BF_BRAIN unless BF_VIEW locks resolution to BF_BRAIN.
+    assert config.load(config.select()).name == "beta"
+    assert config.load(config.select(str(b1))).name == "alpha"
+    monkeypatch.setenv("BF_VIEW", "ops")
     assert config.load(config.select()).name == "alpha"
-    assert config.load(config.select(str(b2))).name == "beta"
+    monkeypatch.delenv("BF_VIEW")
     monkeypatch.chdir(tmp_path)
     assert config.inside_brain() is None
     assert config.load(config.select()).name == "alpha"
@@ -527,7 +531,7 @@ def test_yaml_object_and_brain_selection(tmp_path: Path, monkeypatch: pytest.Mon
         ("timezone: Not/AZone\n", "unknown IANA timezone"),
         ("defaults:\n  timeout: 5m\n", "unknown property 'defaults'"),
         ("templates:\n  s:\n    run: [echo]\n", "unknown property 'templates'"),
-        ("watch:\n  interval: 1s\n", "unknown property 'watch'"),
+        ("watch:\n  interval: 1s\n", "watch: unknown property 'interval'"),
         ("loops:\n  l1:\n    when: 'not a cron'\n    run: [echo]\n", "failed schema rule anyOf"),
         ("loops:\n  l1:\n    when: 60\n    run: [echo]\n", "failed schema rule anyOf"),
         ("loops:\n  l1:\n    on:\n      schedules: 5m\n    run: [echo]\n", "unknown property 'on'"),
@@ -1088,11 +1092,11 @@ def test_concurrency_pools_debounce_and_logs_lock_isolation(tmp_path: Path) -> N
     assert cfg.loops["agent-a"].events == (config.EventMatch(kind="records.ingested", debounce=15),)
     assert cfg.loops["dm"].events == (config.EventMatch(kind="loop.message", source="chat", debounce=5),)
 
-    # Logs use .bf/logs.lock so logging never contends on .bf/write.lock.
+    # Logs use per-loop .bf/locks/log-<loop>.lock so logging never contends on .bf/write.lock.
     log_store = Store(b)
     with writer(log_store, name="write.lock"):
         log_store.append_log("agent-a", b'{"severity":"INFO","message":"no contention"}\n')
-    assert (b / ".bf" / "logs.lock").is_file()
+    assert (b / ".bf" / "locks" / "log-agent-a.lock").is_file()
     assert "no contention" in (b / "logs" / "agent-a.jsonl").read_text()
 
     priv = private_dir(log_store, ".bf", "state")

@@ -676,6 +676,13 @@ OUTLINE_META_KEYS = (
 )
 
 
+def outline_headings_from_body(body: str, parsed_headings: Sequence[ParsedHeading]) -> list[dict[str, Any]]:
+    """Build outline heading dicts (with per-section `lines` and `bytes`) from a Markdown body and parsed headings."""
+    if not parsed_headings:
+        return []
+    return _build_subheadings(_body_lines(body), parsed_headings, range(len(parsed_headings)))
+
+
 def compile_note_outline(
     path: str, data: bytes, *, brain_name: str, sibling_roots: Mapping[str, str] | None = None
 ) -> dict[str, Any]:

@@ -1,7 +1,9 @@
-"""Private loop unit state (`.bf/state/<loop>.json`) and pause/ack/reset/prune administration."""
+"""Private loop unit state (`.bf/state/<loop>.json`), per-loop KV (`.bf/state/<loop>/kv.json`), and pause/reset/prune administration."""
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from datetime import UTC, datetime, timedelta
@@ -11,9 +13,23 @@ from bf import config, models
 from bf.config import Config
 from bf.events import latest_event_seq, state_dir
 from bf.models import Error, InputError, decode, encode, now_utc, parse_iso_utc
-from bf.storage import Store, is_loop_locked, private_dir, try_unlink_loop_lock, writer
+from bf.storage import (
+    Store,
+    is_lock_held,
+    is_loop_locked,
+    private_dir,
+    try_unlink_orphan_lock,
+    valid_memory_sources,
+    writer,
+)
 
 MAX_SUMMARY_BYTES = 4096
+_KV_FILE = "kv.json"
+_KV_TTL_KEY = "__bf_ttl__"
+_RESERVED_STATE_FILES = frozenset({"timers", "intents"})
+_KV_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}\Z")
+_MAX_KV_BYTES = 1 << 20
+_MAX_KV_KEYS = 1000
 _SUMMARY_KEEP_KEYS = (
     "ok",
     "records",
@@ -52,6 +68,7 @@ _UNIT_STR_FIELDS = (
     "last_change",
     "last_scheduled",
     "deferred_since",
+    "first_failed_at",
     "error",
     "paused_until",
 )
@@ -210,27 +227,48 @@ def mark_unit_state(store: Store, name: str, *, default_event_seq: int | None = 
     _update_loop_states(store, (name,), fields, default_event_seq=default_event_seq)
 
 
+def _lock_owner_name(lock_name: str) -> tuple[str, str]:
+    stem = lock_name.removesuffix(".lock")
+    for kind in ("loop", "log", "source", "view"):
+        pfx = f"{kind}-"
+        if stem.startswith(pfx):
+            return kind, stem[len(pfx) :]
+    return "", stem
+
+
 def _lock_loop_name(lock_name: str) -> str:
-    return lock_name.removeprefix("loop-").removesuffix(".lock")
+    return _lock_owner_name(lock_name)[1]
 
 
-def find_orphans(store: Store, known_loops: Collection[str]) -> dict[str, list[str]]:
-    """Return orphaned `.bf/state/<loop>.json` states, `.bf/state/<loop>/` dirs, `.bf/locks/loop-*.lock`, and `logs/<loop>.jsonl`."""
+def find_orphans(
+    store: Store, known_loops: Collection[str], known_sources: Collection[str] = ()
+) -> dict[str, list[str]]:
+    """Return orphaned `.bf/state/<loop>.json`, `.bf/state/<loop>/`, `.bf/locks/{loop,log,source,view}-*.lock`, and `logs/<loop>.jsonl`."""
     states: list[str] = []
     dirs: list[str] = []
     locks: list[str] = []
     logs: list[str] = []
+    src_set = set(known_sources)
     with suppress(FileNotFoundError):
         sub_dirs, top_files = state_dir(store, create=False).subdirs("")
         dirs.extend(d for d in sub_dirs if d not in known_loops)
-        states.extend(p[:-5] for p in top_files if p.endswith(".json") and p[:-5] not in known_loops)
+        states.extend(
+            p[:-5]
+            for p in top_files
+            if p.endswith(".json") and p[:-5] not in known_loops and p[:-5] not in _RESERVED_STATE_FILES
+        )
     with suppress(FileNotFoundError):
         _, lock_files = private_dir(store, ".bf", "locks", create=False).subdirs("")
-        locks.extend(
-            p
-            for p in lock_files
-            if p.startswith("loop-") and p.endswith(".lock") and _lock_loop_name(p) not in known_loops
-        )
+        for lock_name in lock_files:
+            if not lock_name.endswith(".lock"):
+                continue
+            kind, owner = _lock_owner_name(lock_name)
+            if (
+                (kind in {"loop", "log"} and owner not in known_loops)
+                or (kind == "source" and owner not in src_set)
+                or kind == "view"
+            ):
+                locks.append(lock_name)
     with suppress(FileNotFoundError):
         _, log_files = private_dir(store, "logs", create=False).subdirs("")
         logs.extend(p[:-6] for p in log_files if p.endswith(".jsonl") and p[:-6] not in known_loops)
@@ -340,43 +378,171 @@ def show_loop_state(store: Store, name: str, *, now: datetime | None = None) -> 
     return {"ok": True, "brain": cfg.name, "loop": name, "exists": raw is not None, "state": doc}
 
 
-def _ack_result(brain: str, name: str, raw: Mapping[str, Any] | None, *, dry_run: bool) -> dict[str, Any]:
-    prev_dl = max(0, int_field(raw, "dead_lettered")) if raw is not None else 0
-    prev_seq = max(0, int_field(raw, "last_dead_letter_seq")) if raw is not None else 0
+def _check_kv_key(key: str) -> str:
+    cleaned = key.strip()
+    if cleaned == _KV_TTL_KEY or not _KV_KEY_RE.fullmatch(cleaned):
+        raise InputError("KV key must match ^[A-Za-z0-9_.-]{1,128}$ and not be reserved")
+    return cleaned
+
+
+def resolve_kv_loop(store: Store, loop: str = "") -> tuple[Config, str]:
+    """Resolve loop name from explicit `loop` or `BF_LOOP`, verifying it exists in `bf.yaml`."""
+    name = (loop or os.environ.get("BF_LOOP", "")).strip()
+    if not name:
+        raise InputError("pass --loop LOOP or run inside a loop with BF_LOOP set")
+    return _check_known_loop(store, name), name
+
+
+def _read_kv_map(store: Store, loop_name: str) -> tuple[bool, dict[str, Any]]:
+    try:
+        lp_dir = private_dir(store, ".bf", "state", loop_name, create=False)
+        raw = lp_dir.read(_KV_FILE, _MAX_KV_BYTES, private=True)
+    except FileNotFoundError:
+        return False, {}
+    parsed = decode(raw, f".bf/state/{loop_name}/{_KV_FILE}")
+    if not isinstance(parsed, dict):
+        raise Error(f".bf/state/{loop_name}/{_KV_FILE}: expected a JSON object")
+    return True, dict(parsed)
+
+
+def _prune_kv_ttl(data: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    raw_ttl = data.get(_KV_TTL_KEY)
+    ttl_map = (
+        {str(k): str(v) for k, v in raw_ttl.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_ttl, Mapping)
+        else {}
+    )
+    out: dict[str, Any] = {}
+    kept_ttl: dict[str, str] = {}
+    for k, v in data.items():
+        if k == _KV_TTL_KEY:
+            continue
+        exp_raw = ttl_map.get(k)
+        if exp_raw:
+            exp_dt = parse_iso_utc(exp_raw)
+            if exp_dt is not None and exp_dt <= now:
+                continue
+            if exp_dt is not None:
+                kept_ttl[k] = exp_raw
+        out[k] = v
+    if kept_ttl:
+        out[_KV_TTL_KEY] = kept_ttl
+    return out
+
+
+def kv_get(store: Store, loop: str = "", key: str = "", *, now: datetime | None = None) -> dict[str, Any]:
+    """Strictly read-only read of one key (or all keys) from `.bf/state/<loop>/kv.json`, ignoring expired TTL entries."""
+    cfg, lp = resolve_kv_loop(store, loop)
+    exists, raw_data = _read_kv_map(store, lp)
+    instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    pruned = _prune_kv_ttl(raw_data, instant)
+    data = {k: v for k, v in pruned.items() if k != _KV_TTL_KEY}
+    if key:
+        ck = _check_kv_key(key)
+        found = ck in data
+        return {"ok": True, "brain": cfg.name, "loop": lp, "key": ck, "exists": found, "value": data.get(ck)}
+    return {"ok": True, "brain": cfg.name, "loop": lp, "exists": exists, "count": len(data), "items": data}
+
+
+def _next_kv_map(
+    cur: Mapping[str, Any], ck: str, safe_val: Any, ttl_s: int | None, instant: datetime, lp: str
+) -> tuple[dict[str, Any], str]:
+    nxt = _prune_kv_ttl(cur, instant)
+    raw_ttl = nxt.get(_KV_TTL_KEY)
+    ttl_map = dict(raw_ttl) if isinstance(raw_ttl, Mapping) else {}
+    nxt[ck] = safe_val
+    expires_at = ""
+    if ttl_s is not None:
+        expires_at = now_utc(instant + timedelta(seconds=ttl_s))
+        ttl_map[ck] = expires_at
+    else:
+        ttl_map.pop(ck, None)
+    if ttl_map:
+        nxt[_KV_TTL_KEY] = ttl_map
+    else:
+        nxt.pop(_KV_TTL_KEY, None)
+    user_keys = len(nxt) - int(_KV_TTL_KEY in nxt)
+    if user_keys > _MAX_KV_KEYS:
+        raise InputError(f".bf/state/{lp}/{_KV_FILE}: exceeds {_MAX_KV_KEYS} keys")
+    if len(encode(nxt)) > _MAX_KV_BYTES:
+        raise Error(f".bf/state/{lp}/{_KV_FILE}: exceeds {_MAX_KV_BYTES} bytes")
+    return nxt, expires_at
+
+
+def kv_set(
+    store: Store,
+    key: str,
+    value: Any,
+    *,
+    loop: str = "",
+    ttl: str = "",
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Atomically store a sanitized value under `key` in `.bf/state/<loop>/kv.json` (`0600`, confined, optional `--ttl`)."""
+    cfg, lp = resolve_kv_loop(store, loop)
+    ck = _check_kv_key(key)
+    ttl_s = models.as_input(models.parse_duration, ttl, "--ttl", maximum=365 * 86_400) if ttl else None
+    safe_val = models.sanitize_record_strings(value, label="kv")
+    instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    if dry_run:
+        _, cur = _read_kv_map(store, lp)
+        _, expires_at = _next_kv_map(cur, ck, safe_val, ttl_s, instant, lp)
+        return {
+            "ok": True,
+            "brain": cfg.name,
+            "loop": lp,
+            "key": ck,
+            "value": safe_val,
+            **({"expires_at": expires_at} if expires_at else {}),
+            "dry_run": True,
+        }
+    with writer(store):
+        _, cur = _read_kv_map(store, lp)
+        nxt, expires_at = _next_kv_map(cur, ck, safe_val, ttl_s, instant, lp)
+        lp_dir = private_dir(store, ".bf", "state", lp, create=True)
+        lp_dir.write(_KV_FILE, encode(nxt), mode=0o600, durable=True)
     return {
         "ok": True,
-        "brain": brain,
-        "loop": name,
-        "exists": raw is not None,
-        "cleared": prev_dl,
-        "dead_lettered": prev_dl if dry_run else 0,
-        "previous_last_dead_letter_seq": prev_seq,
-        "dry_run": dry_run,
+        "brain": cfg.name,
+        "loop": lp,
+        "key": ck,
+        "value": safe_val,
+        **({"expires_at": expires_at} if expires_at else {}),
+        "dry_run": False,
     }
 
 
-def _needs_dead_letter_clear(raw: Mapping[str, Any]) -> bool:
-    return any(
-        (val := raw.get(key)) is not None and not (type(val) is int and val == 0)
-        for key in ("dead_lettered", "last_dead_letter_seq")
-    )
-
-
-def ack_loop_state(store: Store, name: str, *, dry_run: bool = False, now: datetime | None = None) -> dict[str, Any]:
-    """Acknowledge and clear dead-letter counters in `.bf/state/<loop>.json` without wiping cursor, watermark, or history."""
-    cfg = _check_known_loop(store, name)
-    raw = read_unit_state(store, name)
-    if dry_run or raw is None or not _needs_dead_letter_clear(raw):
-        return _ack_result(cfg.name, name, raw, dry_run=dry_run)
+def kv_delete(
+    store: Store, key: str, *, loop: str = "", dry_run: bool = False, now: datetime | None = None
+) -> dict[str, Any]:
+    """Atomically delete `key` from `.bf/state/<loop>/kv.json` when present."""
+    cfg, lp = resolve_kv_loop(store, loop)
+    ck = _check_kv_key(key)
+    instant = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    if dry_run:
+        _, cur = _read_kv_map(store, lp)
+        pruned = _prune_kv_ttl(cur, instant)
+        return {"ok": True, "brain": cfg.name, "loop": lp, "key": ck, "deleted": ck in pruned, "dry_run": True}
     with writer(store):
-        raw = read_unit_state(store, name)
-        if raw is not None and _needs_dead_letter_clear(raw):
-            save_unit_state(
-                store,
-                {**raw, "name": name, "dead_lettered": 0, "last_dead_letter_seq": 0, "updated": now_utc(now)},
-                locked=True,
-            )
-    return _ack_result(cfg.name, name, raw, dry_run=False)
+        exists, cur = _read_kv_map(store, lp)
+        if not exists:
+            return {"ok": True, "brain": cfg.name, "loop": lp, "key": ck, "deleted": False, "dry_run": False}
+        nxt = _prune_kv_ttl(cur, instant)
+        deleted = ck in nxt
+        if not deleted and nxt == cur:
+            return {"ok": True, "brain": cfg.name, "loop": lp, "key": ck, "deleted": False, "dry_run": False}
+        nxt.pop(ck, None)
+        if isinstance(raw_ttl := nxt.get(_KV_TTL_KEY), Mapping):
+            ttl_map = dict(raw_ttl)
+            ttl_map.pop(ck, None)
+            if ttl_map:
+                nxt[_KV_TTL_KEY] = ttl_map
+            else:
+                nxt.pop(_KV_TTL_KEY, None)
+        lp_dir = private_dir(store, ".bf", "state", lp, create=True)
+        lp_dir.write(_KV_FILE, encode(nxt), mode=0o600, durable=True)
+    return {"ok": True, "brain": cfg.name, "loop": lp, "key": ck, "deleted": deleted, "dry_run": False}
 
 
 def _clear_error_fields(raw: Mapping[str, Any], name: str, *, now_iso: str) -> dict[str, Any]:
@@ -395,6 +561,7 @@ def _clear_error_fields(raw: Mapping[str, Any], name: str, *, now_iso: str) -> d
         "status": next_status,
         "updated": now_iso,
         "deferred_since": "",
+        "first_failed_at": "",
         "error": "",
         "consecutive_failures": 0,
         "schedule_failures": 0,
@@ -456,11 +623,11 @@ def _unlink_orphan_locks(store: Store, lock_names: Sequence[str]) -> tuple[list[
     active_locked: set[str] = set()
     pruned_locks: list[str] = []
     for lock_name in lock_names:
-        lp_name = _lock_loop_name(lock_name)
-        if try_unlink_loop_lock(store, lock_name):
+        kind, owner = _lock_owner_name(lock_name)
+        if try_unlink_orphan_lock(store, lock_name):
             pruned_locks.append(lock_name)
-        elif is_loop_locked(store, lp_name):
-            active_locked.add(lp_name)
+        elif kind in {"loop", "log"} and is_lock_held(store, lock_name):
+            active_locked.add(owner)
     if pruned_locks:
         with suppress(Error, OSError):
             store.sync_dirs([".bf/locks"])
@@ -479,34 +646,36 @@ def _delete_orphan_files(store: Store, pruned: Mapping[str, list[str]]) -> None:
         if pruned["states"] or pruned["dirs"]:
             store.sync_dirs([".bf/state"])
     if pruned["logs"]:
-        with writer(store, name="logs.lock"), suppress(FileNotFoundError):
+        with suppress(FileNotFoundError):
             logs_dir = private_dir(store, "logs", create=False)
             for log_name in pruned["logs"]:
-                with suppress(FileNotFoundError):
+                with writer(store, name=f"log-{log_name}.lock", subdir="locks"), suppress(FileNotFoundError):
                     logs_dir.delete(f"{log_name}.jsonl", durable=False)
+                try_unlink_orphan_lock(store, f"log-{log_name}.lock")
             store.sync_dirs(["logs"])
 
 
+def _known_sources_for_prune(store: Store, cfg: Config) -> set[str]:
+    return set(cfg.sources) | {lp.ingest for lp in cfg.loops.values() if lp.ingest} | set(valid_memory_sources(store))
+
+
 def prune_state(store: Store, *, dry_run: bool = False) -> dict[str, Any]:
-    """Remove orphaned `.bf/state/<loop>.json`, `.bf/state/<loop>/`, unlocked `.bf/locks/loop-*.lock`, and `logs/<loop>.jsonl`."""
+    """Remove orphaned `.bf/state/<loop>.json`, `.bf/state/<loop>/`, unlocked `.bf/locks/{loop,log,source,view}-*.lock`, and `logs/<loop>.jsonl`."""
     cfg = config.load(store)
     if dry_run:
-        orphans = find_orphans(store, set(cfg.loops))
-        names = {
-            *orphans["states"],
-            *orphans["dirs"],
-            *orphans["logs"],
-            *(_lock_loop_name(lk) for lk in orphans["locks"]),
-        }
+        orphans = find_orphans(store, set(cfg.loops), _known_sources_for_prune(store, cfg))
+        loop_names = {*orphans["states"], *orphans["dirs"], *orphans["logs"]}
+        active_loops = {n for n in loop_names if is_loop_locked(store, n)}
+        filtered_locks = [lk for lk in orphans["locks"] if not is_lock_held(store, lk)]
         return {
             "ok": True,
             "brain": cfg.name,
-            "pruned": _exclude_active_orphans(orphans, {n for n in names if is_loop_locked(store, n)}),
+            "pruned": {**_exclude_active_orphans(orphans, active_loops), "locks": filtered_locks},
             "dry_run": True,
         }
     with writer(store):
         cfg = config.load(store)
-        orphans = find_orphans(store, set(cfg.loops))
+        orphans = find_orphans(store, set(cfg.loops), _known_sources_for_prune(store, cfg))
         if not any(orphans.values()):
             return {"ok": True, "brain": cfg.name, "pruned": orphans, "dry_run": False}
         pruned_locks, active_locked = _unlink_orphan_locks(store, orphans["locks"])

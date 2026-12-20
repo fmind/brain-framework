@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import signal
+import socket
+import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from bf import config, engine, loop_exec, loops, models, render, state
+from bf import config, engine, loop_exec, loops, models, proc, render, state
 from bf.config import LoopSpec
 from bf.daemon import DaemonStream
 from bf.loop_exec import DueItem
@@ -33,8 +35,34 @@ from bf.watch_ui import WatchOutput
 _BUSY_COOLDOWN = 5.0
 _LIVE_REFRESH_SECS = 5.0
 _WAKE_JUMP_SECS = 30.0
-_WAKE_SETTLE_SECS = 15.0
 _RECOVERY_COOLDOWN = 300.0
+_NET_CACHE_SECS = 10.0
+_NET_RETRY_SECS = 15.0
+_NET_PROBE_HOSTS = (("1.1.1.1", 53), ("8.8.8.8", 53))
+
+
+def _probe_network_default(store: Store, cfg: config.Config) -> bool:
+    if cfg.watch.network_probe:
+        with suppress(*models.FAILURES):
+            argv, env, _, _ = proc.prepare_unit(
+                store,
+                "watch",
+                cfg.watch.network_probe,
+                "watch-probe",
+                "",
+                base_env=cfg.env,
+                create_state=False,
+            )
+            rc, _, _ = proc.exec_argv(argv, cwd=store.root, env=env, timeout=5)
+            return rc == 0
+        return False
+    for host, port in _NET_PROBE_HOSTS:
+        try:
+            with socket.create_connection((host, port), timeout=2.0):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class _WatchSupervisor:
@@ -46,6 +74,7 @@ class _WatchSupervisor:
         fmt: Literal["auto", "live", "text", "jsonl"],
         stop_event: threading.Event | None,
         color: bool | None,
+        network_check: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
         self.cfg = cfg
@@ -69,6 +98,9 @@ class _WatchSupervisor:
         self.recover_hit = False
         self.recovered_loop: str | None = None
         self.last_recover_mono: float | None = None
+        self.network_check = network_check
+        self.network_offline = False
+        self._net_cache: tuple[float, bool] | None = None
         self.out = WatchOutput(
             store,
             cfg,
@@ -96,9 +128,47 @@ class _WatchSupervisor:
         with self.reconcile_lock:
             return any(d.in_backoff for _, d in self.daemons.values())
 
+    def _is_network_online(self, cur_cfg: config.Config, now_m: float, *, force: bool = False) -> bool:
+        if not force and self._net_cache is not None and (now_m - self._net_cache[0]) < _NET_CACHE_SECS:
+            return self._net_cache[1]
+        online = (
+            bool(self.network_check())
+            if self.network_check is not None
+            else _probe_network_default(self.store, cur_cfg)
+        )
+        self._net_cache = (now_m, online)
+        return online
+
+    def _filter_network_due(
+        self,
+        cur_cfg: config.Config,
+        due_items: list[DueItem],
+        now_m: float,
+        *,
+        check_now: bool,
+    ) -> tuple[list[DueItem], set[str]]:
+        if not any(it.loop.network for it in due_items):
+            return due_items, set()
+        if not (check_now or self.network_offline):
+            return due_items, set()
+        online = self._is_network_online(cur_cfg, now_m, force=check_now)
+        if online:
+            if self.network_offline:
+                self.network_offline = False
+                self._emit_event("watch.network", {"ok": True, "state": "online"})
+                self._wake_daemons()
+            return due_items, set()
+        kept = [it for it in due_items if not it.loop.network]
+        held_names = {it.loop.name for it in due_items if it.loop.network}
+        if not self.network_offline:
+            self.network_offline = True
+            self._emit_event("watch.network", {"ok": False, "state": "offline", "held": len(held_names)})
+        return kept, held_names
+
     def _trigger_signal_recovery(self) -> None:
         with self.flight_lock:
             self.busy_until.clear()
+        self._net_cache = None
         self._wake_daemons()
         self._emit_event("watch.recover", {"ok": True, "reason": "signal"})
 
@@ -348,16 +418,21 @@ class _WatchSupervisor:
             with self.flight_lock:
                 if self.recovered_loop == recovered_by:
                     self.recovered_loop = None
+        due_items, held_net_names = self._filter_network_due(
+            cur_cfg, due_items, now_m, check_now=(wake_retry or first or self.network_offline)
+        )
         for pf in pre_fails:
             self._emit_event("watch.loop", {**pf, "ok": False})
         busy_after, rate_limited, rl_msgs, pool_skipped = self._submit_due_items(cur_cfg, due_items)
         if self.wake_retry_names:
-            self.wake_retry_names &= pool_skipped | busy
+            self.wake_retry_names &= pool_skipped | busy | held_net_names
         for rl_name in rl_msgs:
             self._emit_event(
                 "watch.error", {"ok": False, "loop": rl_name, "error": "event rate limit reached; pausing triggers"}
             )
         nxt = next_due_delay(self.store, cur_cfg, datetime.now(UTC), exclude=busy_after, snapshot=due_snap)
+        if held_net_names:
+            nxt = min(nxt, _NET_RETRY_SECS)
         if soonest_busy is not None:
             nxt = min(nxt, max(0.5, soonest_busy))
         if (rl_wait := self.rate_limiter.next_delay(rate_limited)) is not None:
@@ -387,14 +462,16 @@ class _WatchSupervisor:
         jump = (now_wall - last_wall) - (now_mono - last_mono)
         if self.stop_ev.is_set() or jump < _WAKE_JUMP_SECS:
             return False, now_wall, now_mono
+        settle_s = self.cfg.watch.wake_settle
         self._emit_event(
             "watch.wake",
-            {"ok": True, "slept_seconds": round(jump, 1), "settle_seconds": _WAKE_SETTLE_SECS},
+            {"ok": True, "slept_seconds": round(jump, 1), "settle_seconds": settle_s},
         )
         with self.flight_lock:
             self.busy_until.clear()
+        self._net_cache = None
         self._wake_daemons()
-        if _WAKE_SETTLE_SECS > 0 and self.stop_ev.wait(_WAKE_SETTLE_SECS):
+        if settle_s > 0 and self.stop_ev.wait(settle_s):
             return False, time.time(), time.monotonic()
         return True, time.time(), time.monotonic()
 
@@ -443,7 +520,20 @@ class _WatchSupervisor:
                 next_wake, last_wall, last_mono = self._wait_after_tick(wait_secs, last_wall, last_mono)
                 wake_retry = wake_retry or next_wake
 
-    def _shutdown(self, tick_thread: threading.Thread | None, files_thread: threading.Thread | None) -> None:
+    def _can_run_tui(self) -> bool:
+        if not self.out.use_alt or self.stop_ev.is_set() or threading.current_thread() is not threading.main_thread():
+            return False
+        stdin = sys.stdin
+        if stdin is None or getattr(stdin, "closed", False):
+            return False
+        try:
+            return bool(stdin.isatty() and callable(getattr(sys.stdout, "fileno", None)) and sys.stdout.fileno() >= 0)
+        except (OSError, ValueError):
+            return False
+
+    def _shutdown(
+        self, tick_thread: threading.Thread | None, files_thread: threading.Thread | None, *, tui_active: bool = False
+    ) -> None:
         try:
             with self.flight_lock:
                 pool, self.pool = self.pool, None
@@ -465,7 +555,7 @@ class _WatchSupervisor:
             if files_thread is not None and files_thread.is_alive():
                 files_thread.join(timeout=2)
         finally:
-            if self.out.use_alt:
+            if self.out.use_alt and not tui_active:
                 self.out.write_out(render.ALT_EXIT)
         self.out.paint_stopped(self.cfg.name)
 
@@ -480,10 +570,12 @@ class _WatchSupervisor:
             self.recover_hit = True
 
         usr1_sig = getattr(signal, "SIGUSR1", None)
+        tui_active = self._can_run_tui()
         with models.signal_guard(signal.SIGTERM, _on_term_sig), models.signal_guard(usr1_sig, _on_recover_sig):
             try:
                 self.pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="bf-worker")
-                self.out.paint_startup(self.cfg)
+                if not tui_active:
+                    self.out.paint_startup(self.cfg)
                 init_snap = scan_watch_snapshot(
                     self.store,
                     self.pause_cache.watched_state_names(self.cfg),
@@ -496,24 +588,35 @@ class _WatchSupervisor:
                 files_thread.start()
                 tick_thread = threading.Thread(target=self.run_ticks, name="bf-tick", daemon=True)
                 tick_thread.start()
-                last_paint = time.monotonic()
-                while not self.stop_ev.is_set() and not self.term_hit:
-                    if self.recover_hit:
-                        self.wake_event.set()
-                    if self.out.use_live:
-                        self.render_dirty.wait(timeout=0.2)
-                        if self.stop_ev.is_set() or self.term_hit:
-                            break
+                if tui_active:
+                    from bf import tui
+
+                    tui.run_watch_ui(
+                        [self.store],
+                        no_color=not self.out.use_color,
+                        should_stop=lambda: self.stop_ev.is_set() or self.term_hit,
+                        dirty_event=self.render_dirty,
+                        on_quit=self._stop_all,
+                    )
+                else:
+                    last_paint = time.monotonic()
+                    while not self.stop_ev.is_set() and not self.term_hit:
                         if self.recover_hit:
                             self.wake_event.set()
-                        if self.render_dirty.is_set() or (time.monotonic() - last_paint) >= _LIVE_REFRESH_SECS:
-                            self.render_dirty.clear()
-                            self.out.paint_live(self.cfg)
-                            last_paint = time.monotonic()
-                    else:
-                        self.stop_ev.wait(0.2)
+                        if self.out.use_live:
+                            self.render_dirty.wait(timeout=0.2)
+                            if self.stop_ev.is_set() or self.term_hit:
+                                break
+                            if self.recover_hit:
+                                self.wake_event.set()
+                            if self.render_dirty.is_set() or (time.monotonic() - last_paint) >= _LIVE_REFRESH_SECS:
+                                self.render_dirty.clear()
+                                self.out.paint_live(self.cfg)
+                                last_paint = time.monotonic()
+                        else:
+                            self.stop_ev.wait(0.2)
             finally:
-                self._shutdown(tick_thread, files_thread)
+                self._shutdown(tick_thread, files_thread, tui_active=tui_active)
         self.out.last_summary["exit_code"] = 143 if self.term_hit else 0
         return self.out.last_summary
 
@@ -524,9 +627,12 @@ def serve(
     fmt: Literal["auto", "live", "text", "jsonl"] = "auto",
     stop_event: threading.Event | None = None,
     color: bool | None = None,
+    network_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Supervise notes, events, daemon loops, and concurrent cycle loops (`live`, `text`, or `jsonl`)."""
     cfg = config.load(store)
     busy = "another bf watch is already running for this brain; stop it before starting a new one"
     with writer(store, wait=0.0, busy=busy, name="watch.lock"):
-        return _WatchSupervisor(store, cfg, fmt=fmt, stop_event=stop_event, color=color).run()
+        return _WatchSupervisor(
+            store, cfg, fmt=fmt, stop_event=stop_event, color=color, network_check=network_check
+        ).run()

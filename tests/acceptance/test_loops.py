@@ -153,47 +153,36 @@ class TestLogInspection:
         assert tree_snapshot(fresh_brain) == before_logs
 
 
-@allure.story("Non-destructive error and dead-letter clearing")
+@allure.story("Per-loop KV state and non-destructive error clearing")
 class TestNonDestructiveStateClearing:
-    @allure.title("Acknowledging dead letters clears dead-letter counters while preserving history")
-    def test_ack_dead_letters_preserves_history(self, bf_cli: BfCli, fresh_brain: Path) -> None:
-        """`bf state ack` MUST reset `dead_lettered` and `last_dead_letter_seq` atomically (`0600`) without wiping history."""
+    @allure.title("Per-loop KV store persists JSON values atomically with private permissions")
+    def test_state_kv_round_trip_and_isolation(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`bf state kv` MUST store `0600` JSON under `.bf/state/<loop>/kv.json`, keep dry-run side-effect-free, and delete cleanly."""
         write_bf_yaml(fresh_brain, f"loops:\n  worker:\n    run: {py_run('pass')}\n")
-        state_path = write_state(
-            fresh_brain,
-            "worker",
-            {
-                "name": "worker",
-                "status": "ok",
-                "event_seq": 55,
-                "dead_lettered": 2,
-                "last_dead_letter_seq": 42,
-                "last_success": "2026-11-15T10:00:00Z",
-                "schedule_last": {"1h": "2026-11-15T10:00:00Z"},
-                "runs": 10,
-                "failures": 2,
-                "paused": True,
-            },
-        )
 
-        with allure.step("Dry-run ack leaves disk untouched"):
+        with allure.step("Dry-run kv set writes nothing"):
             before = tree_snapshot(fresh_brain)
-            bf_cli.ok("state", "ack", "worker", "--dry-run", brain=fresh_brain)
+            dry = bf_cli.ok_json(
+                "state", "kv", "set", "--loop", "worker", "cursor", "42", "--json", "--dry-run", brain=fresh_brain
+            )
+            assert (dry["dry_run"], dry["value"]) == (True, 42)
             assert tree_snapshot(fresh_brain) == before
 
-        with allure.step("Apply bf state ack worker"):
-            bf_cli.ok("state", "ack", "worker", brain=fresh_brain)
+        with allure.step("Persist, read, and delete key"):
+            bf_cli.ok("state", "kv", "set", "--loop", "worker", "cursor", "42", "--json", brain=fresh_brain)
+            kv_path = fresh_brain / ".bf" / "state" / "worker" / "kv.json"
+            assert stat.S_IMODE(kv_path.lstat().st_mode) == 0o600
+            got = bf_cli.ok_json("state", "kv", "get", "--loop", "worker", "cursor", brain=fresh_brain)
+            assert (got["exists"], got["value"]) == (True, 42)
+            assert (
+                bf_cli.ok_json("state", "kv", "del", "--loop", "worker", "cursor", brain=fresh_brain)["deleted"] is True
+            )
+            assert (
+                bf_cli.ok_json("state", "kv", "get", "--loop", "worker", "cursor", brain=fresh_brain)["exists"] is False
+            )
 
-        assert stat.S_IMODE(state_path.lstat().st_mode) == 0o600
-        after = json.loads(state_path.read_text(encoding="utf-8"))
-        assert (after["dead_lettered"], after["last_dead_letter_seq"], after["event_seq"]) == (0, 0, 55)
-        assert (after["last_success"], after["schedule_last"], after["runs"], after["failures"], after["paused"]) == (
-            "2026-11-15T10:00:00Z",
-            {"1h": "2026-11-15T10:00:00Z"},
-            10,
-            2,
-            True,
-        )
+        with allure.step("Removed bf state ack exits 2"):
+            assert bf_cli.run("state", "ack", "worker", brain=fresh_brain).returncode == 2
 
     @allure.title("Resetting errors recovers loop status while preserving cursor and watermarks")
     def test_reset_errors_preserves_cursor_and_watermarks(self, bf_cli: BfCli, fresh_brain: Path) -> None:
@@ -365,20 +354,22 @@ class TestGroupsViewsAndExitCodes:
         assert skip_res["results"][0]["status"] == "skipped"
 
         defer_run = bf_cli.run("run", "defer-it", brain=fresh_brain)
-        assert defer_run.returncode == 1
-        assert json.loads(defer_run.stdout)["results"][0]["status"] == "deferred"
+        assert defer_run.returncode == 0
+        defer_doc = json.loads(defer_run.stdout)
+        assert defer_doc["ok"] is True
+        assert defer_doc["results"][0]["status"] == "deferred"
         st_res = bf_cli.ok_json("status", "--loops", brain=fresh_brain)
         assert st_res["ok"] is True
         assert st_res["attention"] == []
         assert st_res["loops"]["defer-it"]["status"] == "deferred"
 
-    @allure.title("Pool-level active_hours applies to member loops and allows trigger override")
-    def test_pool_active_hours_inheritance(self, bf_cli: BfCli, fresh_brain: Path) -> None:
-        """`concurrency.<pool>.active_hours` MUST validate cleanly and defer or override as declared."""
+    @allure.title("Group-level active_hours applies to member loops and allows trigger override")
+    def test_group_active_hours_inheritance(self, bf_cli: BfCli, fresh_brain: Path) -> None:
+        """`groups.<name>.active_hours` MUST validate cleanly and defer or override as declared."""
         write_bf_yaml(
             fresh_brain,
-            "concurrency:\n  sensors:\n    workers: 2\n    active_hours: '07:00-22:00'\n"
-            f"loops:\n  s1:\n    pool: sensors\n    when: 1h\n    run: {py_run('pass')}\n",
+            "groups:\n  sensors:\n    active_hours: '07:00-22:00'\n"
+            f"loops:\n  s1:\n    group: sensors\n    when: 1h\n    run: {py_run('pass')}\n",
         )
         assert bf_cli.ok_json("check", "--only", "config", brain=fresh_brain)["ok"] is True
 

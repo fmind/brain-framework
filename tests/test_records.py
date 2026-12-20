@@ -1390,7 +1390,8 @@ def test_per_source_ingest_lock_forgotten_prefix_and_fast_batch_insert(
             pass
         res_beta = records.ingest(st, "beta", b'[{"id":"b1","title":"Beta Record"}]')
         assert res_beta["added"] == 1
-    assert state.find_orphans(st, set())["locks"] == []
+    assert state.find_orphans(st, set(), known_sources={"alpha", "beta", "items"})["locks"] == []
+    assert "source-alpha.lock" in state.find_orphans(st, set(), known_sources={"beta", "items"})["locks"]
 
     st_pre = st.stat("memories/beta.jsonl")
     pre_sig = (st_pre.st_mtime_ns, st_pre.st_size, st_pre.st_ino)

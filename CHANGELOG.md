@@ -2,6 +2,43 @@
 
 All notable changes to Brain Framework (formerly FKF) are documented here. This project follows [Semantic Versioning](https://semver.org/) from its first public release.
 
+## [v40.0.0](https://github.com/fmind/brain-framework/releases/tag/v40.0.0) - 2026-12-20
+
+Security, durability, token-efficiency, and config-simplification major release introducing reusable `groups:` loop profiles, `bf state kv`, AST-backed `bf view export`, self-healing durable logs, multi-term section anchor scoring, and `--match -C/--context` (bumping `bf.yaml` to `version: 23` for breaking config changes; future additive keys stay on `23`).
+
+### Breaking changes
+
+- **`bf.yaml` `version: 23` (breaking-only policy going forward)**: bump `version: 22` to `version: 23`; future additive keys stay on `23`.
+- **Brain discovery precedence changed**: `bf` now resolves `--brain PATH` -> nearest enclosing `bf.yaml` -> `BF_BRAIN` -> `~/brain` so working inside a brain always targets that brain even when `BF_BRAIN` is exported globally (when `BF_VIEW` is active alongside `BF_BRAIN`, resolution stays locked to `BF_BRAIN` fail-closed).
+- **Reusable `groups.<name>:` replace `concurrency.<pool>` objects**: `concurrency:` accepts plain integers (`1..32`) or `{pool: workers}` maps again; move shared `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, and `env_from` defaults under top-level `groups:` (loops opt out of group `ingest:` with `ingest: false`).
+- **Removed `bf state ack`**: use `bf state reset <loop> --errors` to clear failure, backoff, lag, and dead-letter state.
+- **Fail-closed live `--view` with `exclude_attrs`**: views declaring `exclude_attrs` are rejected for live `--view`, `BF_VIEW`, `loops.<name>.view`, and `groups.<name>.view`; export them with `bf view export <VIEW> <DEST>`.
+- **`dead_lettered > 0` promoted to `attention`**: `bf status` reports loops with unacknowledged `dead_lettered` counts in `attention` and `problems` (`ok: false`).
+
+### Added
+
+- **One-shot durable timers (`bf emit --at/--in/--id`, `bf timers list|cancel`)**: schedule delayed events in private `0600` `.bf/state/timers.json` (excluded from `bf state prune`), flushed automatically by `bf watch` / `bf run --due` and waking subscribers on schedule.
+- **Declarative `gate:` / `gate_timeout:` and `BF_CHANGED_REFS`**: run a lightweight pre-check command (inheritable from `groups.<name>:`, opt out with `gate: false`) before `run:`: exit `10` skips silently, exit `75` defers, exit `0` pipes stdout (or original stdin) into `run:`; `records.ingested` event runs also receive bounded `BF_CHANGED_REFS` JSON.
+- **SHA-256-sealed action intents (`bf intent propose|list|show|approve|reject|prune`)**: queue approval-gated actions in `0600` `.bf/state/intents.json` with optional `views.<name>.allow_intents` (permitting only `bf intent propose` for listed kinds under an active `BF_VIEW`), `--sha256` prefix verification, `--dedupe-key`, expiry, and optional `--at`/`--in` scheduled `intent.approved` timers.
+- **KV TTL (`bf state kv set --ttl`)**: expire private loop KV entries automatically on read (read-only) and prune lazily on subsequent writes/deletes; reserves `__bf_ttl__`.
+- **Network-aware wake grace (`watch: {wake_settle, network_probe}` and `network: true`)**: hold network-dependent loops/groups while offline, preserve wake retries until reconnect, emit `watch.network` offline/online transitions, and configure wake settle time or a custom probe command in `bf.yaml`.
+- **Isolated loop home (`home: inherit|isolated`)**: create private `0700` `.bf/state/<loop>/home/{.config,.cache,.local/share,.local/state}` directories, repoint `HOME`/`XDG_*`, and strip `XDG_RUNTIME_DIR`.
+- **Token-lean CLI defaults & `bf read --budget N`**: `bf status --loops -f text` prints compact `runs`/`skips`/duration metrics for healthy loops (pass `-v/--verbose` for descriptions); `bf logs --since DURATION_OR_ISO` filters recent entries; `bf events` hides `notes.built` by default in the CLI (override with `--kind`, `--exclude-kind`, or `--all-kinds`); `bf read --budget N -f text` allocates bytes fairly across batch targets in two passes.
+- **Per-loop key-value state (`bf state kv <get|set|del>`)**: atomic `0600` JSON store at `.bf/state/<loop>/kv.json` (`--loop` or `BF_LOOP`, `--json`, stdin `-`, `-f json|text|raw`, `--dry-run`).
+- **Section-level query scoring (`bf query`)**: rank `level >= 2` sections by distinct matched query terms and exact phrase, return `section_bytes` (shown as `~size` on anchored `-f text` hits), and include up to 2 secondary `anchors` (`(+#sec2, #sec3)`).
+- **Adjacent match context (`bf read --match QUERY -C/--context N`)**: include up to `N` (`0..20`) adjacent body blocks before and after each match within the same heading section.
+- **Record outline headings (`bf read <source>:<id> --outline`)**: extract Markdown headings and open tasks when a memory record's `text` contains Markdown headings.
+- **First failure timestamp (`first_failed_at`)**: persisted across consecutive failures until success, skip, or `bf state reset --errors`, and exposed in `bf state show` and `bf status`.
+
+### Fixed
+
+- **Faster startup, `logs --errors`, and indexed `O_APPEND` fast path**: lazy PEP 562 `bf.__version__` avoids loading `importlib.metadata` on `import bf.cli`, `bf logs --errors` ignores `loop.skipped`/`loop.deferred` and exit codes `10`/`75`, and pure-add `records.ingest` upserts append directly via `O_APPEND` (sorted by ID) without rewriting existing bytes when the SQLite `sources` signature matches and zero refs collide.
+- **Hardened `bf view export` (`views.py`)**: reject `..` before ancestor checks, lock by destination digest via `storage.writer`, stage into a sibling `0700` dir using `O_NOFOLLOW` writes (`0700` created intermediate parents), scrub YAML frontmatter/ATX/Setext/multi-line paragraphs/nested list subtrees/continuation attrs/list & class tokens via CommonMark AST, stream JSONL up to `256 MiB` failing closed on corrupt lines, preserve `search: exclude`, abort on `engine.build` error or `index_warning`, and swap atomically with rollback.
+- **Linear-time Markdown link scanning (`reader_filter.py`)**: replace quadratic bracket/paren/backtick/ref-link scanning with `O(N)` precomputed line indexes.
+- **Durable self-healing logs (`storage.py`, `verify_fs.py`)**: heal NUL-byte and truncated JSONL tails before append, compact valid JSONL lines durably with per-loop `log-<loop>.lock` locking, drop first-append `2 MiB` read overhead, and warn on corrupt tails in `bf check`.
+- **Exit `75` consistency & config/orphan cleanup**: include `deferred` in `bf run --due` `ok` check, render `deferred overdue` with error detail in `render.py`, cache `bf.yaml` up to `1 MiB` by `(len, sha256)`, prune unlocked orphaned `source-*.lock`/`log-*.lock`/`view-*.lock` files, and remove dead `brain_name` params from `refs.strip_local_uri`/`link_match_targets`.
+- **Docs & test coverage**: sync `docs/` (`index.md`, `security.md`, `reference.md`, `loops.md`, `retrieval.md`, `operations.md`) and `skills/bf/`, and expand branch coverage across `markdown.py` and `render_read.py`.
+
 ## [v39.0.0](https://github.com/fmind/brain-framework/releases/tag/v39.0.0) - 2026-12-20
 
 Lean `bf.yaml` `version: 22` release adding loop groups, declarative loop views, pool-level `active_hours:` inheritance, exit codes `10` (`skipped`) and `75` (`deferred` with prolonged overdue guard), and `bf review --due [WINDOW]`.

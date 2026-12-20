@@ -269,6 +269,7 @@ def test_loops_schedules_events_where_convention_daemons_emit_and_timeout(tmp_pa
         "reason": "failed",
         "status": "failed",
         "consecutive_failures": 1,
+        "first_failed_at": models.now_utc(t1),
         "error": "exit code 2",
     } in st_fail["attention"]
 

@@ -1,18 +1,21 @@
-"""bf.yaml v22 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
+"""bf.yaml v23 validation, `.env` loading, loop resolution, script confinement, and brain discovery."""
 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import posixpath
 import re
 import shutil
 import stat
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from functools import cache, lru_cache
+from functools import cache
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
@@ -365,6 +368,10 @@ class LoopSpec:
     pool: str = "default"
     group: str = ""
     view: str = ""
+    gate: tuple[str, ...] = ()
+    gate_timeout: int = 60
+    network: bool = False
+    home: Literal["inherit", "isolated"] = "inherit"
 
 
 def _check_tz(tz: str, label: str) -> str:
@@ -507,30 +514,141 @@ def _parse_run(raw_run: object, label: str) -> tuple[str, ...]:
     return run
 
 
+@dataclass(frozen=True, slots=True)
+class GroupSpec:
+    name: str
+    description: str = ""
+    pool: str = ""
+    timeout: int | None = None
+    gate: tuple[str, ...] = ()
+    gate_timeout: int | None = None
+    network: bool | None = None
+    home: Literal["inherit", "isolated"] | None = None
+    active_hours: tuple[int, int] | None = None
+    ingest_raw: object = None
+    backfill: int | None = None
+    overlap: int | None = None
+    view: str = ""
+    env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
+    env_from: tuple[str, ...] = ()
+
+
+def _parse_groups(raw_groups: object) -> dict[str, GroupSpec]:
+    if not isinstance(raw_groups, dict):
+        return {}
+    out: dict[str, GroupSpec] = {}
+    for raw_name, raw_val in raw_groups.items():
+        name = str(raw_name)
+        label = f"bf.yaml groups.{name}"
+        spec = raw_val if isinstance(raw_val, dict) else {}
+        win = rw if isinstance(rw := spec.get("window"), dict) else {}
+        timeout_s = (
+            models.parse_duration(spec["timeout"], f"{label}.timeout", maximum=86_400)
+            if "timeout" in spec and spec["timeout"] is not None
+            else None
+        )
+        gate_t_s = (
+            models.parse_duration(spec["gate_timeout"], f"{label}.gate_timeout", maximum=3600)
+            if "gate_timeout" in spec and spec["gate_timeout"] is not None
+            else None
+        )
+        grp_home: Literal["inherit", "isolated"] | None = (
+            ("isolated" if spec["home"] == "isolated" else "inherit") if "home" in spec else None
+        )
+        grp_net = bool(spec["network"]) if "network" in spec else None
+        bf_s = models.parse_duration(win["backfill"], f"{label}.window.backfill") if "backfill" in win else None
+        ov_s = (
+            models.parse_duration(win["overlap"], f"{label}.window.overlap", allow_zero=True)
+            if "overlap" in win
+            else None
+        )
+        out[name] = GroupSpec(
+            name=name,
+            description=models.clean_text(str(spec.get("description") or ""), f"{label}.description"),
+            pool=str(spec.get("pool") or ""),
+            timeout=timeout_s,
+            gate=_parse_run(spec.get("gate"), label) if "gate" in spec else (),
+            gate_timeout=gate_t_s,
+            network=grp_net,
+            home=grp_home,
+            active_hours=_parse_active_hours(spec.get("active_hours"), f"{label}.active_hours"),
+            ingest_raw=spec.get("ingest"),
+            backfill=bf_s,
+            overlap=ov_s,
+            view=str(spec.get("view") or ""),
+            env=MappingProxyType(_parse_env_map(spec.get("env"), f"{label}.env")),
+            env_from=_parse_env_from(spec.get("env_from"), f"{label}.env_from"),
+        )
+    return out
+
+
 def _parse_loop(
     name: str,
     raw: Mapping[str, object],
     *,
-    pool_timeouts: Mapping[str, int] = _EMPTY_MAP,
-    pool_env_from: Mapping[str, tuple[str, ...]] = _EMPTY_MAP,
-    pool_active_hours: Mapping[str, tuple[int, int]] = _EMPTY_MAP,
+    groups: Mapping[str, GroupSpec] = _EMPTY_MAP,
 ) -> LoopSpec:
     label = f"bf.yaml loops.{name}"
     loop_mode: Literal["cycle", "daemon"] = "daemon" if raw.get("mode") == "daemon" else "cycle"
-    explicit_pool = str(raw.get("pool") or "")
-    pool_name = explicit_pool or "default"
-    default_active = pool_active_hours.get(pool_name) if loop_mode != "daemon" else None
+    group_name = str(raw.get("group") or "")
+    grp = groups.get(group_name) if group_name else None
+    is_cycle = loop_mode != "daemon"
+
+    pool_name = str(raw.get("pool") or "") or (grp.pool if (is_cycle and grp and grp.pool) else "default")
+    default_active = grp.active_hours if (is_cycle and grp) else None
     schedules, events_list = _parse_when(raw.get("when"), f"{label}.when", default_active_hours=default_active)
-    ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
+
+    if "ingest" in raw:
+        ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(raw.get("ingest"), name, label)
+    elif is_cycle and not raw.get("emit") and grp is not None and grp.ingest_raw:
+        ingest, ingest_mode, schema_name, search_exclude = _parse_ingest(
+            grp.ingest_raw, name, f"bf.yaml groups.{group_name}"
+        )
+    else:
+        ingest, ingest_mode, schema_name, search_exclude = "", "upsert", "", False
+
     own_win = rw if isinstance(rw := raw.get("window"), dict) else {}
-    default_timeout = pool_timeouts.get(pool_name, pool_timeouts.get("default", 300))
+    backfill_s = (
+        models.parse_duration(own_win["backfill"], f"{label}.window.backfill")
+        if "backfill" in own_win
+        else (grp.backfill if (is_cycle and grp and grp.backfill is not None) else 86_400)
+    )
+    overlap_s = (
+        models.parse_duration(own_win["overlap"], f"{label}.window.overlap", allow_zero=True)
+        if "overlap" in own_win
+        else (grp.overlap if (is_cycle and grp and grp.overlap is not None) else 0)
+    )
+    default_timeout = grp.timeout if (is_cycle and grp and grp.timeout is not None) else 300
     timeout_s = (
         models.parse_duration(raw["timeout"], f"{label}.timeout", maximum=86_400)
         if "timeout" in raw and raw["timeout"] is not None
         else default_timeout
     )
-    inherited_env = pool_env_from.get(explicit_pool, ()) if (loop_mode != "daemon" and explicit_pool) else ()
+    merged_env = {**(grp.env if grp else {}), **_parse_env_map(raw.get("env"), f"{label}.env")}
     own_env_from = _parse_env_from(raw.get("env_from"), f"{label}.env_from")
+    merged_env_from = tuple(dict.fromkeys((*(grp.env_from if grp else ()), *own_env_from)))
+    eff_view = str(raw.get("view") or "") or (grp.view if grp else "")
+    if "gate" in raw:
+        raw_gate = raw.get("gate")
+        eff_gate: tuple[str, ...] = () if (raw_gate is False or not raw_gate) else _parse_run(raw_gate, label)
+    else:
+        eff_gate = grp.gate if (is_cycle and grp) else ()
+    default_gate_timeout = grp.gate_timeout if (is_cycle and grp and grp.gate_timeout is not None) else 60
+    eff_gate_timeout = (
+        models.parse_duration(raw["gate_timeout"], f"{label}.gate_timeout", maximum=3600)
+        if "gate_timeout" in raw and raw["gate_timeout"] is not None
+        else default_gate_timeout
+    )
+    eff_network = (
+        bool(raw["network"])
+        if "network" in raw
+        else (bool(grp.network) if (is_cycle and grp and grp.network is not None) else False)
+    )
+    eff_home: Literal["inherit", "isolated"] = (
+        ("isolated" if raw["home"] == "isolated" else "inherit")
+        if "home" in raw
+        else (grp.home if (grp and grp.home is not None) else "inherit")
+    )
     return LoopSpec(
         name=name,
         run=_parse_run(raw.get("run"), label),
@@ -543,15 +661,19 @@ def _parse_loop(
         emit=str(raw.get("emit") or ""),
         schedules=schedules,
         events=events_list,
-        backfill=models.parse_duration(own_win.get("backfill", "1d"), f"{label}.window.backfill"),
-        overlap=models.parse_duration(own_win.get("overlap", "0s"), f"{label}.window.overlap", allow_zero=True),
+        backfill=backfill_s,
+        overlap=overlap_s,
         timeout=timeout_s,
         enabled=bool(raw.get("enabled", True)),
-        env=MappingProxyType(_parse_env_map(raw.get("env"), f"{label}.env")),
-        env_from=tuple(dict.fromkeys((*inherited_env, *own_env_from))),
+        env=MappingProxyType(merged_env),
+        env_from=merged_env_from,
         pool=pool_name,
-        group=str(raw.get("group") or ""),
-        view=str(raw.get("view") or ""),
+        group=group_name,
+        view=eff_view,
+        gate=eff_gate,
+        gate_timeout=eff_gate_timeout,
+        network=eff_network,
+        home=eff_home,
     )
 
 
@@ -567,33 +689,12 @@ def resolve_loop(store: Store, loop: LoopSpec) -> tuple[tuple[str, ...], str, Li
     return argv, loop.ingest, loop.ingest_mode, (loop.schema_name or loop.ingest) if loop.ingest else "", loop.timeout
 
 
-def _parse_concurrency(
-    raw: object,
-) -> tuple[int, dict[str, int], dict[str, int], dict[str, tuple[str, ...]], dict[str, tuple[int, int]]]:
+def _parse_concurrency(raw: object) -> tuple[int, dict[str, int]]:
     if isinstance(raw, dict):
-        pools: dict[str, int] = {}
-        timeouts: dict[str, int] = {}
-        env_from: dict[str, tuple[str, ...]] = {}
-        active_hours: dict[str, tuple[int, int]] = {}
-        for raw_k, raw_v in raw.items():
-            key = str(raw_k)
-            if isinstance(raw_v, dict):
-                pools[key] = int(raw_v["workers"]) if "workers" in raw_v else 4
-                if "timeout" in raw_v:
-                    timeouts[key] = models.parse_duration(
-                        raw_v["timeout"], f"bf.yaml concurrency.{key}.timeout", maximum=86_400
-                    )
-                if "active_hours" in raw_v and (
-                    parsed_ah := _parse_active_hours(raw_v["active_hours"], f"bf.yaml concurrency.{key}.active_hours")
-                ):
-                    active_hours[key] = parsed_ah
-                if "env_from" in raw_v:
-                    env_from[key] = _parse_env_from(raw_v["env_from"], f"bf.yaml concurrency.{key}.env_from")
-            else:
-                pools[key] = int(raw_v)
+        pools = {str(k): int(v) for k, v in raw.items()}
         default_cap = pools.get("default", 4)
-        return default_cap, {"default": default_cap, **pools}, timeouts, env_from, active_hours
-    return (raw if type(raw) is int else 4), {}, {}, {}, {}
+        return default_cap, {"default": default_cap, **pools}
+    return (raw if type(raw) is int else 4), {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,6 +712,7 @@ class ViewSpec:
     notes: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()
     exclude_attrs: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _EMPTY_MAP)
+    allow_intents: tuple[str, ...] = ()
 
     def allows_note(self, ref: str) -> bool:
         """Return True if brain-relative note/asset `ref` is permitted by this view's `notes:` allowlist."""
@@ -656,6 +758,12 @@ class CheckConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class WatchConfig:
+    wake_settle: int = 15
+    network_probe: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     name: str
     description: str = ""
@@ -666,12 +774,11 @@ class Config:
     env: Mapping[str, str] = field(default_factory=lambda: _EMPTY_MAP)
     loops: Mapping[str, LoopSpec] = field(default_factory=lambda: _EMPTY_MAP)
     pools: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
+    groups: Mapping[str, GroupSpec] = field(default_factory=lambda: _EMPTY_MAP)
     check: CheckConfig = field(default_factory=CheckConfig)
     sources: Mapping[str, SourceSpec] = field(default_factory=lambda: _EMPTY_MAP)
     views: Mapping[str, ViewSpec] = field(default_factory=lambda: _EMPTY_MAP)
-    pool_timeouts: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAP)
-    pool_env_from: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: _EMPTY_MAP)
-    pool_active_hours: Mapping[str, tuple[int, int]] = field(default_factory=lambda: _EMPTY_MAP)
+    watch: WatchConfig = field(default_factory=WatchConfig)
 
     @property
     def source_schemas(self) -> dict[str, str]:
@@ -776,12 +883,15 @@ def _parse_views(raw_views: object) -> dict[str, ViewSpec]:
                 raise Error(f"bf.yaml views.{name}.sources: source {src!r} is reserved")
             sources_list.append(src)
         exclude_attrs = _parse_view_exclude_attrs(spec.get("exclude_attrs"), f"bf.yaml views.{name}.exclude_attrs")
+        raw_intents = ri if isinstance(ri := spec.get("allow_intents"), list) else ()
+        allow_intents = tuple(dict.fromkeys(str(item) for item in raw_intents if str(item)))
         out[name] = ViewSpec(
             name=name,
             description=desc,
             notes=notes,
             sources=tuple(dict.fromkeys(sources_list)),
             exclude_attrs=exclude_attrs,
+            allow_intents=allow_intents,
         )
     return out
 
@@ -801,12 +911,17 @@ def active_view_name(raw_view: str = "") -> str:
 
 
 def resolve_view(cfg: Config, raw_view: str = "") -> ViewSpec | None:
-    """Resolve active read-only `ViewSpec` from `--view` / `BF_VIEW`, failing closed on unknown view names."""
+    """Resolve active read-only `ViewSpec` from `--view` / `BF_VIEW`, failing closed on unknown or export-only views."""
     name = active_view_name(raw_view)
     if not name:
         return None
     if (view := cfg.views.get(name)) is None:
         raise InputError(f"unknown view {name!r} in bf.yaml")
+    if view.exclude_attrs:
+        raise InputError(
+            f"view {name!r} declares exclude_attrs and cannot be used live via --view/BF_VIEW; "
+            f"export it with: bf view export {name} <DEST>"
+        )
     return view
 
 
@@ -827,10 +942,23 @@ def _check_loop_cross_refs(
     sources: Mapping[str, SourceSpec],
     valid_pools: Mapping[str, int],
     views: Mapping[str, ViewSpec] = _EMPTY_MAP,
+    groups: Mapping[str, GroupSpec] = _EMPTY_MAP,
 ) -> None:
     by_source: dict[str, tuple[str, str]] = {
         name: (f"sources.{name}", spec.schema_name or name) for name, spec in sources.items()
     }
+    for grp_name, grp in groups.items():
+        if grp.pool and grp.pool not in valid_pools:
+            raise Error(
+                f"bf.yaml groups.{grp_name}.pool: unknown concurrency pool {grp.pool!r}; declare it under concurrency:"
+            )
+        if grp.view and grp.view not in views:
+            raise Error(f"bf.yaml groups.{grp_name}.view: unknown view {grp.view!r}; declare it under views:")
+        if grp.view and views[grp.view].exclude_attrs:
+            raise Error(
+                f"bf.yaml groups.{grp_name}.view: view {grp.view!r} declares exclude_attrs and cannot be bound live "
+                f"via BF_VIEW; export it with bf view export {grp.view} <DEST>"
+            )
     for lp_name, lp in loops.items():
         if lp.mode != "daemon" and lp.pool not in valid_pools:
             raise Error(
@@ -838,6 +966,11 @@ def _check_loop_cross_refs(
             )
         if lp.view and lp.view not in views:
             raise Error(f"bf.yaml loops.{lp_name}.view: unknown view {lp.view!r}; declare it under views:")
+        if lp.view and views[lp.view].exclude_attrs:
+            raise Error(
+                f"bf.yaml loops.{lp_name}.view: view {lp.view!r} declares exclude_attrs and cannot be bound live "
+                f"via BF_VIEW; export it with bf view export {lp.view} <DEST>"
+            )
         if lp.ingest:
             eff_schema = lp.schema_name or lp.ingest
             if (prev := by_source.get(lp.ingest)) is not None and prev[1] != eff_schema:
@@ -845,6 +978,22 @@ def _check_loop_cross_refs(
                     f"bf.yaml loops.{lp_name}: ingest.schema {eff_schema!r} conflicts with {prev[0]} ({prev[1]!r}) for source {lp.ingest!r}"
                 )
             by_source[lp.ingest] = (f"loops.{lp_name}", eff_schema)
+
+
+def _parse_watch(raw_watch: object) -> WatchConfig:
+    if not isinstance(raw_watch, dict):
+        return WatchConfig()
+    wake_settle = (
+        models.parse_duration(raw_watch["wake_settle"], "bf.yaml watch.wake_settle", allow_zero=True, maximum=600)
+        if "wake_settle" in raw_watch and raw_watch["wake_settle"] is not None
+        else 15
+    )
+    probe = (
+        _parse_run(raw_watch.get("network_probe"), "bf.yaml watch.network_probe")
+        if "network_probe" in raw_watch
+        else ()
+    )
+    return WatchConfig(wake_settle=wake_settle, network_probe=probe)
 
 
 def _parse_config(raw: dict[str, object]) -> Config:
@@ -858,30 +1007,18 @@ def _parse_config(raw: dict[str, object]) -> Config:
     )
     sources = MappingProxyType(_parse_sources(raw.get("sources")))
     views = MappingProxyType(_parse_views(raw.get("views")))
+    groups = MappingProxyType(_parse_groups(raw.get("groups")))
     check_cfg = _parse_check(raw.get("check"))
+    watch_cfg = _parse_watch(raw.get("watch"))
     tz = _check_tz(str(raw.get("timezone") or "UTC"), "bf.yaml timezone")
-    concurrency, raw_pools, raw_pool_timeouts, raw_pool_env_from, raw_pool_active = _parse_concurrency(
-        raw.get("concurrency")
-    )
+    concurrency, raw_pools = _parse_concurrency(raw.get("concurrency"))
     pools = MappingProxyType(raw_pools)
-    pool_timeouts = MappingProxyType(raw_pool_timeouts)
-    pool_env_from = MappingProxyType(raw_pool_env_from)
-    pool_active_hours = MappingProxyType(raw_pool_active)
     base_env = MappingProxyType(_parse_env_map(raw.get("env"), "bf.yaml env"))
     raw_loops = rl if isinstance(rl := raw.get("loops"), dict) else {}
     loops = MappingProxyType(
-        {
-            str(k): _parse_loop(
-                str(k),
-                v if isinstance(v, dict) else {},
-                pool_timeouts=pool_timeouts,
-                pool_env_from=pool_env_from,
-                pool_active_hours=pool_active_hours,
-            )
-            for k, v in raw_loops.items()
-        }
+        {str(k): _parse_loop(str(k), v if isinstance(v, dict) else {}, groups=groups) for k, v in raw_loops.items()}
     )
-    _check_loop_cross_refs(loops, sources, raw_pools or {"default": concurrency}, views)
+    _check_loop_cross_refs(loops, sources, raw_pools or {"default": concurrency}, views, groups)
     source_excludes = [src.name for src in sources.values() if src.search_exclude]
     loop_excludes = [lp.ingest for lp in loops.values() if lp.ingest and lp.search_exclude]
     search_exclude = tuple(dict.fromkeys((*source_excludes, *loop_excludes)))
@@ -895,12 +1032,11 @@ def _parse_config(raw: dict[str, object]) -> Config:
         base_env,
         loops,
         pools,
+        groups,
         check_cfg,
         sources,
         views,
-        pool_timeouts,
-        pool_env_from,
-        pool_active_hours,
+        watch_cfg,
     )
 
 
@@ -910,16 +1046,30 @@ def _parse_raw_config(data: bytes) -> Config:
     return _parse_config(raw)
 
 
-_parse_raw_config_cached = lru_cache(maxsize=64)(_parse_raw_config)
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_CACHE: OrderedDict[tuple[int, bytes], Config] = OrderedDict()
+_CONFIG_CACHE_MAX = 32
+_CONFIG_CACHE_MAX_BYTES = 1 << 20
 
 
 def load(store: Store) -> Config:
-    """Read and validate `bf.yaml` in `store`."""
+    """Read and validate `bf.yaml` in `store` (cached up to 1 MiB keyed by `(len, sha256)`)."""
     try:
-        data = store.read("bf.yaml", 1 << 20)
+        data = store.read("bf.yaml", _CONFIG_CACHE_MAX_BYTES)
     except FileNotFoundError:
         raise Error("bf.yaml is missing; pass --brain PATH, set BF_BRAIN, or run bf init") from None
-    return _parse_raw_config_cached(data) if len(data) <= 65536 else _parse_raw_config(data)
+    key = (len(data), hashlib.sha256(data).digest())
+    with _CONFIG_CACHE_LOCK:
+        if (hit := _CONFIG_CACHE.get(key)) is not None:
+            _CONFIG_CACHE.move_to_end(key)
+            return hit
+    cfg = _parse_raw_config(data)
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_CACHE[key] = cfg
+        _CONFIG_CACHE.move_to_end(key)
+        while len(_CONFIG_CACHE) > _CONFIG_CACHE_MAX:
+            _CONFIG_CACHE.popitem(last=False)
+    return cfg
 
 
 def inside_brain() -> Store | None:
@@ -949,20 +1099,20 @@ def _owned_brain(path: Path, owner: int) -> bool:
 
 
 def select(value: str = "") -> Store:
-    """Resolve `--brain PATH` > `BF_BRAIN` > enclosing `bf.yaml` > `~/brain`."""
+    """Resolve `--brain PATH` > enclosing `bf.yaml` > `BF_BRAIN` > `~/brain` (locked to `BF_BRAIN` under `BF_VIEW`)."""
     cli_val = value.strip()
     env_brain = os.environ.get("BF_BRAIN", "").strip()
-    if (
-        os.environ.get("BF_VIEW", "").strip()
-        and env_brain
-        and cli_val
-        and expand(Path(cli_val)).resolve() != expand(Path(env_brain)).resolve()
-    ):
-        raise InputError("cannot override BF_BRAIN with a different --brain when BF_VIEW is active")
-    if chosen := cli_val or env_brain:
-        return _open_brain(chosen)
+    env_view = os.environ.get("BF_VIEW", "").strip()
+    if env_view and env_brain:
+        if cli_val and expand(Path(cli_val)).resolve() != expand(Path(env_brain)).resolve():
+            raise InputError("cannot override BF_BRAIN with a different --brain when BF_VIEW is active")
+        return _open_brain(env_brain)
+    if cli_val:
+        return _open_brain(cli_val)
     if nearest := inside_brain():
         return nearest
+    if env_brain:
+        return _open_brain(env_brain)
     with suppress(RuntimeError, OSError):
         default_dir = Path.home() / "brain"
         if _owned_brain(default_dir, os.geteuid()):

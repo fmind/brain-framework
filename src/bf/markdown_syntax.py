@@ -86,6 +86,38 @@ def _md_parser() -> MarkdownIt:
     return MarkdownIt("commonmark").enable("table").enable("strikethrough")
 
 
+def parse_tokens(body: str) -> list[Any]:
+    """Parse Markdown `body` into CommonMark AST tokens (with tables and strikethrough enabled)."""
+    return _md_parser().parse(body)
+
+
+def inline_line_tail_attrs(inline_tok: Any, path: str) -> list[dict[str, str]]:
+    """Extract trailing `{...}` / `{: ...}` attribute dicts from each softbreak-separated line ending in plain text."""
+    children = list(getattr(inline_tok, "children", None) or ())
+    if not children:
+        return []
+    found: list[dict[str, str]] = []
+    seg: list[Any] = []
+    for tok in (*children, None):
+        if tok is None or tok.type in {"softbreak", "hardbreak"}:
+            if seg and seg[-1].type == "text":
+                parsed = parse_tail_attrs(seg[-1].content, path)
+                if parsed is not None:
+                    found.append(parsed)
+            seg = []
+        else:
+            seg.append(tok)
+    return found
+
+
+def inline_tail_attrs(inline_tok: Any, path: str) -> dict[str, str] | None:
+    """Return parsed trailing attr dict when `inline_tok` ends in a plain text attr block, else `None`."""
+    children = list(getattr(inline_tok, "children", None) or ())
+    if not children or children[-1].type != "text":
+        return None
+    return parse_tail_attrs(children[-1].content, path)
+
+
 def step_fence(fence: str, line: str) -> tuple[str, bool]:
     """Update active CommonMark code fence state for one line, returning `(next_fence, in_fence)`."""
     if match := FENCE.fullmatch(line):

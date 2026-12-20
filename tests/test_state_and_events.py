@@ -930,13 +930,13 @@ def test_show_loop_state_read_only_normalization_and_failures(tmp_path: Path) ->
         state.show_loop_state(store, "worker")
 
 
-def test_ack_loop_state_clears_dead_letters_preserves_history_and_fails_closed(tmp_path: Path) -> None:
-    """`ack_loop_state` clears dead-letter counters atomically without wiping cursor/watermark/history and fails closed."""
-    root = tmp_path / "state-ack-brain"
+def test_reset_errors_and_kv_preserve_history_and_fail_closed(tmp_path: Path) -> None:
+    """`reset_loops(..., errors_only=True)` clears dead-letters and `first_failed_at` without wiping history; `kv_*` fails closed."""
+    root = tmp_path / "state-reset-brain"
     root.mkdir()
     (root / "bf.yaml").write_text(
         f"version: {FORMAT}\n"
-        "name: state-ack-brain\n"
+        "name: state-reset-brain\n"
         "loops:\n"
         "  worker:\n"
         "    when:\n"
@@ -952,26 +952,29 @@ def test_ack_loop_state_clears_dead_letters_preserves_history_and_fails_closed(t
     )
     store = Store(root)
 
-    # Absent state file: non-destructive no-op on both dry-run and real run, never creates `.bf/`.
-    for dry in (True, False):
-        for lp_name in ("worker", "disabled-loop", "stream-daemon"):
-            res = state.ack_loop_state(store, lp_name, dry_run=dry)
-            assert res == {
-                "ok": True,
-                "brain": "state-ack-brain",
-                "loop": lp_name,
-                "exists": False,
-                "cleared": 0,
-                "dead_lettered": 0,
-                "previous_last_dead_letter_seq": 0,
-                "dry_run": dry,
-            }
+    # Absent state file: non-destructive no-op on both dry-run and real run, never creates state files.
+    for lp_name in ("worker", "disabled-loop", "stream-daemon"):
+        assert state.reset_loops(store, [lp_name], errors_only=True, dry_run=True) == {
+            "ok": True,
+            "brain": "state-reset-brain",
+            "reset": [lp_name],
+            "errors_only": True,
+            "dry_run": True,
+        }
     assert not (root / ".bf").exists()
+    for lp_name in ("worker", "disabled-loop", "stream-daemon"):
+        assert state.reset_loops(store, [lp_name], errors_only=True, dry_run=False) == {
+            "ok": True,
+            "brain": "state-reset-brain",
+            "reset": [lp_name],
+            "errors_only": True,
+            "dry_run": False,
+        }
+    assert not (root / ".bf" / "state").exists()
 
     for bad_name in ("", "../bf", "BAD_NAME", "foo*", "missing-loop"):
         with pytest.raises(InputError):
-            state.ack_loop_state(store, bad_name)
-    assert not (root / ".bf").exists()
+            state.reset_loops(store, [bad_name], errors_only=True)
 
     # Seed realistic run history, watermarks, cursor, pause state, and a real dead-lettered event.
     t0 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
@@ -984,57 +987,42 @@ def test_ack_loop_state_clears_dead_letters_preserves_history_and_fails_closed(t
     before = state.read_unit_state(store, "worker")
     assert before is not None
     assert before["dead_lettered"] == 1
-    dl_seq = before["last_dead_letter_seq"]
-    assert dl_seq >= ev_bad["seq"]
-    assert before["event_seq"] >= dl_seq
+    assert before["last_dead_letter_seq"] >= ev_bad["seq"]
+    assert before["event_seq"] >= before["last_dead_letter_seq"]
     assert before["runs"] == 4
     assert before["failures"] == 3
     assert before["last_success"] == "2026-12-01T08:00:00Z"
     assert before["schedule_last"] == {"every:3600": "2026-12-01T08:00:00Z"}
     assert before["paused"] is True
 
-    # Status reports dead_lettered before ack.
+    # Status promotes dead_lettered > 0 into attention before reset.
     st_before = status.status_summary(store, include_loops=True, now=t0 + timedelta(minutes=25))
     assert st_before["loops"]["worker"]["dead_lettered"] == 1
 
-    # Dry-run previews cleared count without mutating disk bytes.
+    # Dry-run leaves disk untouched.
     st_file = root / ".bf" / "state" / "worker.json"
     raw_before = st_file.read_bytes()
-    dry_res = state.ack_loop_state(store, "worker", dry_run=True, now=t0 + timedelta(minutes=25))
-    assert dry_res == {
-        "ok": True,
-        "brain": "state-ack-brain",
-        "loop": "worker",
-        "exists": True,
-        "cleared": 1,
-        "dead_lettered": 1,
-        "previous_last_dead_letter_seq": dl_seq,
-        "dry_run": True,
-    }
+    dry_res = state.reset_loops(store, ["worker"], errors_only=True, dry_run=True, now=t0 + timedelta(minutes=25))
+    assert dry_res["dry_run"] is True
     assert st_file.read_bytes() == raw_before
 
-    # Real ack clears dead_lettered & last_dead_letter_seq while preserving cursor, watermarks, pause, and run history.
-    t_ack = t0 + timedelta(minutes=30)
-    ack_res = state.ack_loop_state(store, "worker", dry_run=False, now=t_ack)
-    assert ack_res == {
-        "ok": True,
-        "brain": "state-ack-brain",
-        "loop": "worker",
-        "exists": True,
-        "cleared": 1,
-        "dead_lettered": 0,
-        "previous_last_dead_letter_seq": dl_seq,
-        "dry_run": False,
-    }
+    # Real reset --errors clears dead-letter/error fields while preserving cursor, watermarks, pause, and run history.
+    t_rst = t0 + timedelta(minutes=30)
+    rst_res = state.reset_loops(store, ["worker"], errors_only=True, dry_run=False, now=t_rst)
+    assert rst_res["ok"] is True
     assert (st_file.stat().st_mode & 0o777) == 0o600
     after = state.read_unit_state(store, "worker")
     assert after is not None
-    assert after["dead_lettered"] == 0
-    assert after["last_dead_letter_seq"] == 0
-    assert after["updated"] == models.now_utc(t_ack)
+    assert (after["dead_lettered"], after["last_dead_letter_seq"], after["first_failed_at"], after["error"]) == (
+        0,
+        0,
+        "",
+        "",
+    )
+    assert (after["consecutive_failures"], after["schedule_failures"], after["event_failures"]) == (0, 0, 0)
+    assert after["updated"] == models.now_utc(t_rst)
     for preserved_key in (
         "name",
-        "status",
         "event_seq",
         "last_start",
         "last_end",
@@ -1044,60 +1032,43 @@ def test_ack_loop_state_clears_dead_letters_preserves_history_and_fails_closed(t
         "schedule_last",
         "runs",
         "failures",
-        "consecutive_failures",
-        "schedule_failures",
         "paused",
         "paused_until",
         "last_run",
-        "error",
     ):
         assert after[preserved_key] == before[preserved_key], preserved_key
 
-    st_after = status.status_summary(store, include_loops=True, now=t_ack)
+    st_after = status.status_summary(store, include_loops=True, now=t_rst)
     assert "dead_lettered" not in st_after["loops"]["worker"]
 
-    # Second ack is an idempotent no-op leaving `updated` untouched.
-    noop_res = state.ack_loop_state(store, "worker", now=t_ack + timedelta(minutes=5))
-    assert noop_res["cleared"] == 0
-    assert noop_res["previous_last_dead_letter_seq"] == 0
-    assert state.read_unit_state(store, "worker") == after
-
-    # Negative/weird dead-letter values normalize cleanly back to 0 without losing cursor.
-    st_file.write_text(json.dumps({"name": "worker", "event_seq": 99, "dead_lettered": -2, "last_dead_letter_seq": 5}))
-    st_file.chmod(0o600)
-    neg_res = state.ack_loop_state(store, "worker", now=t_ack + timedelta(minutes=6))
-    assert neg_res["cleared"] == 0
-    assert neg_res["previous_last_dead_letter_seq"] == 5
-    fixed = state.read_unit_state(store, "worker")
-    assert fixed is not None
-    assert (fixed["event_seq"], fixed["dead_lettered"], fixed["last_dead_letter_seq"]) == (99, 0, 0)
-
-    # Corrupt JSON, non-object JSON, loose permissions, and symlinks fail closed without modifying disk.
+    # KV fail-closed edge cases: corrupt JSON, non-object JSON, loose perms, and symlink.
+    state.kv_set(store, "k", {"nested": "ok"}, loop="worker")
+    kv_file = root / ".bf" / "state" / "worker" / "kv.json"
+    assert (kv_file.stat().st_mode & 0o777) == 0o600
     for payload in ("{bad json", "[]\n", "null\n"):
-        st_file.write_text(payload)
-        st_file.chmod(0o600)
+        kv_file.write_text(payload)
+        kv_file.chmod(0o600)
         with pytest.raises(Error):
-            state.ack_loop_state(store, "worker")
-        assert st_file.read_text() == payload
+            state.kv_get(store, loop="worker")
+        assert kv_file.read_text() == payload
 
-    st_file.write_text('{"name":"worker","dead_lettered":2}\n')
-    st_file.chmod(0o644)
+    kv_file.write_text('{"k":"v"}\n')
+    kv_file.chmod(0o644)
     try:
         with pytest.raises(Error):
-            state.ack_loop_state(store, "worker")
-        assert '"dead_lettered":2' in st_file.read_text()
+            state.kv_get(store, loop="worker")
     finally:
-        st_file.chmod(0o600)
+        kv_file.chmod(0o600)
 
-    real_target = tmp_path / "outside-ack.json"
-    real_target.write_text('{"name":"worker","dead_lettered":2}\n')
+    real_target = tmp_path / "outside-kv.json"
+    real_target.write_text('{"k":"outside"}\n')
     real_target.chmod(0o600)
-    st_file.unlink()
-    st_file.symlink_to(real_target)
+    kv_file.unlink()
+    kv_file.symlink_to(real_target)
     with pytest.raises(Error):
-        state.ack_loop_state(store, "worker")
-    assert st_file.is_symlink()
-    assert '"dead_lettered":2' in real_target.read_text()
+        state.kv_get(store, loop="worker")
+    assert kv_file.is_symlink()
+    assert real_target.read_text() == '{"k":"outside"}\n'
 
 
 def test_events_sanitize_unicode_c1_and_proc_escapes_legacy_stdin(tmp_path: Path) -> None:
@@ -1353,7 +1324,7 @@ def test_state_fail_closed_ack_edges_escaped_dedupe_and_read_redaction(tmp_path:
         "truncated": True,
     }
 
-    # Hybrid 3-failure event dead-letter -> `bf state ack` -> schedule stays immediately due (0 backoff), then zero-lock no-op.
+    # Hybrid 3-failure event dead-letter -> `bf state reset --errors` -> schedule stays immediately due (0 backoff).
     ev, _ = events.append_event(store, "item.new", "src", {"id": "1"})
     t0 = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
     for attempt in range(3):
@@ -1371,16 +1342,11 @@ def test_state_fail_closed_ack_edges_escaped_dedupe_and_read_redaction(tmp_path:
         )
     st_dl = state.load_unit_state(store, "hyb")
     assert (st_dl["dead_lettered"], st_dl["schedule_failures"], st_dl["last_event_end"]) == (1, 0, "")
-    assert state.ack_loop_state(store, "hyb", now=t0 + timedelta(seconds=20))["cleared"] == 1
-    st_ack = state.load_unit_state(store, "hyb")
-    assert cron.backoff_remaining(st_ack, 3600, t0 + timedelta(seconds=25)) == 0.0
-    assert cron.due_schedules(config.load(store).loops["hyb"], st_ack, t0 + timedelta(seconds=25)) != []
-
-    lock_file = store.root / ".bf" / "write.lock"
-    if lock_file.exists():
-        lock_file.unlink()
-    assert state.ack_loop_state(store, "hyb", now=t0 + timedelta(seconds=30))["cleared"] == 0
-    assert not lock_file.exists()
+    state.reset_loops(store, ["hyb"], errors_only=True, now=t0 + timedelta(seconds=20))
+    st_rst = state.load_unit_state(store, "hyb")
+    assert (st_rst["dead_lettered"], st_rst["last_dead_letter_seq"], st_rst["first_failed_at"]) == (0, 0, "")
+    assert cron.backoff_remaining(st_rst, 3600, t0 + timedelta(seconds=25)) == 0.0
+    assert cron.due_schedules(config.load(store).loops["hyb"], st_rst, t0 + timedelta(seconds=25)) != []
 
     # Boolean `false` in dead_lettered/last_dead_letter_seq normalized back to integer 0.
     st_dir.write(
@@ -1388,7 +1354,7 @@ def test_state_fail_closed_ack_edges_escaped_dedupe_and_read_redaction(tmp_path:
         json.dumps({"name": "beta", "status": "ok", "dead_lettered": False, "last_dead_letter_seq": False}).encode(),
         mode=0o600,
     )
-    state.ack_loop_state(store, "beta", now=t0 + timedelta(seconds=35))
+    state.reset_loops(store, ["beta"], errors_only=True, now=t0 + timedelta(seconds=35))
     beta_raw = state.read_unit_state(store, "beta")
     assert beta_raw is not None
     assert type(beta_raw["dead_lettered"]) is int

@@ -135,6 +135,9 @@ def _append_footers(
         lines.append(f"  {p.dim}(truncated; pass -n/--limit or --all){p.rst}")
     if excl_n := int(res.get("excluded_count") or 0):
         lines.append(f"  {p.dim}({excl_n} excluded source(s); pass --all-sources){p.rst}")
+    if excl_ev := int(res.get("excluded_events") or 0):
+        kinds_s = ", ".join(printable(str(k)) for k in (res.get("excluded_kinds") or ()))
+        lines.append(f"  {p.dim}(excluding {excl_ev} {kinds_s} event(s); pass --all-kinds){p.rst}")
     if unbuilt := res.get("unbuilt_notes"):
         lines.append(f"  {p.dim}unbuilt notes: {', '.join(printable(str(u)) for u in unbuilt)} (run: bf build){p.rst}")
     if res.get("index_stale"):
@@ -310,10 +313,20 @@ def format_query_text(res: dict[str, Any], *, color: bool = False) -> str:
             if sup := it.get("superseded_by"):
                 status_s = f"{status_s} -> {printable(str(sup))}" if status_s else f"-> {printable(str(sup))}"
             badge_parts = [x for x in (status_s, _short_date(it)) if x]
-            if not anc and isinstance(sz := it.get("bytes"), int) and sz > 0:
+            sz = it.get("section_bytes") if anc else it.get("bytes")
+            if not isinstance(sz, int) or sz <= 0:
+                sz = it.get("bytes")
+            if isinstance(sz, int) and sz > 0:
                 badge_parts.append(f"~{fmt_bytes(sz)}")
             badge = f"  {p.dim}[{', '.join(badge_parts)}]{p.rst}" if badge_parts else ""
-            lines.append(f"  {p.cyn}{ref}{anc}{p.rst}  {p.bold}{title}{p.rst}{badge}")
+            raw_ancs = it.get("anchors")
+            extra_ancs = (
+                [printable(str(a)) for a in raw_ancs[1:] if a]
+                if isinstance(raw_ancs, Sequence) and not isinstance(raw_ancs, str) and len(raw_ancs) > 1
+                else []
+            )
+            more_anc = f" {p.dim}(+{', '.join(f'#{a}' for a in extra_ancs)}){p.rst}" if extra_ancs else ""
+            lines.append(f"  {p.cyn}{ref}{anc}{p.rst}{more_anc}  {p.bold}{title}{p.rst}{badge}")
             if title and snip.startswith(f"{title} "):
                 snip = snip[len(title) :].lstrip(" -:|")
             if snip and snip != title:
@@ -404,7 +417,15 @@ def format_state_show_text(res: Mapping[str, Any], *, color: bool = False) -> st
         lines.append(f"  {p.warn if warn_extras else p.dim}{'  '.join(extras)}{p.rst}")
     lines.extend(
         f"  {p.dim}{key}={printable(val)}{p.rst}"
-        for key in ("last_start", "last_end", "last_success", "last_change", "last_scheduled", "deferred_since")
+        for key in (
+            "last_start",
+            "last_end",
+            "last_success",
+            "last_change",
+            "last_scheduled",
+            "deferred_since",
+            "first_failed_at",
+        )
         if (val := str(st.get(key) or ""))
     )
     if isinstance(sl := st.get("schedule_last"), Mapping) and sl:
@@ -464,21 +485,24 @@ def format_logs_text(res: Mapping[str, Any], *, color: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_state_ack_text(res: Mapping[str, Any], *, color: bool = False) -> str:
-    """Format a compact, calm human summary for `bf state ack --format text`."""
+def format_state_kv_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a compact summary for `bf state kv get --format text`."""
     p = ansi_codes(color)
     brain, loop = printable(str(res.get("brain") or "")), printable(str(res.get("loop") or ""))
-    cleared, prev_seq = int(res.get("cleared") or 0), int(res.get("previous_last_dead_letter_seq") or 0)
-    dry_run, exists = bool(res.get("dry_run")), bool(res.get("exists"))
-    if cleared > 0 or prev_seq > 0:
-        badge = f"{p.warn}DRY RUN{p.rst}" if dry_run else f"{p.ok}ACKED{p.rst}"
-        verb = "would clear" if dry_run else "cleared"
-        seq_part = f" (last_dead_letter_seq={prev_seq})" if prev_seq > 0 else ""
-        detail = f"{verb} {cleared} dead-lettered event(s){seq_part}; history preserved"
-    else:
-        badge = f"{p.dim}NO-OP{p.rst}"
-        detail = "no dead-lettered events to clear" if exists else "no loop state file yet"
-    return f"State ack: {p.bold}{loop}{p.rst} ({brain})  [{badge}]\n  {detail}\n"
+    if "key" in res:
+        key = printable(str(res.get("key") or ""))
+        if not res.get("exists"):
+            return f"State kv: {p.bold}{loop}{p.rst} ({brain})  {p.dim}{key} (unset){p.rst}\n"
+        val = res.get("value")
+        val_s = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+        return f"State kv: {p.bold}{loop}{p.rst} ({brain})\n  {p.cyn}{key}{p.rst}={printable(val_s)}\n"
+    raw_items = res.get("items")
+    items: Mapping[str, Any] = raw_items if isinstance(raw_items, Mapping) else {}
+    lines = [f"State kv: {p.bold}{loop}{p.rst} ({brain})  ({len(items)} key(s))"]
+    for k, v in sorted(items.items()):
+        val_s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        lines.append(f"  {p.cyn}{printable(str(k))}{p.rst}={printable(val_s)}")
+    return "\n".join(lines) + "\n"
 
 
 def format_view_export_text(res: Mapping[str, Any], *, color: bool = False) -> str:
@@ -496,3 +520,74 @@ def format_view_export_text(res: Mapping[str, Any], *, color: bool = False) -> s
     return (
         f"View export: {p.bold}{view_n}{p.rst} ({brain})  [{badge}]\n  dest={dest}  notes={notes_n}  sources={src_n}\n"
     )
+
+
+def format_timers_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a compact read-only aligned table for `bf timers list --format text`."""
+    p = ansi_codes(color)
+    items = res.get("items") or []
+    lines = [
+        f"Timers: {p.bold}{printable(str(res.get('brain', '')))}{p.rst}  (showing {len(items)} of {int(res.get('total') or 0)})"
+    ]
+    if items:
+        rows_data = [
+            (
+                (printable(str(it.get("id") or "")), p.bold),
+                (printable(str(it.get("fire_at") or "")), p.cyn),
+                (printable(str(it.get("kind") or "")), ""),
+                (printable(str(it.get("source") or "")), p.dim),
+            )
+            for it in items
+            if isinstance(it, Mapping)
+        ]
+        hdr, rows = format_table((("ID", 2), ("FIRE AT", 7), ("KIND", 4), ("SOURCE", 6)), rows_data, color=color)
+        lines.extend(["", hdr, *rows])
+    _append_footers(lines, res, color=color)
+    return "\n".join(lines) + "\n"
+
+
+def format_intents_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a compact aligned table for `bf intent list --format text`."""
+    p = ansi_codes(color)
+    items = res.get("items") or []
+    lines = [
+        f"Intents: {p.bold}{printable(str(res.get('brain', '')))}{p.rst}  (showing {len(items)} of {int(res.get('total') or 0)})"
+    ]
+    if items:
+        rows_data = [
+            (
+                (printable(str(it.get("id") or "")), p.bold),
+                (printable(str(it.get("status") or "")), p.warn if it.get("status") == "pending" else p.dim),
+                (printable(str(it.get("kind") or "")), p.cyn),
+                (printable(str(it.get("sha256") or "")[:12]), p.dim),
+                (single_line(it.get("title") or "", 80), ""),
+            )
+            for it in items
+            if isinstance(it, Mapping)
+        ]
+        hdr, rows = format_table(
+            (("ID", 2), ("STATUS", 6), ("KIND", 4), ("SHA256", 12), ("TITLE", 0)), rows_data, color=color
+        )
+        lines.extend(["", hdr, *rows])
+    _append_footers(lines, res, color=color)
+    return "\n".join(lines) + "\n"
+
+
+def format_intent_show_text(res: Mapping[str, Any], *, color: bool = False) -> str:
+    """Format a single intent record for `bf intent show ID --format text`."""
+    p = ansi_codes(color)
+    it: Mapping[str, Any] = raw_it if isinstance(raw_it := res.get("intent"), Mapping) else {}
+    iid = printable(str(it.get("id") or ""))
+    st = printable(str(it.get("status") or ""))
+    title = printable(str(it.get("title") or ""))
+    lines = [
+        f"Intent #{p.bold}{iid}{p.rst} ({printable(str(res.get('brain', '')))})  [{st.upper()}]",
+        f"  {p.bold}{title}{p.rst}",
+        f"  {p.dim}kind={printable(str(it.get('kind') or ''))}  source={printable(str(it.get('source') or ''))}  sha256={printable(str(it.get('sha256') or ''))}{p.rst}",
+        f"  {p.dim}expires_at={printable(str(it.get('expires_at') or ''))}{f'  not_before={printable(str(nb))}' if (nb := it.get('not_before')) else ''}{p.rst}",
+    ]
+    if data := it.get("data"):
+        lines.append(f"  {printable(json.dumps(data, ensure_ascii=False, separators=(',', ':')))}")
+    if reason := it.get("reason"):
+        lines.append(f"  {p.dim}reason={printable(str(reason))}{p.rst}")
+    return "\n".join(lines) + "\n"

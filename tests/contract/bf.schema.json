@@ -100,6 +100,70 @@
       "title": "EventTrigger",
       "type": "object"
     },
+    "Group": {
+      "additionalProperties": false,
+      "description": "Reusable loop defaults inherited by loops declaring group: <name>.",
+      "minProperties": 1,
+      "properties": {
+        "active_hours": {
+          "description": "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this group.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "description": { "description": "Short description of this loop profile.", "maxLength": 512, "type": "string" },
+        "env": {
+          "additionalProperties": { "maxLength": 4096, "type": "string" },
+          "description": "Default environment variables merged under loop env:.",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "type": ["object", "null"]
+        },
+        "env_from": {
+          "description": "Default host or .env variable names unioned with loop env_from:.",
+          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "gate": { "$ref": "#/$defs/Argv", "description": "Default pre-run filter command inherited by cycle loops." },
+        "gate_timeout": {
+          "description": "Default pre-run gate timeout (1s..1h, e.g. 60s).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "home": {
+          "description": "Default HOME/XDG isolation profile inherited by loops.",
+          "enum": ["inherit", "isolated"],
+          "type": "string"
+        },
+        "ingest": {
+          "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
+          "description": "Default record ingestion setting inherited by cycle loops in this group (override with ingest: false)."
+        },
+        "network": { "description": "Default network flag inherited by cycle loops.", "type": "boolean" },
+        "pool": {
+          "description": "Default concurrency pool name declared under concurrency:.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Default cycle timeout (1s..24h, e.g. 5m, 15m).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "view": {
+          "description": "Default read-only view declared under views: (enforced via BF_VIEW).",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "window": { "$ref": "#/$defs/Window" }
+      },
+      "title": "Group",
+      "type": "object"
+    },
     "Ingest": {
       "additionalProperties": false,
       "description": "Explicit record ingestion settings for memories/<loop>.jsonl.",
@@ -156,7 +220,16 @@
         {
           "if": { "properties": { "mode": { "const": "daemon" } }, "required": ["mode"], "type": "object" },
           "then": {
-            "properties": { "ingest": false, "pool": false, "timeout": false, "when": false, "window": false }
+            "properties": {
+              "gate": false,
+              "gate_timeout": false,
+              "ingest": false,
+              "network": false,
+              "pool": false,
+              "timeout": false,
+              "when": false,
+              "window": false
+            }
           }
         }
       ],
@@ -192,20 +265,46 @@
           "type": "array",
           "uniqueItems": true
         },
+        "gate": {
+          "anyOf": [{ "const": false }, { "$ref": "#/$defs/Argv" }],
+          "description": "Optional pre-run filter command (exit 10 skips run, exit 75 defers, exit 0 passes stdout to run stdin; false opts out of a group default)."
+        },
+        "gate_timeout": {
+          "default": "60s",
+          "description": "Max pre-run gate runtime as explicit duration (1s..1h, e.g. 60s).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
         "group": {
           "description": "Optional taxonomy label for grouping loops (e.g. sensor, routine, agent).",
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
+        "home": {
+          "default": "inherit",
+          "description": "Process HOME/XDG profile: 'inherit' (default) or 'isolated' (.bf/state/<loop>/home/).",
+          "enum": ["inherit", "isolated"],
+          "type": "string"
+        },
         "ingest": {
-          "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
-          "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?})."
+          "anyOf": [
+            { "const": false },
+            { "enum": ["upsert", "snapshot"], "type": "string" },
+            { "$ref": "#/$defs/Ingest" }
+          ],
+          "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?}|false to opt out of a group default)."
         },
         "mode": {
           "default": "cycle",
           "description": "Loop execution mode: 'cycle' (run to completion) or 'daemon' (long-running under bf watch).",
           "enum": ["cycle", "daemon"],
           "type": "string"
+        },
+        "network": {
+          "default": false,
+          "description": "Defer cycle execution while bf watch detects offline connectivity after wake.",
+          "type": "boolean"
         },
         "pool": {
           "description": "Named concurrency pool declared under bf.yaml concurrency: (default: 'default').",
@@ -264,43 +363,6 @@
         "window": { "$ref": "#/$defs/Window" }
       },
       "title": "Loop",
-      "type": "object"
-    },
-    "Pool": {
-      "additionalProperties": false,
-      "description": "Named concurrency pool worker cap, default cycle timeout, and/or inherited env_from allowlist.",
-      "minProperties": 1,
-      "properties": {
-        "active_hours": {
-          "description": "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this pool when a trigger omits active_hours:.",
-          "maxLength": 11,
-          "minLength": 11,
-          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
-          "type": "string"
-        },
-        "env_from": {
-          "description": "Host or .env variable names inherited by loops explicitly assigned to this pool via pool:.",
-          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
-          "maxItems": 128,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "timeout": {
-          "default": "5m",
-          "description": "Default cycle timeout for loops in this pool when loops.<name>.timeout is omitted (1s..24h, e.g. 5m, 15m).",
-          "maxLength": 32,
-          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
-          "type": "string"
-        },
-        "workers": {
-          "default": 4,
-          "description": "Max concurrent cycle loops in this pool (1..32).",
-          "maximum": 32,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "title": "Pool",
       "type": "object"
     },
     "ScheduleTrigger": {
@@ -408,6 +470,13 @@
       "anyOf": [{ "required": ["notes"] }, { "required": ["sources"] }],
       "description": "Declarative read-only allowlist view enforced by --view NAME or BF_VIEW.",
       "properties": {
+        "allow_intents": {
+          "description": "Intent event kinds this read-only view may submit via bf intent propose.",
+          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[a-z][a-z0-9._-]{0,127}$", "type": "string" },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "description": {
           "description": "Short description of this read-only view.",
           "maxLength": 512,
@@ -579,9 +648,7 @@
       "anyOf": [
         { "maximum": 32, "minimum": 1, "type": "integer" },
         {
-          "additionalProperties": {
-            "anyOf": [{ "maximum": 32, "minimum": 1, "type": "integer" }, { "$ref": "#/$defs/Pool" }]
-          },
+          "additionalProperties": { "maximum": 32, "minimum": 1, "type": "integer" },
           "maxProperties": 32,
           "minProperties": 1,
           "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
@@ -589,7 +656,7 @@
         }
       ],
       "default": 4,
-      "description": "Max concurrent cycle loops (1..32) or named pools ({default: 4, agents: {workers: 2, timeout: 15m, active_hours: '07:00-21:00', env_from: [API_KEY]}}; omitted default pool defaults to 4 workers and 5m timeout)."
+      "description": "Max concurrent cycle loops (1..32) or named integer pools ({default: 4, agents: 2}; declare shared timeout/active_hours/env_from/ingest/window/view defaults under groups:)."
     },
     "description": {
       "description": "Short description of this brain's scope for humans and AI agents.",
@@ -600,6 +667,13 @@
       "additionalProperties": { "maxLength": 4096, "type": "string" },
       "description": "Shared explicit environment variables for loops (empty string unsets inherited keys).",
       "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+      "type": ["object", "null"]
+    },
+    "groups": {
+      "additionalProperties": { "$ref": "#/$defs/Group" },
+      "description": "Reusable loop profiles inherited by loops declaring group: <name> (per-loop values override).",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
       "type": ["object", "null"]
     },
     "loops": {
@@ -652,11 +726,31 @@
       "minLength": 1,
       "type": "string"
     },
-    "version": { "const": 22, "description": "Brain configuration format version.", "type": "integer" },
+    "version": { "const": 23, "description": "Brain configuration format version.", "type": "integer" },
     "views": {
       "additionalProperties": { "$ref": "#/$defs/View" },
       "description": "Declarative read-only allowlist views enforced by --view NAME or BF_VIEW.",
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "type": ["object", "null"]
+    },
+    "watch": {
+      "additionalProperties": false,
+      "description": "Optional bf watch wake and connectivity-probe configuration.",
+      "minProperties": 1,
+      "properties": {
+        "network_probe": {
+          "$ref": "#/$defs/Argv",
+          "description": "Optional connectivity probe command run on wake or while offline (exit 0 means online)."
+        },
+        "wake_settle": {
+          "anyOf": [
+            { "const": 0 },
+            { "maxLength": 32, "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$", "type": "string" }
+          ],
+          "default": "15s",
+          "description": "Seconds to pause after laptop suspend/wake before retrying network loops (0s..10m)."
+        }
+      },
       "type": ["object", "null"]
     }
   },

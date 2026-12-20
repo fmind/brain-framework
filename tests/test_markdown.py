@@ -716,3 +716,84 @@ def test_markdown_redos_linear_time_and_sanitize_multiline_age() -> None:
     assert "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj" not in redacted
     assert age_key not in redacted
     assert redacted.count("[REDACTED]") >= 2
+
+
+def test_markdown_frontmatter_validation_titles_meta_shallow_and_bundles(tmp_path: Path) -> None:
+    """Cover OKF attribution/sources/link validation, H1 fallbacks, `compile_note_meta`, shallow/outline, and bundle edge paths."""
+    st = make_brain(tmp_path, "md-cov")
+    # Bundle candidate edge paths: symlinked index.md, directory collision with flat note, plain subdir recursion.
+    st.write("concepts/collide.md", b"# Flat\n")
+    st.write("concepts/collide/index.md", b"# Bundle\n")
+    (st.root / "concepts" / "symdir").mkdir(parents=True)
+    (st.root / "concepts" / "symdir" / "index.md").symlink_to(st.root / "concepts" / "collide.md")
+    st.write("concepts/plain/nested.md", b"# Nested\n")
+    skipped: list[str] = []
+    found = markdown.authored_notes(st, ("concepts",), skipped=skipped)
+    assert "concepts/collide.md" in found
+    assert "concepts/plain/nested.md" in found
+    assert any("collide" in s for s in skipped)
+    assert any("symdir" in s for s in skipped)
+
+    # Frontmatter validation errors: attribution, license, verified, superseded_by, resource, sources, links object.
+    bad_notes = (
+        "---\ngenerated: bad\n---\n# T\n",
+        "---\ngenerated:\n  by: ''\n  at: 2026-12-01\n---\n# T\n",
+        "---\ngenerated:\n  by: bot\n  at: ''\n---\n# T\n",
+        "---\nlicense: 123\n---\n# T\n",
+        "---\nverified: bad\n---\n# T\n",
+        "---\nsuperseded_by: 123\n---\n# T\n",
+        "---\nresource: 123\n---\n# T\n",
+        "---\nsources: bad\n---\n# T\n",
+        "---\nsources:\n  - bad\n---\n# T\n",
+        "---\nsources:\n  - id: ''\n---\n# T\n",
+        "---\nsources:\n  - id: s1\n  - id: s1\n---\n# T\n",
+        "---\nsources:\n  - title: 123\n---\n# T\n",
+        "---\nsources:\n  - last_modified: 123\n---\n# T\n",
+        "---\nsources:\n  - resource: 123\n---\n# T\n",
+        "---\nlinks:\n  - to: concepts/collide.md\n    rel: ''\n---\n# T\n",
+    )
+    for raw in bad_notes:
+        with pytest.raises(Error):
+            markdown.compile_note("concepts/bad.md", raw.encode(), brain_name="md-cov")
+
+    # Non-resource source entry compiles cleanly alongside reserved-field and invalid-path guards in compile_note_meta.
+    with pytest.raises(Error, match="authored note path"):
+        markdown.compile_note_meta("README.md", b"# Readme\n", brain_name="md-cov")
+    with pytest.raises(Error, match=r"reserved|computed"):
+        markdown.compile_note_meta("concepts/r.md", b"---\nkind: note\n---\n# R\n", brain_name="md-cov")
+
+    meta_src = (
+        b"---\n"
+        b"type: concept\n"
+        b"status: stable\n"
+        b"generated:\n  by: tool\n  at: 2026-12-01\n"
+        b"links: [concepts/collide.md]\n"
+        b"sources:\n  - id: s1\n    title: Plain Source\n"
+        b"---\n"
+        b"```md\n# Ignored Fence Heading\n```\n"
+        b"Setext Title\n============\n\nBody.\n"
+    )
+    meta = markdown.compile_note_meta("concepts/meta.md", meta_src, brain_name="md-cov")
+    assert meta["title"] == "Setext Title"
+    assert meta["metadata"]["frontmatter_links_count"] == 1
+    assert meta["metadata"]["sources_count"] == 1
+    assert meta["metadata"]["trust"] == "unverified"
+
+    atx_trim = markdown.compile_note_meta("concepts/atx.md", b"# ATX Heading ###\n", brain_name="md-cov")
+    assert atx_trim["title"] == "ATX Heading"
+    stem_fallback = markdown.compile_note_meta("concepts/my-slug.md", b"No heading here.\n", brain_name="md-cov")
+    assert stem_fallback["title"] == "my slug"
+
+    # Outline/shallow/section edge cases: generated.at fallback, no-H2 shallow, empty outline headings.
+    outline = markdown.compile_note_outline("concepts/meta.md", meta_src, brain_name="md-cov")
+    assert outline["generated"] == "2026-12-01"
+    assert outline["trust"] == "unverified"
+    assert markdown.outline_headings_from_body("plain body", []) == []
+    comp_sh, sh_body, _, sh_subs = markdown.compile_note_shallow(
+        "concepts/flat.md", b"# Only H1\n\nFlat body.\n", brain_name="md-cov"
+    )
+    assert comp_sh["title"] == "Only H1"
+    assert sh_body == "# Only H1\n\nFlat body."
+    assert sh_subs == []
+    sec_gen = markdown.compile_note_section("concepts/meta.md", meta_src, "setext-title", brain_name="md-cov")
+    assert sec_gen["generated"] == "2026-12-01"

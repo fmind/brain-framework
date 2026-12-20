@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from bf import config, events, index_sync, models, refs, schemas, storage
+from bf import config, events, index, index_sync, models, refs, schemas, storage
 from bf.models import (
     DEFAULT_NOTES,
     RESERVED_MEMORY_SOURCES,
@@ -420,6 +420,124 @@ def _ordered_write_keys(mode: Mode, existing_keys: list[str], next_lines: dict[s
     return [*kept, *sorted(k for k in next_lines if k not in kept_set)]
 
 
+def _build_append_lines(
+    source: str,
+    new_recs: list[dict[str, Any]],
+    start_offset: int,
+    stamp: str,
+) -> tuple[bytes, list[tuple[int, int, dict[str, Any]]], list[str]]:
+    chunks: list[bytes] = []
+    changed_rows: list[tuple[int, int, dict[str, Any]]] = []
+    added_refs: list[str] = []
+    pos = start_offset
+    for rec in sorted(new_recs, key=lambda r: str(r["id"])):
+        stamped = {**rec, "ingested_at": stamp}
+        line_b = encode(stamped).rstrip(b"\n") + b"\n"
+        line_len = len(line_b)
+        chunks.append(line_b)
+        changed_rows.append((pos, line_len, stamped))
+        added_refs.append(f"{source}:{rec['id']}")
+        pos += line_len
+    if pos > models.MAX_FILE:
+        raise Error(f"{memory_file(source)}: file exceeds {models.MAX_FILE} bytes")
+    return b"".join(chunks), changed_rows, added_refs
+
+
+def _index_append_probe(
+    store: Store,
+    brain_name: str,
+    source: str,
+    file_sig: tuple[int, int, int],
+    want_fts_i: int,
+    candidate_refs: list[str],
+) -> int | None:
+    con = index.open_readonly(store)
+    if con is None:
+        return None
+    with closing(con):
+        if index.read_meta(con, "brain") != brain_name:
+            return None
+        row = con.execute(
+            "SELECT mtime_ns, size_bytes, ino, record_count, fts_indexed FROM sources WHERE source = ?",
+            (source,),
+        ).fetchone()
+        if row is None or (int(row[0]), int(row[1]), int(row[2]), int(row[4])) != (*file_sig, want_fts_i):
+            return None
+        for i in range(0, len(candidate_refs), index.SQL_CHUNK_SIZE):
+            chunk = candidate_refs[i : i + index.SQL_CHUNK_SIZE]
+            ph = ", ".join("?" for _ in chunk)
+            hit = con.execute(f"SELECT 1 FROM records WHERE source = ? AND ref IN ({ph}) LIMIT 1", (source, *chunk))  # noqa: S608
+            if hit.fetchone() is not None:
+                return None
+        return int(row[3])
+
+
+def _try_indexed_pure_append(
+    store: Store,
+    cfg: config.Config,
+    source: str,
+    target_file: str,
+    prepared: list[dict[str, Any]],
+    forgotten: set[str],
+    stamp: str,
+    *,
+    incomplete: bool,
+    incomplete_missed: int,
+) -> tuple[bool, int, int, int, str, dict[str, Any]]:
+    new_recs = [rec for rec in prepared if str(rec["id"]) not in forgotten]
+    skipped_forgotten = len(prepared) - len(new_recs)
+    if not new_recs:
+        return False, 0, 0, 0, "", {}
+    try:
+        with store.open_for_reads(target_file) as (fd, st_info):
+            if st_info.st_size <= 0 or storage.pread_exact(fd, 1, st_info.st_size - 1) != b"\n":
+                return False, 0, 0, 0, "", {}
+            file_sig = (st_info.st_mtime_ns, st_info.st_size, st_info.st_ino)
+    except FileNotFoundError:
+        return False, 0, 0, 0, "", {}
+    index_fts = source not in cfg.search_exclude
+    candidate_refs = [f"{source}:{rec['id']}" for rec in new_recs]
+    prev_count = _index_append_probe(store, cfg.name, source, file_sig, int(index_fts), candidate_refs)
+    if prev_count is None:
+        return False, 0, 0, 0, "", {}
+    append_bytes, changed_rows, added_refs = _build_append_lines(source, new_recs, file_sig[1], stamp)
+    storage.append_regular(
+        store, target_file, append_bytes, mode=0o600, dir_mode=0o700, label=target_file, durable=True
+    )
+    surviving = prev_count + len(new_recs)
+    index_warning = ""
+    try:
+        index_sync.sync_source_delta(
+            store,
+            cfg.name,
+            source,
+            target_file,
+            pre_stat=file_sig,
+            changed_rows=changed_rows,
+            row_offsets={},
+            removed_refs=[],
+            total_count=surviving,
+            index_fts=index_fts,
+            append_only=True,
+            excluded_sources=cfg.search_exclude,
+            locked=False,
+        )
+    except (Error, OSError) as err:
+        index_warning = safe_error(err)
+    added_out, added_trunc = _bound_refs(sorted(added_refs))
+    event_data = {
+        "records": surviving,
+        "added": len(added_refs),
+        "updated": 0,
+        "removed": 0,
+        "incomplete": incomplete,
+        **({"incomplete_missed": incomplete_missed} if incomplete_missed > 0 else {}),
+        **({"added_refs": added_out} if added_out else {}),
+        **({"refs_truncated": True} if added_trunc else {}),
+    }
+    return True, surviving, len(added_refs), skipped_forgotten, index_warning, event_data
+
+
 def _write_source_file(
     store: Store,
     source: str,
@@ -437,6 +555,7 @@ def _write_source_file(
 
     pre_stat = existing_src.pre_stat
     chunks: list[bytes] = []
+    added_chunks: list[bytes] = []
     pos = 0
     existing_pos = 0
     for key in _ordered_write_keys(mode, list(existing_src.rows), stats.next_lines):
@@ -445,12 +564,14 @@ def _write_source_file(
         row_offsets[f"{source}:{key}"] = (pos, line_len)
         chunks.append(line_b)
         chunks.append(b"\n")
+        if key not in existing_src.rows:
+            added_chunks.append(line_b)
+            added_chunks.append(b"\n")
         pos += line_len
         if key in existing_src.rows:
             existing_pos = pos
     if pos > models.MAX_FILE:
         raise Error(f"{target_file}: file exceeds {models.MAX_FILE} bytes")
-    store.write(target_file, b"".join(chunks), mode=0o600, dir_mode=0o700)
     append_only = (
         mode == "upsert"
         and pre_stat is not None
@@ -460,6 +581,12 @@ def _write_source_file(
         and bool(stats.added_refs)
         and existing_pos == pre_stat[1]
     )
+    if append_only:
+        storage.append_regular(
+            store, target_file, b"".join(added_chunks), mode=0o600, dir_mode=0o700, label=target_file, durable=True
+        )
+    else:
+        store.write(target_file, b"".join(chunks), mode=0o600, dir_mode=0o700)
     return row_offsets, pre_stat, append_only
 
 
@@ -543,6 +670,38 @@ def ingest(
     index_warning = ""
     with nullcontext() if dry_run else source_lock(store, source):
         forgotten = forgotten_ids(store, source)
+        if mode == "upsert" and not dry_run and prepared:
+            fast_ok, fast_total, fast_added, fast_forg, fast_warn, fast_ev = _try_indexed_pure_append(
+                store,
+                cfg,
+                source,
+                target_file,
+                prepared,
+                forgotten,
+                stamp,
+                incomplete=incomplete,
+                incomplete_missed=incomplete_missed,
+            )
+            if fast_ok:
+                events.append_event(store, "records.ingested", source, fast_ev, now=now)
+                out_fast: dict[str, Any] = {
+                    "ok": True,
+                    "brain": cfg.name,
+                    "source": source,
+                    "mode": mode,
+                    "records": fast_total,
+                    "added": fast_added,
+                    "updated": 0,
+                    "unchanged": 0,
+                    "removed": 0,
+                    "forgotten": fast_forg,
+                    "incomplete": incomplete,
+                    **({"incomplete_missed": incomplete_missed} if incomplete_missed > 0 else {}),
+                    "dry_run": False,
+                }
+                if fast_warn:
+                    out_fast["index_warning"] = fast_warn
+                return out_fast
         existing_src = _load_existing_records(store, target_file, seen_ids)
         stats = _merge_records(
             prepared,

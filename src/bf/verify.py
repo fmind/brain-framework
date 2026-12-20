@@ -87,6 +87,11 @@ def _check_sources(cfg: config.Config, validators: dict[str, Any], issues: Issue
 
 
 def _check_loops(store: Store, cfg: config.Config, validators: dict[str, Any], issues: IssueCollector) -> None:
+    if cfg.watch.network_probe:
+        try:
+            config.validate_loop_scripts(store, cfg.watch.network_probe, "watch")
+        except Error as err:
+            issues.err("loop", str(err))
     for lp_name, loop in cfg.loops.items():
         if loop.ingest and loop.schema_name and loop.schema_name not in validators:
             issues.err("schema", f"loops.{lp_name}: explicit schema schemas/{loop.schema_name}.json not found")
@@ -95,6 +100,8 @@ def _check_loops(store: Store, cfg: config.Config, validators: dict[str, Any], i
         try:
             argv, _, _, _, _ = config.resolve_loop(store, loop)
             config.validate_loop_scripts(store, argv, lp_name)
+            if loop.gate:
+                config.validate_loop_scripts(store, loop.gate, lp_name)
         except Error as err:
             issues.err("loop", str(err))
 

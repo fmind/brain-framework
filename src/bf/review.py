@@ -39,14 +39,14 @@ class _ReviewState:
     wanted_incoming: set[str] = field(default_factory=set)
 
 
-def _review_alias_ids(entry: Mapping[str, Any], brain_name: str) -> list[str]:
+def _review_alias_ids(entry: Mapping[str, Any]) -> list[str]:
     """Return opt-in entity/alias identifiers eligible for incoming `newer_evidence` checks (`review_aliases: true`)."""
     if entry.get("review_aliases") is not True:
         return []
     return [
         norm
         for raw_id in bf_refs.record_aliases(entry)
-        if (norm := bf_refs.strip_local_uri(raw_id, brain_name, strip_anchor=False))
+        if (norm := bf_refs.strip_local_uri(raw_id, strip_anchor=False))
     ]
 
 
@@ -68,7 +68,6 @@ def _skips_review(lk: Mapping[str, Any], *, incoming: bool = False) -> bool:
 
 def _evidence_link_targets(
     obj: Mapping[str, Any],
-    brain_name: str,
     *,
     kinds: Collection[str] | None = None,
     skip_ref: str = "",
@@ -83,7 +82,7 @@ def _evidence_link_targets(
             continue
         if _skips_review(lk, incoming=incoming):
             continue
-        for tgt in bf_refs.link_match_targets(str(lk.get("kind") or ""), to_v, brain_name):
+        for tgt in bf_refs.link_match_targets(str(lk.get("kind") or ""), to_v):
             if tgt != skip_ref:
                 yield tgt
 
@@ -140,7 +139,7 @@ def _load_note_review_data(
                 note_entries.append(obj)
                 if upd := models.effective_record_ts(obj):
                     st.note_time[ref_val] = models.ts_key(upd)
-                for tgt in _evidence_link_targets(obj, st.brain_name, skip_ref=ref_val, incoming=True):
+                for tgt in _evidence_link_targets(obj, skip_ref=ref_val, incoming=True):
                     st.incoming.setdefault(tgt, set()).add(ref_val)
     except Error as err:
         st.problems.append(str(err))
@@ -150,7 +149,6 @@ def _load_note_review_data(
 def _collect_wanted_targets(
     note_entries: Sequence[dict[str, Any]],
     note_time: Mapping[str, str],
-    brain_name: str,
     *,
     link_kind: str = "record",
 ) -> tuple[set[str], set[str]]:
@@ -163,8 +161,8 @@ def _collect_wanted_targets(
         if n_ref not in note_time:
             continue
         wanted_incoming.add(n_ref)
-        wanted_refs.update(_evidence_link_targets(entry, brain_name, kinds=(link_kind,), skip_ref=n_ref))
-        for norm_id in _review_alias_ids(entry, brain_name):
+        wanted_refs.update(_evidence_link_targets(entry, kinds=(link_kind,), skip_ref=n_ref))
+        for norm_id in _review_alias_ids(entry):
             wanted_incoming.update(bf_refs.alias_variants(norm_id))
     return wanted_refs, wanted_incoming
 
@@ -209,7 +207,7 @@ def _process_memory_review_obj(obj: dict[str, Any], src: str, st: _ReviewState, 
         return
     matched_incoming = False
     if include_incoming and st.wanted_incoming:
-        for tgt in _evidence_link_targets(obj, st.brain_name, incoming=True):
+        for tgt in _evidence_link_targets(obj, incoming=True):
             if tgt in st.wanted_incoming:
                 st.incoming.setdefault(tgt, set()).add(ref_val)
                 matched_incoming = True
@@ -258,9 +256,9 @@ def _is_note_due(sa: object, upd: str, instant: datetime, now_iso: str) -> bool:
 def _find_newer_evidence(entry: dict[str, Any], ref: str, st: _ReviewState) -> list[str]:
     if ref not in st.note_time:
         return []
-    linked = set(_evidence_link_targets(entry, st.brain_name, kinds=("note", "record"), skip_ref=ref))
+    linked = set(_evidence_link_targets(entry, kinds=("note", "record"), skip_ref=ref))
     linked |= st.incoming.get(ref, set())
-    for norm_id in _review_alias_ids(entry, st.brain_name):
+    for norm_id in _review_alias_ids(entry):
         linked.update(*(st.incoming.get(k, ()) for k in bf_refs.alias_variants(norm_id)))
     linked.discard(ref)
     newer = [t for t in sorted(linked) if (st.rec_time.get(t) or st.note_time.get(t) or "") > st.note_time[ref]]
@@ -346,11 +344,10 @@ def _query_indexed_note_evidence(
     target_entries: Sequence[dict[str, Any]],
     note_time: dict[str, str],
     incoming: dict[str, set[str]],
-    brain_name: str,
     *,
     view: config.ViewSpec | None = None,
 ) -> None:
-    wanted_notes, wanted_incoming = _collect_wanted_targets(target_entries, note_time, brain_name, link_kind="note")
+    wanted_notes, wanted_incoming = _collect_wanted_targets(target_entries, note_time, link_kind="note")
     for r_ref, _, r_ts, _, _ in index.iter_sql_chunks(
         con, _SQL_REC_BY_REF, sorted(wanted_notes - set(note_time)), head_params=("note",)
     ):
@@ -393,7 +390,7 @@ def _load_targeted_notes_indexed(
             str(e["ref"]): models.ts_key(upd) for e in target_entries if (upd := models.effective_record_ts(e))
         }
         incoming: dict[str, set[str]] = {}
-        _query_indexed_note_evidence(con, target_entries, note_time, incoming, cfg.name, view=view)
+        _query_indexed_note_evidence(con, target_entries, note_time, incoming, view=view)
         return target_entries, resolved, note_time, incoming
     except (sqlite3.Error, index.IndexStaleError):
         return None
@@ -574,7 +571,7 @@ def review(
         if active_view is None:
             notes_count = index.fresh_source_count(con, store, "_notes", NOTES_FILE, brain_name=cfg.name)
         note_entries, resolved_refs, notes_stale = _load_review_scope(store, con, cfg, clean_refs, st, view=active_view)
-        st.wanted_refs, st.wanted_incoming = _collect_wanted_targets(note_entries, st.note_time, cfg.name)
+        st.wanted_refs, st.wanted_incoming = _collect_wanted_targets(note_entries, st.note_time)
         skipped_excluded = excluded_sources - {r.partition(":")[0] for r in st.wanted_refs if ":" in r}
         active_sources = [s for s in mem_sources if s not in skipped_excluded]
         scan_sources = list(active_sources)

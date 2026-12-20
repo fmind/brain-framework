@@ -6,8 +6,34 @@ import argparse
 import sys
 from typing import Any, NoReturn
 
-from bf import __version__
 from bf.models import InputError
+
+
+class _VersionAction(argparse.Action):
+    def __init__(
+        self, option_strings: list[str], dest: str = argparse.SUPPRESS, default: str = argparse.SUPPRESS
+    ) -> None:
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help="Show program's version number and exit.",
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,  # noqa: ARG002
+        values: Any,  # noqa: ARG002
+        option_string: str | None = None,  # noqa: ARG002
+    ) -> None:
+        import bf
+
+        sys.stdout.write(f"{bf.__version__}\n")
+        sys.stdout.flush()
+        parser.exit(0)
+
 
 _PARSER_EXTRA: dict[str, Any] = {"suggest_on_error": True} if sys.version_info >= (3, 14) else {}
 
@@ -181,7 +207,21 @@ def _register_core_commands(sub: Any) -> None:
         metavar="QUERY",
         help="Filter blocks matching QUERY terms (accent-folded, case-insensitive, keeping enclosing headings).",
     )
+    a(
+        "-C",
+        "--context",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Include N adjacent blocks before and after each --match hit (0..20).",
+    )
     a("--max-bytes", type=int, metavar="N", help="Maximum UTF-8 response size in bytes (per target in batch reads).")
+    a(
+        "--budget",
+        type=int,
+        metavar="N",
+        help="Total UTF-8 byte budget shared across targets in --format text batch reads.",
+    )
     _add_view_opt(sp)
 
     sp = _add_cmd(
@@ -244,6 +284,7 @@ def _register_inspect_commands(sub: Any) -> None:
     a = sp.add_argument
     a("--loops", action="store_true", help="Include full per-loop status table/map (text and JSON).")
     a("--group", metavar="GROUP", help="Filter --loops output to loops in GROUP.")
+    a("-v", "--verbose", action="store_true", help="Show loop descriptions for healthy loops in --loops text output.")
     a("--check", action="store_true", help="Exit 1 when brain health reports attention or config problems.")
     a(
         "--watch",
@@ -307,21 +348,114 @@ def _register_loop_commands(sub: Any) -> None:
         "Supervisor for daemon loops, note rebuilds, and concurrent cycle loops.",
         epilog="Example: bf watch --format jsonl",
     )
-    w_h = "Output mode: auto (live table on TTY, jsonl on pipe/TERM=dumb), live, text, or jsonl."
+    w_h = "Output mode: auto (live cockpit on TTY, jsonl on pipe/TERM=dumb), live, text, or jsonl."
     _add_format(sp, ("auto", "live", "text", "jsonl"), default="auto", help_text=w_h)
 
     sp = _add_cmd(
         sub,
         "emit",
-        "Append a custom event to .bf/state/events.jsonl.",
+        "Append a custom event to .bf/state/events.jsonl (or schedule a one-shot timer with --at/--in).",
         epilog='Example: bf emit loop.wake --data \'{"id":"ci-1"}\' --dedupe',
-        dry_run="Validate event without appending to .bf/state/.",
+        dry_run="Validate event or timer without appending to .bf/state/.",
     )
     a = sp.add_argument
     a("kind", help="Event kind identifier (e.g. task.ready).")
     a("--source", default="bf", help="Event source name (default: bf).")
     a("--data", metavar="JSON", help="Optional JSON object payload, or '-' to read stdin.")
     a("--dedupe", action="store_true", help="Deduplicate on kind, source, and string data.id.")
+    tgrp = sp.add_mutually_exclusive_group()
+    tgrp.add_argument("--at", metavar="ISO", help="Schedule one-shot timer at ISO date/timestamp.")
+    tgrp.add_argument(
+        "--in", dest="in_dur", metavar="DUR", help="Schedule one-shot timer after duration (e.g. 30m, 2d)."
+    )
+    a("--id", dest="timer_id", metavar="ID", help="Optional stable timer ID for replacement (requires --at or --in).")
+
+
+def _register_state_command(sub: Any) -> None:
+    st_sp = _add_cmd(
+        sub,
+        "state",
+        "Inspect, store KV, reset, or prune .bf/state/, .bf/locks/, and logs/ loop state.",
+        with_brain=False,
+        epilog="Example: bf state show github-issues --format text",
+    )
+    _add_brain_opt(st_sp, dest="state_brain")
+    st_sub = st_sp.add_subparsers(dest="state_action", metavar="ACTION", parser_class=_Parser)
+    st_sub.required = True
+    st_show = _add_cmd(
+        st_sub,
+        "show",
+        "Inspect one loop's .bf/state/<loop>.json state (read-only).",
+        epilog="Example: bf state show my-loop --format text",
+    )
+    st_show.add_argument("loop", help="Loop name declared in bf.yaml.")
+    _add_format(st_show, ("json", "text"))
+
+    kv_sp = _add_cmd(
+        st_sub,
+        "kv",
+        "Read or atomically update per-loop JSON key-value state (.bf/state/<loop>/kv.json).",
+        with_brain=False,
+        epilog="Example: bf state kv set --loop my-loop cursor 42 --json",
+    )
+    _add_brain_opt(kv_sp, dest="kv_brain")
+    kv_sub = kv_sp.add_subparsers(dest="kv_action", metavar="KV_ACTION", parser_class=_Parser)
+    kv_sub.required = True
+
+    kv_get = _add_cmd(
+        kv_sub,
+        "get",
+        "Read one key or all keys from .bf/state/<loop>/kv.json (read-only).",
+        epilog="Example: bf state kv get --loop my-loop cursor",
+    )
+    kv_get.add_argument("--loop", default="", help="Loop name declared in bf.yaml (defaults to BF_LOOP).")
+    kv_get.add_argument("key", nargs="?", default="", help="Optional key to read (omit to list all keys).")
+    _add_format(kv_get, ("json", "text", "raw"))
+
+    kv_set = _add_cmd(
+        kv_sub,
+        "set",
+        "Atomically store a key in .bf/state/<loop>/kv.json (0600).",
+        epilog="Example: bf state kv set --loop my-loop cursor 42 --json",
+        dry_run="Validate KV update without writing.",
+    )
+    kv_set.add_argument("--loop", default="", help="Loop name declared in bf.yaml (defaults to BF_LOOP).")
+    kv_set.add_argument("key", help="Key name (letters, digits, '.', '_', '-').")
+    kv_set.add_argument("value", help="Value string, or '-' to read stdin.")
+    kv_set.add_argument("--json", dest="as_json", action="store_true", help="Parse VALUE as JSON.")
+    kv_set.add_argument("--ttl", default="", metavar="DUR", help="Optional key expiry duration (e.g. 1h, 14d).")
+
+    kv_del = _add_cmd(
+        kv_sub,
+        "del",
+        "Atomically delete a key from .bf/state/<loop>/kv.json.",
+        epilog="Example: bf state kv del --loop my-loop cursor",
+        dry_run="Preview deletion without writing.",
+    )
+    kv_del.add_argument("--loop", default="", help="Loop name declared in bf.yaml (defaults to BF_LOOP).")
+    kv_del.add_argument("key", help="Key name to remove.")
+
+    st_reset = _add_cmd(
+        st_sub,
+        "reset",
+        "Reset .bf/state/<loop>.json state to idle anchored at current event_seq (or clear only errors with --errors).",
+        epilog="Example: bf state reset my-loop --errors",
+        dry_run="Preview resets without writing.",
+        loop_verb="reset",
+    )
+    st_reset.add_argument(
+        "--errors",
+        dest="errors_only",
+        action="store_true",
+        help="Clear failure, backoff, lag, and dead-letter state without wiping cursor, watermarks, or history.",
+    )
+    _add_cmd(
+        st_sub,
+        "prune",
+        "Delete orphaned .bf/state/, unlocked .bf/locks/, and logs/ artifacts for removed loops.",
+        epilog="Example: bf state prune --dry-run",
+        dry_run="Preview orphans without deleting.",
+    )
 
 
 def _register_control_commands(sub: Any) -> None:
@@ -335,6 +469,15 @@ def _register_control_commands(sub: Any) -> None:
     a("--since", type=int, metavar="SEQ", help="Return events with seq > SEQ (forward).")
     a("--kind", metavar="KIND", help="Filter by exact event kind.")
     a("--source", metavar="NAME", help="Filter by exact event source.")
+    a(
+        "--exclude-kind",
+        dest="exclude_kinds",
+        action="append",
+        default=[],
+        metavar="KIND",
+        help="Exclude event kind (repeatable).",
+    )
+    a("--all-kinds", action="store_true", help="Include noisy kinds such as notes.built excluded by default.")
     _add_limit(sp, "all_items", 20, "events")
     _add_format(sp, ("json", "jsonl", "text"))
 
@@ -342,12 +485,18 @@ def _register_control_commands(sub: Any) -> None:
         sub,
         "logs",
         "Inspect recent structured log entries in logs/<loop>.jsonl (read-only).",
-        epilog="Example: bf logs --errors -f text",
+        epilog="Example: bf logs --errors --since 24h -f text",
     )
     a = sp.add_argument
     a("loop", nargs="?", help="Optional loop name declared in bf.yaml (omit to merge all loops).")
     a("--errors", dest="errors_only", action="store_true", help="Show only error or non-zero exit log entries.")
     a("--run", dest="run_id", metavar="ID", help="Filter by exact BF_RUN execution identifier.")
+    a(
+        "--since",
+        default="",
+        metavar="WHEN",
+        help="Filter entries at or after duration (e.g. 24h, 7d) or ISO date/timestamp.",
+    )
     _add_limit(sp, "all_items", 20, "log entries")
     _add_format(sp, ("json", "jsonl", "text"))
 
@@ -370,54 +519,7 @@ def _register_control_commands(sub: Any) -> None:
         loop_verb="resume",
     )
 
-    st_sp = _add_cmd(
-        sub,
-        "state",
-        "Inspect, acknowledge, reset, or prune .bf/state/, .bf/locks/, and logs/ loop state.",
-        with_brain=False,
-        epilog="Example: bf state show github-issues --format text",
-    )
-    _add_brain_opt(st_sp, dest="state_brain")
-    st_sub = st_sp.add_subparsers(dest="state_action", metavar="ACTION", parser_class=_Parser)
-    st_sub.required = True
-    for act, help_text, epilog, dry_run in (
-        (
-            "show",
-            "Inspect one loop's .bf/state/<loop>.json state (read-only).",
-            "Example: bf state show my-loop --format text",
-            "",
-        ),
-        (
-            "ack",
-            "Clear historical dead-letter counters in one loop's .bf/state/<loop>.json without wiping history.",
-            "Example: bf state ack my-loop -f text",
-            "Preview dead-letter acknowledgment without writing.",
-        ),
-    ):
-        act_sp = _add_cmd(st_sub, act, help_text, epilog=epilog, dry_run=dry_run)
-        act_sp.add_argument("loop", help="Loop name declared in bf.yaml.")
-        _add_format(act_sp, ("json", "text"))
-    st_reset = _add_cmd(
-        st_sub,
-        "reset",
-        "Reset .bf/state/<loop>.json state to idle anchored at current event_seq (or clear only errors with --errors).",
-        epilog="Example: bf state reset my-loop --errors",
-        dry_run="Preview resets without writing.",
-        loop_verb="reset",
-    )
-    st_reset.add_argument(
-        "--errors",
-        dest="errors_only",
-        action="store_true",
-        help="Clear failure, backoff, lag, and dead-letter state without wiping cursor, watermarks, or history.",
-    )
-    _add_cmd(
-        st_sub,
-        "prune",
-        "Delete orphaned .bf/state/, unlocked .bf/locks/, and logs/ artifacts for removed loops.",
-        epilog="Example: bf state prune --dry-run",
-        dry_run="Preview orphans without deleting.",
-    )
+    _register_state_command(sub)
 
     vw_sp = _add_cmd(
         sub,
@@ -441,6 +543,97 @@ def _register_control_commands(sub: Any) -> None:
     vw_exp.add_argument("--force", action="store_true", help="Rebuild projection even when source fingerprint matches.")
     _add_format(vw_exp, ("json", "text"))
 
+    _register_timers_and_intents_commands(sub)
+
+
+def _register_timers_and_intents_commands(sub: Any) -> None:
+    tm_sp = _add_cmd(
+        sub,
+        "timers",
+        "Inspect or cancel pending one-shot event timers (.bf/state/timers.json).",
+        with_brain=False,
+        epilog="Example: bf timers list -f text",
+    )
+    _add_brain_opt(tm_sp, dest="timers_brain")
+    tm_sub = tm_sp.add_subparsers(dest="timers_action", metavar="ACTION", parser_class=_Parser)
+    tm_sub.required = True
+    tm_ls = _add_cmd(tm_sub, "list", "List pending one-shot timers sorted by fire_at (read-only).")
+    tm_ls.add_argument("--kind", default="", metavar="KIND", help="Filter by exact event kind.")
+    tm_ls.add_argument("--source", default="", metavar="NAME", help="Filter by exact event source.")
+    _add_limit(tm_ls, "all_items", 20, "timers")
+    _add_format(tm_ls, ("json", "jsonl", "text"))
+    tm_cn = _add_cmd(tm_sub, "cancel", "Cancel a pending timer by ID.", dry_run="Preview cancellation without writing.")
+    tm_cn.add_argument("timer_id", metavar="ID", help="Pending timer ID.")
+
+    in_sp = _add_cmd(
+        sub,
+        "intent",
+        "Propose, inspect, approve, reject, or prune SHA-256-sealed action intents.",
+        with_brain=False,
+        epilog="Example: bf intent list -f text",
+    )
+    _add_brain_opt(in_sp, dest="intent_brain")
+    in_sub = in_sp.add_subparsers(dest="intent_action", metavar="ACTION", parser_class=_Parser)
+    in_sub.required = True
+
+    in_prop = _add_cmd(in_sub, "propose", "Propose a pending action intent.", dry_run="Preview intent without writing.")
+    in_prop.add_argument("kind", help="Intent kind identifier (e.g. gmail.draft).")
+    in_prop.add_argument("--title", required=True, metavar="TEXT", help="Short single-line summary for humans.")
+    in_prop.add_argument("--source", default="bf", metavar="NAME", help="Originating source/loop name (default: bf).")
+    in_prop.add_argument("--data", default=None, metavar="JSON", help="Optional JSON object payload, or '-' for stdin.")
+    in_prop.add_argument("--expires", default="7d", metavar="DUR", help="Pending expiry duration (default: 7d).")
+    itgrp = in_prop.add_mutually_exclusive_group()
+    itgrp.add_argument("--at", default="", metavar="ISO", help="Optional earliest execution time (ISO date/timestamp).")
+    itgrp.add_argument("--in", dest="in_dur", default="", metavar="DUR", help="Optional earliest execution delay.")
+    in_prop.add_argument("--dedupe-key", default="", metavar="KEY", help="Deduplicate active pending intents by key.")
+    _add_view_opt(in_prop)
+
+    in_ls = _add_cmd(in_sub, "list", "List action intents (read-only).")
+    in_ls.add_argument("--status", default="pending", choices=("pending", "approved", "rejected", "expired", "all"))
+    in_ls.add_argument("--kind", default="", metavar="KIND", help="Filter by exact intent kind.")
+    _add_limit(in_ls, "all_items", 20, "intents")
+    _add_format(in_ls, ("json", "jsonl", "text"))
+
+    in_sh = _add_cmd(in_sub, "show", "Inspect one action intent by ID (read-only).")
+    in_sh.add_argument("intent_id", metavar="ID", help="Intent ID.")
+    _add_format(in_sh, ("json", "text"))
+
+    in_app = _add_cmd(
+        in_sub,
+        "approve",
+        "Approve a pending intent and emit or schedule intent.approved.",
+        dry_run="Preview approval without writing.",
+    )
+    in_app.add_argument("intent_id", metavar="ID", help="Intent ID.")
+    in_app.add_argument(
+        "--sha256",
+        dest="sha256_prefix",
+        default="",
+        metavar="HEX",
+        help="Optional SHA-256 prefix check (7..64 hex chars).",
+    )
+    in_app.add_argument("--reason", default="", metavar="TEXT", help="Optional approval note.")
+    iagrp = in_app.add_mutually_exclusive_group()
+    iagrp.add_argument("--at", default="", metavar="ISO", help="Schedule execution at ISO date/timestamp.")
+    iagrp.add_argument("--in", dest="in_dur", default="", metavar="DUR", help="Schedule execution after duration.")
+
+    in_rej = _add_cmd(
+        in_sub,
+        "reject",
+        "Reject a pending intent and emit intent.rejected.",
+        dry_run="Preview rejection without writing.",
+    )
+    in_rej.add_argument("intent_id", metavar="ID", help="Intent ID.")
+    in_rej.add_argument("--reason", default="", metavar="TEXT", help="Optional rejection reason.")
+
+    in_pr = _add_cmd(
+        in_sub,
+        "prune",
+        "Remove non-pending/expired intents older than --older-than.",
+        dry_run="Preview prune without writing.",
+    )
+    in_pr.add_argument("--older-than", default="30d", metavar="DUR", help="Retention duration (default: 30d).")
+
 
 def build_parser() -> _Parser:
     """Build the complete `bf` CLI `argparse` parser."""
@@ -448,8 +641,8 @@ def build_parser() -> _Parser:
         "Start small (core):\n"
         "  init, build, query, read, review, check, status, schema\n\n"
         "Automate when ready (sensors, loops & supervision):\n"
-        "  ingest, run, watch, emit, events, logs, pause, resume, state, view\n\n"
-        "Brain: --brain > BF_BRAIN > enclosing bf.yaml > ~/brain.\n"
+        "  ingest, run, watch, emit, timers, intent, events, logs, pause, resume, state, view\n\n"
+        "Brain: --brain > enclosing bf.yaml > BF_BRAIN > ~/brain (BF_BRAIN locked when BF_VIEW is set).\n"
         "Exit codes: 0=ok, 1=error, 2=invalid input, 130=SIGINT, 143=SIGTERM (loop scripts: 10=skipped, 75=deferred)."
     )
     p = _Parser(
@@ -460,7 +653,7 @@ def build_parser() -> _Parser:
         allow_abbrev=False,
         **_PARSER_EXTRA,
     )
-    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--version", action=_VersionAction)
     p.add_argument("--no-color", dest="no_color", action="store_true", help="Disable ANSI color output.")
     _add_brain_opt(p, dest="root_brain")
     _add_view_opt(p, dest="root_view")

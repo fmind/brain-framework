@@ -226,8 +226,8 @@ def write_text(root: Path, rel: str, content: str, *, mode: int | None = None) -
 
 
 def write_bf_yaml(root: Path, body: str, *, name: str = "demo") -> Path:
-    """Write `bf.yaml` (`version: 22`, `timezone: UTC`) plus `body`."""
-    return write_text(root, "bf.yaml", f"version: 22\nname: {name}\ntimezone: UTC\n{body}")
+    """Write `bf.yaml` (`version: 23`, `timezone: UTC`) plus `body`."""
+    return write_text(root, "bf.yaml", f"version: 23\nname: {name}\ntimezone: UTC\n{body}")
 
 
 def py_run(code: str, *extra: str) -> str:

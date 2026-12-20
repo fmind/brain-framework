@@ -112,108 +112,101 @@ def test_declared_external_sources_bind_schemas_exclude_search_and_pass_strict_c
         config.load(st)
 
 
-def test_concurrency_pool_timeouts_and_inheritance(tmp_path: Path) -> None:
-    """`concurrency:` pools accept integer workers or `{workers?, timeout?}` and loops inherit their pool timeout."""
+def test_group_timeouts_and_inheritance_rejects_pool_objects(tmp_path: Path) -> None:
+    """`groups.<name>` inherits `pool`/`timeout` onto member loops; `concurrency.<pool>` objects are rejected."""
     st = make_brain(
         tmp_path,
-        "pool-to",
+        "group-to",
         yaml_extra=(
             "concurrency:\n"
-            "  default:\n"
-            "    workers: 4\n"
-            "    timeout: 10m\n"
-            "  agents:\n"
-            "    workers: 2\n"
-            "    timeout: 20m\n"
+            "  default: 4\n"
+            "  agents: 2\n"
             "  fast: 3\n"
+            "groups:\n"
+            "  agents:\n"
+            "    pool: agents\n"
+            "    timeout: 20m\n"
             "  slow-only:\n"
             "    timeout: 15m\n"
             "loops:\n"
             "  a-default:\n"
             "    run: [echo, ok]\n"
             "  a-agent:\n"
-            "    pool: agents\n"
+            "    group: agents\n"
             "    run: [echo, ok]\n"
             "  a-agent-override:\n"
-            "    pool: agents\n"
+            "    group: agents\n"
             "    timeout: 45s\n"
             "    run: [echo, ok]\n"
             "  a-fast:\n"
             "    pool: fast\n"
             "    run: [echo, ok]\n"
             "  a-slow:\n"
-            "    pool: slow-only\n"
+            "    group: slow-only\n"
             "    run: [echo, ok]\n"
         ),
     )
     cfg = config.load(st)
-    assert cfg.effective_pools() == {"default": 4, "agents": 2, "fast": 3, "slow-only": 4}
-    assert cfg.loops["a-default"].timeout == 600
+    assert cfg.effective_pools() == {"default": 4, "agents": 2, "fast": 3}
+    assert cfg.loops["a-default"].timeout == 300
     assert cfg.loops["a-agent"].timeout == 1200
+    assert cfg.loops["a-agent"].pool == "agents"
     assert cfg.loops["a-agent-override"].timeout == 45
-    assert cfg.loops["a-fast"].timeout == 600
+    assert cfg.loops["a-fast"].timeout == 300
     assert cfg.loops["a-slow"].timeout == 900
 
-    for bad_conc in (
+    for bad_cfg in (
         "concurrency:\n  agents: {}\n",
-        "concurrency:\n  agents:\n    timeout: 0s\n",
-        "concurrency:\n  agents:\n    timeout: 48h\n",
-        "concurrency:\n  agents:\n    timeout: '300'\n",
+        "concurrency:\n  agents:\n    workers: 2\n    timeout: 10m\n",
+        "groups:\n  agents:\n    timeout: 0s\n",
+        "groups:\n  agents:\n    timeout: 48h\n",
+        "groups:\n  agents:\n    timeout: '300'\n",
     ):
-        st.write("bf.yaml", f"version: {FORMAT}\nname: pool-to\n{bad_conc}".encode())
+        st.write("bf.yaml", f"version: {FORMAT}\nname: group-to\n{bad_cfg}".encode())
         with pytest.raises(Error):
             config.load(st)
 
 
-def test_concurrency_pool_env_from_inheritance_validation_and_redaction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`concurrency.<pool>.env_from` inherits onto loops with `pool: <name>`, unions cleanly, and blocks protected keys."""
+def test_group_env_from_inheritance_validation_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`groups.<name>.env_from` inherits onto member loops, unions cleanly, and blocks protected keys."""
     probe_script = (
         "import json, os, sys; "
         "print(f\"leaked={os.environ.get('GWS_CLIENT_ID', '')}\", file=sys.stderr); "
         "print(json.dumps({'id': 'p1', 'title': 'Probe', 'text': json.dumps("
-        "{k: os.environ.get(k) for k in ('GWS_CLIENT_ID', 'SHARED_KEY', 'EXTRA_KEY', 'DEFAULT_ONLY', 'WITHHELD')}"
+        "{k: os.environ.get(k) for k in ('GWS_CLIENT_ID', 'SHARED_KEY', 'EXTRA_KEY', 'WITHHELD')}"
         ")}))"
     )
     st = make_brain(
         tmp_path,
-        "pool-env",
+        "group-env",
         yaml_extra=(
             "concurrency:\n"
-            "  default:\n"
-            "    workers: 4\n"
-            "    env_from: [DEFAULT_ONLY]\n"
+            "  default: 4\n"
+            "  gws: 2\n"
+            "groups:\n"
             "  gws:\n"
-            "    workers: 2\n"
+            "    pool: gws\n"
             "    timeout: 10m\n"
             "    env_from: [GWS_CLIENT_ID, SHARED_KEY]\n"
             "  env-only:\n"
-            "    env_from: [POOL_ONLY_KEY]\n"
-            "  plain-pool: 2\n"
+            "    env_from: [GROUP_ONLY_KEY]\n"
             "loops:\n"
-            "  no-pool:\n"
+            "  no-group:\n"
             "    run: [echo, ok]\n"
             "    env_from: [OWN_KEY]\n"
-            "  no-pool-empty:\n"
+            "  no-group-empty:\n"
             f"    run: [{json.dumps(sys.executable)}, -c, {json.dumps(probe_script)}]\n"
             "    ingest: upsert\n"
-            "  explicit-default:\n"
-            "    pool: default\n"
-            "    run: [echo, ok]\n"
             "  gws-only:\n"
-            "    pool: gws\n"
+            "    group: gws\n"
             "    run: [echo, ok]\n"
             "  gws-union:\n"
-            "    pool: gws\n"
+            "    group: gws\n"
             "    env_from: [SHARED_KEY, EXTRA_KEY]\n"
             f"    run: [{json.dumps(sys.executable)}, -c, {json.dumps(probe_script)}]\n"
             "    ingest: upsert\n"
             "  env-only-loop:\n"
-            "    pool: env-only\n"
-            "    run: [echo, ok]\n"
-            "  plain-loop:\n"
-            "    pool: plain-pool\n"
+            "    group: env-only\n"
             "    run: [echo, ok]\n"
             "  daemon-loop:\n"
             "    mode: daemon\n"
@@ -222,59 +215,49 @@ def test_concurrency_pool_env_from_inheritance_validation_and_redaction(
         ),
     )
     cfg = config.load(st)
-    assert cfg.effective_pools() == {"default": 4, "gws": 2, "env-only": 4, "plain-pool": 2}
-    assert cfg.pool_env_from == {
-        "default": ("DEFAULT_ONLY",),
-        "gws": ("GWS_CLIENT_ID", "SHARED_KEY"),
-        "env-only": ("POOL_ONLY_KEY",),
-    }
-    assert cfg.loops["no-pool"].env_from == ("OWN_KEY",)
-    assert cfg.loops["no-pool-empty"].env_from == ()
-    assert cfg.loops["explicit-default"].env_from == ("DEFAULT_ONLY",)
+    assert cfg.effective_pools() == {"default": 4, "gws": 2}
+    assert cfg.loops["no-group"].env_from == ("OWN_KEY",)
+    assert cfg.loops["no-group-empty"].env_from == ()
     assert cfg.loops["gws-only"].env_from == ("GWS_CLIENT_ID", "SHARED_KEY")
     assert cfg.loops["gws-union"].env_from == ("GWS_CLIENT_ID", "SHARED_KEY", "EXTRA_KEY")
-    assert cfg.loops["env-only-loop"].env_from == ("POOL_ONLY_KEY",)
-    assert cfg.loops["plain-loop"].env_from == ()
+    assert cfg.loops["env-only-loop"].env_from == ("GROUP_ONLY_KEY",)
     assert cfg.loops["daemon-loop"].env_from == ("DAEMON_KEY",)
 
     assert verify.validate(st, strict=True)["ok"] is True
 
     # Runtime forwarding, least-privilege isolation, dry-run missing_env_from, and stderr log redaction.
-    monkeypatch.delenv("POOL_ONLY_KEY", raising=False)
+    monkeypatch.delenv("GROUP_ONLY_KEY", raising=False)
     st.write(
         ".env",
         (
             b"GWS_CLIENT_ID=synth-gws-secret-111\n"
             b"SHARED_KEY=synth-shared-secret-222\n"
             b"EXTRA_KEY=synth-extra-secret-333\n"
-            b"DEFAULT_ONLY=synth-default-secret-444\n"
             b"WITHHELD=synth-withheld-555\n"
         ),
         mode=0o600,
     )
     dry = loops.run_loops(st, ("env-only-loop",), dry_run=True)
     assert dry["ok"] is True
-    assert dry["results"][0]["missing_env_from"] == ["POOL_ONLY_KEY"]
+    assert dry["results"][0]["missing_env_from"] == ["GROUP_ONLY_KEY"]
 
-    assert loops.run_loops(st, ("gws-union", "no-pool-empty"))["ok"] is True
+    assert loops.run_loops(st, ("gws-union", "no-group-empty"))["ok"] is True
     gws_obs = json.loads(reader.read_target(st, "gws-union:p1")["record"]["text"])
     assert gws_obs == {
         "GWS_CLIENT_ID": "synth-gws-secret-111",
         "SHARED_KEY": "synth-shared-secret-222",
         "EXTRA_KEY": "synth-extra-secret-333",
-        "DEFAULT_ONLY": None,
         "WITHHELD": None,
     }
     log_txt = st.read("logs/gws-union.jsonl").decode("utf-8")
     assert "synth-gws-secret-111" not in log_txt
     assert "[REDACTED]" in log_txt
 
-    unpooled_obs = json.loads(reader.read_target(st, "no-pool-empty:p1")["record"]["text"])
-    assert unpooled_obs["DEFAULT_ONLY"] is None
-    assert unpooled_obs["GWS_CLIENT_ID"] is None
+    ungrouped_obs = json.loads(reader.read_target(st, "no-group-empty:p1")["record"]["text"])
+    assert ungrouped_obs["GWS_CLIENT_ID"] is None
 
     # Fail-closed validation on blocked keys, duplicates, invalid names, and non-strings.
-    for bad_pool_env in (
+    for bad_group_env in (
         "env_from: [PATH]",
         "env_from: [HOME]",
         "env_from: [BF_CUSTOM]",
@@ -287,7 +270,7 @@ def test_concurrency_pool_env_from_inheritance_validation_and_redaction(
         "env_from: [BAD-NAME]",
         "env_from: FOO",
     ):
-        st.write("bf.yaml", f"version: {FORMAT}\nname: pool-env\nconcurrency:\n  gws:\n    {bad_pool_env}\n".encode())
+        st.write("bf.yaml", f"version: {FORMAT}\nname: group-env\ngroups:\n  gws:\n    {bad_group_env}\n".encode())
         with pytest.raises(Error):
             config.load(st)
 

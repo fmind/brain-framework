@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from typing import Any
 
@@ -288,6 +288,7 @@ def _append_events_batch(
     now: datetime | None = None,
     secrets: Collection[str] = (),
     return_existing: bool = False,
+    locked: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Atomically append one or more validated events to `.bf/state/events.jsonl` under `write.lock`."""
     if not entries:
@@ -319,7 +320,7 @@ def _append_events_batch(
         )
         return preview, deduped_any
 
-    with writer(store):
+    with nullcontext() if locked else writer(store):
         st_dir = state_dir(store)
         prev_seq, dirty = _event_tail(st_dir)
         if dirty:
@@ -347,6 +348,7 @@ def append_event(
     dry_run: bool = False,
     now: datetime | None = None,
     secrets: Collection[str] = (),
+    locked: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Append (or dry-run validate) one durable event in `.bf/state/events.jsonl`; return `(event_dict, was_deduped)`."""
     events_out, deduped = _append_events_batch(
@@ -358,6 +360,7 @@ def append_event(
         now=now,
         secrets=secrets,
         return_existing=True,
+        locked=locked,
     )
     return events_out[0], deduped
 
@@ -408,6 +411,7 @@ def validate_list_events_args(
     since: int | None = None,
     kind: str = "",
     source: str = "",
+    exclude_kinds: Sequence[str] = (),
     limit: int = 20,
     all_items: bool = False,
 ) -> None:
@@ -417,6 +421,9 @@ def validate_list_events_args(
     models.check_limit(limit, all_items=all_items, label="--limit")
     if kind and not models.EVENT_KIND_RE.fullmatch(kind):
         raise InputError("--kind must match ^[a-z][a-z0-9._-]{0,127}$")
+    for ek in exclude_kinds:
+        if not ek or not models.EVENT_KIND_RE.fullmatch(ek):
+            raise InputError("--exclude-kind must match ^[a-z][a-z0-9._-]{0,127}$")
     if source and not models.NAME_RE.fullmatch(source):
         raise InputError("--source must use lowercase letters, digits, and hyphens")
 
@@ -428,13 +435,25 @@ def list_events(
     since: int | None = None,
     kind: str = "",
     source: str = "",
+    exclude_kinds: Sequence[str] = (),
     limit: int = 20,
     all_items: bool = False,
 ) -> dict[str, Any]:
     """Strictly read-only inspection of `.bf/state/events.jsonl`."""
-    validate_list_events_args(since=since, kind=kind, source=source, limit=limit, all_items=all_items)
+    validate_list_events_args(
+        since=since, kind=kind, source=source, exclude_kinds=exclude_kinds, limit=limit, all_items=all_items
+    )
+    excl_set = frozenset(exclude_kinds)
     evs, latest_seq, first_seq = read_events_meta(store, after_seq=0 if since is None else since, heal_cursor=False)
-    filtered = [e for e in evs if (not kind or e.get("kind") == kind) and (not source or e.get("source") == source)]
+    filtered: list[dict[str, Any]] = []
+    excluded_events = 0
+    for e in evs:
+        if (kind and e.get("kind") != kind) or (source and e.get("source") != source):
+            continue
+        if not kind and excl_set and str(e.get("kind") or "") in excl_set:
+            excluded_events += 1
+            continue
+        filtered.append(e)
     total = len(filtered)
     truncated = not all_items and total > limit
     selected = (filtered[:limit] if since is not None else filtered[-limit:]) if truncated else filtered
@@ -447,5 +466,10 @@ def list_events(
         "count": len(items),
         "total": total,
         "truncated": truncated,
+        **(
+            {"excluded_kinds": sorted(excl_set), "excluded_events": excluded_events}
+            if (excl_set and excluded_events)
+            else {}
+        ),
         "items": items,
     }

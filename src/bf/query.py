@@ -51,60 +51,116 @@ def _center_snippet(raw: str, terms: list[str], width: int) -> str:
     return flat[:width]
 
 
-def _match_structured_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tuple[str, str] | None:
-    headings = [h for h in (rec.get("headings") or ()) if isinstance(h, dict)]
-    h1_ids = {str(h.get("id") or "") for h in headings if int(h.get("level") or 0) <= 1}
-    body_txt = unicodedata.normalize("NFC", raw_txt) if isinstance(raw_txt := rec.get("text"), str) else ""
-    folded_body = fold_ascii(body_txt) if body_txt else ""
+def _heading_offsets(headings: Sequence[dict[str, Any]], folded_body: str) -> list[int]:
+    starts: list[int] = []
+    cur = 0
     for h in headings:
-        if int(h.get("level") or 0) < 2:
-            continue
-        txt = str(h.get("title") or "")
-        fh = fold_ascii(txt)
-        if any(t in fh for t in terms):
-            preview = txt
-            if folded_body and fh and (pos := _find_folded_offset(body_txt, (fh,), folded=folded_body)) >= 0:
-                preview = body_txt[pos : pos + width + len(txt)]
-            return _center_snippet(preview, terms, width), str(h.get("id") or "")
+        fh = fold_ascii(str(h.get("title") or ""))
+        if folded_body and fh and (ix := folded_body.find(fh, cur)) >= 0:
+            starts.append(ix)
+            cur = ix + len(fh)
+        else:
+            starts.append(-1)
+    return starts
+
+
+def _section_span_and_bytes(
+    headings: Sequence[dict[str, Any]], starts: Sequence[int], idx: int, lvl: int, body_txt: str, title: str
+) -> tuple[str, int]:
+    start = starts[idx]
+    if start < 0 or not body_txt:
+        return "", len(title.encode("utf-8")) if title else 0
+    next_start = next((s for s in starts[idx + 1 :] if s >= start), len(body_txt))
+    end_sec = next(
+        (
+            starts[j]
+            for j in range(idx + 1, len(headings))
+            if int(headings[j].get("level") or 0) <= lvl and starts[j] >= start
+        ),
+        len(body_txt),
+    )
+    return body_txt[start:next_start], len(body_txt[start:end_sec].encode("utf-8"))
+
+
+def _score_section_matches(
+    rec: dict[str, Any], terms: list[str], phrase: str, width: int
+) -> tuple[str, str, int, list[str]] | None:
+    headings = [h for h in (rec.get("headings") or ()) if isinstance(h, dict)]
+    if not headings:
+        return None
+    body_txt = unicodedata.normalize("NFC", raw_txt) if isinstance(raw_txt := rec.get("text"), str) else ""
+    starts = _heading_offsets(headings, fold_ascii(body_txt) if body_txt else "")
+    tasks_by_sec: dict[str, list[str]] = {}
     for item in rec.get("tasks") or ():
-        if isinstance(item, dict):
-            txt = str(item.get("text") or "")
+        if isinstance(item, dict) and (t_txt := str(item.get("text") or "")):
+            tasks_by_sec.setdefault(str(item.get("section") or ""), []).append(t_txt)
+
+    scored: list[tuple[tuple[int, int, int, int], str, int, str]] = []
+    for idx, h in enumerate(headings):
+        lvl = int(h.get("level") or 0)
+        if lvl < 2:
+            continue
+        hid, title = str(h.get("id") or ""), str(h.get("title") or "")
+        leaf_text, sec_bytes = _section_span_and_bytes(headings, starts, idx, lvl, body_txt, title)
+        sec_tasks = " ".join(tasks_by_sec.get(hid, ()))
+        f_combined = fold_ascii(" ".join((title, leaf_text, sec_tasks)))
+        distinct_all = sum(1 for t in terms if t in f_combined)
+        if distinct_all == 0:
+            continue
+        has_phrase = int(bool(phrase and phrase in f_combined))
+        distinct_title = sum(1 for t in terms if t in fold_ascii(title))
+        preview = leaf_text or (f"{title} {sec_tasks}".strip() if sec_tasks else title)
+        needles = [phrase, *terms] if (phrase and phrase in fold_ascii(preview)) else terms
+        scored.append(
+            ((distinct_all, has_phrase, distinct_title, -idx), hid, sec_bytes, _center_snippet(preview, needles, width))
+        )
+
+    if not scored:
+        return None
+    scored.sort(key=lambda row: row[0], reverse=True)
+    _, best_anc, best_bytes, best_snip = scored[0]
+    seen_anc = {best_anc}
+    extras: list[str] = []
+    for _, hid, _, _ in scored[1:]:
+        if hid and hid not in seen_anc:
+            seen_anc.add(hid)
+            extras.append(hid)
+            if len(extras) == 2:
+                break
+    return best_snip, best_anc, best_bytes, extras
+
+
+def _extract_match_context(rec: dict[str, Any], query_text: str, width: int = 240) -> tuple[str, str, int, list[str]]:
+    raw_tokens = WORD_RE.findall(fold_ascii(query_text)) if query_text else []
+    terms = [t for t in raw_tokens if len(t) >= 2] or raw_tokens
+    phrase = " ".join(terms) if len(terms) >= 2 else ""
+    if terms:
+        if hit := _score_section_matches(rec, terms, phrase, width):
+            return hit
+        needles = [phrase, *terms] if phrase else terms
+        for item in rec.get("tasks") or ():
+            if isinstance(item, dict) and (txt := str(item.get("text") or "")):
+                ft = fold_ascii(txt)
+                if any(t in ft for t in terms):
+                    return _center_snippet(txt, needles, width), "", 0, []
+        if isinstance(txt := rec.get("text"), str) and txt:
             ft = fold_ascii(txt)
             if any(t in ft for t in terms):
-                sec = str(item.get("section") or "")
-                return _center_snippet(txt, terms, width), ("" if sec in h1_ids else sec)
-    return None
-
-
-def _match_text_snippet(rec: dict[str, Any], terms: list[str], width: int) -> tuple[str, str] | None:
-    if not isinstance(txt := rec.get("text"), str) or not txt:
-        return None
-    folded_txt = fold_ascii(txt)
-    pos = min((p for t in terms if (p := folded_txt.find(t)) >= 0), default=-1)
-    if pos < 0:
-        return None
-    anc, cur = "", 0
-    for heading in rec.get("headings") or ():
-        if isinstance(heading, dict) and (t0 := heading.get("title")):
-            folded_h = fold_ascii(str(t0))
-            if folded_h and 0 <= (ix := folded_txt.find(folded_h, cur)) <= pos:
-                cur = ix + len(folded_h)
-                anc = str(heading.get("id") or "") if int(heading.get("level") or 0) >= 2 else ""
-    return _center_snippet(txt, terms, width), anc
-
-
-def _extract_snippet(rec: dict[str, Any], query_text: str, width: int = 240) -> tuple[str, str]:
-    terms = [t for t in WORD_RE.findall(fold_ascii(query_text)) if len(t) >= 2] if query_text else []
-    if terms:
-        if hit := _match_structured_snippet(rec, terms, width):
-            return hit
-        if hit := _match_text_snippet(rec, terms, width):
-            return hit
+                pick = [phrase, *terms] if (phrase and phrase in ft) else terms
+                return _center_snippet(txt, pick, width), "", 0, []
     fallback = str(rec.get("description") or rec.get("title") or rec.get("text") or rec.get("ref") or "")
-    return _center_snippet(fallback, terms, width), ""
+    return _center_snippet(fallback, terms, width), "", 0, []
 
 
-def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", score: float = 0.0) -> dict[str, Any]:
+def _summary_row(
+    rec: dict[str, Any],
+    *,
+    snippet: str = "",
+    anchor: str = "",
+    section_bytes: int = 0,
+    extra_anchors: Sequence[str] = (),
+    score: float = 0.0,
+) -> dict[str, Any]:
     desc = str(rec.get("description") or "")
     opt = {
         "type": rec.get("type"),
@@ -115,6 +171,8 @@ def _summary_row(rec: dict[str, Any], *, snippet: str = "", anchor: str = "", sc
         "description": desc,
         "snippet": snippet if snippet != desc else "",
         "anchor": anchor,
+        "section_bytes": section_bytes if (anchor and section_bytes > 0) else 0,
+        "anchors": [anchor, *extra_anchors] if (anchor and extra_anchors) else [],
     }
     return {
         "ref": rec.get("ref", ""),
@@ -171,7 +229,7 @@ def _select_scan_files(store: Store, spec: QuerySpec, mem_sources: list[str]) ->
 
 
 def _matches_filters(
-    rec: dict[str, Any], rk: str, rs: str, rr: str, spec: QuerySpec, brain_name: str, links_to_set: frozenset[str]
+    rec: dict[str, Any], rk: str, rs: str, rr: str, spec: QuerySpec, links_to_set: frozenset[str]
 ) -> tuple[bool, str]:
     if rs in spec.exclude:
         return False, ""
@@ -198,9 +256,7 @@ def _matches_filters(
     if links_to_set and not any(
         isinstance(lk, dict)
         and isinstance(lk.get("to"), str)
-        and any(
-            t in links_to_set for t in refs.link_match_targets(str(lk.get("kind") or ""), str(lk["to"]), brain_name)
-        )
+        and any(t in links_to_set for t in refs.link_match_targets(str(lk.get("kind") or ""), str(lk["to"])))
         for lk in (rec.get("links") or ())
     ):
         return False, ""
@@ -229,7 +285,7 @@ def _score_record(rec: dict[str, Any], rk: str, rr: str, clauses: Sequence[tuple
 
 
 def _scan_fallback(
-    store: Store, brain_name: str, spec: QuerySpec, mem_sources: list[str]
+    store: Store, spec: QuerySpec, mem_sources: list[str]
 ) -> tuple[list[tuple[dict[str, Any], float]], bool]:
     """Read-only JSONL fallback when `.bf/cache/index.sqlite3` is absent or stale (bounded top-K memory, zero disk mutation)."""
     clauses = index.parse_query_clauses(spec.query_text, fold=fold_ascii) if spec.query_text else []
@@ -244,7 +300,7 @@ def _scan_fallback(
             for _, rec in rows:
                 models.check_scan_limit(scanned := scanned + 1)
                 rs, rr = str(rec.get("source") or ""), str(rec.get("ref") or "")
-                ok, sort_ts = _matches_filters(rec, rk, rs, rr, spec, brain_name, links_to_set)
+                ok, sort_ts = _matches_filters(rec, rk, rs, rr, spec, links_to_set)
                 if not ok or (score := _score_record(rec, rk, rr, clauses)) is None:
                     continue
                 matches.append((score, sort_ts, rr, rec))
@@ -313,7 +369,7 @@ def _normalize_exclude(raw_items: Iterable[str]) -> set[str]:
 def _normalize_links_to(store: Store, cfg: config.Config, raw: str, ctx: reader_io.ReadCtx) -> tuple[str, ...]:
     target = as_input(clean, raw.strip(), "--links-to")
     is_url = target.lower().startswith(("http://", "https://", "mailto:", "urn:"))
-    bare = refs.strip_local_uri(target, cfg.name, strip_anchor=not is_url)
+    bare = refs.strip_local_uri(target, strip_anchor=not is_url)
     if not bare:
         raise InputError("--links-to target must be nonempty")
     cands: list[str] = list(refs.alias_variants(bare))
@@ -347,7 +403,7 @@ def _normalize_links_to(store: Store, cfg: config.Config, raw: str, ctx: reader_
         if isinstance(r := target_rec.get("ref"), str) and r:
             cands.append(r)
         for al in refs.record_aliases(target_rec):
-            cands.extend(refs.alias_variants(refs.strip_local_uri(al, cfg.name, strip_anchor=False)))
+            cands.extend(refs.alias_variants(refs.strip_local_uri(al, strip_anchor=False)))
     return tuple(dict.fromkeys(cands))
 
 
@@ -630,14 +686,14 @@ def query(
             except (sqlite3.Error, index.IndexStaleError, Error):
                 stale_idx = True
     if eng_name != "fts5":
-        hits, trunc = _scan_fallback(store, cfg.name, spec, mem_sources)
+        hits, trunc = _scan_fallback(store, spec, mem_sources)
     if active_view is not None:
         hits = [(rec, score) for rec, score in hits if active_view.allows_record(rec)]
 
     items = [
-        _summary_row(rec, snippet=snip, anchor=anc, score=score)
+        _summary_row(rec, snippet=snip, anchor=anc, section_bytes=sec_b, extra_anchors=extra_ancs, score=score)
         for rec, score in hits
-        for snip, anc in (_extract_snippet(rec, q_clean) if q_clean else ("", ""),)
+        for snip, anc, sec_b, extra_ancs in (_extract_match_context(rec, q_clean) if q_clean else ("", "", 0, []),)
     ]
     unbuilt = _unbuilt_for_scopes(
         store, cfg, resolved_scopes, build_sig=build_sig, notes_count=notes_count, view=active_view

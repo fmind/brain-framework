@@ -428,16 +428,15 @@ def dedupe_typed_links(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def strip_local_uri(ref_s: str, brain_name: str = "", *, strip_anchor: bool = True) -> str:
+def strip_local_uri(ref_s: str, *, strip_anchor: bool = True) -> str:
     """Strip optional `#anchor` and single leading `/` bundle-root prefix from a reference string."""
-    _ = brain_name
     bare = ref_s.partition("#")[0] if strip_anchor else ref_s
     return bare[1:] if bare.startswith("/") and not bare.startswith("//") else bare
 
 
-def link_match_targets(kind: str, raw_to: str, brain_name: str) -> tuple[str, ...]:
+def link_match_targets(kind: str, raw_to: str) -> tuple[str, ...]:
     """Return canonical target(s) for link indexing and matching (keeping both URL#fragment and base URL)."""
-    exact = strip_local_uri(raw_to, brain_name, strip_anchor=(kind != "url"))
+    exact = strip_local_uri(raw_to, strip_anchor=(kind != "url"))
     if not exact:
         return ()
     if kind == "url" and "#" in exact:

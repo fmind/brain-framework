@@ -194,7 +194,7 @@ def redact_truncated_prefix(text: str, keep_chars: int, *, secrets: Collection[s
     return "".join(out).rstrip()
 
 
-FORMAT = 22
+FORMAT = 23
 EXIT_SKIPPED = 10
 EXIT_TEMPFAIL = 75
 DEFAULT_NOTES = ("concepts", "projects", "actions")

@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 
-from bf import config, events, markdown, models, state
+from bf import config, events, markdown, models, state, timers
 from bf.config import Config, LoopSpec
 from bf.models import NOTE_DIRS, Error
 from bf.storage import Store, private_dir
@@ -31,14 +31,17 @@ def _normalize_watched_script(store: Store, raw: str, *, loop_name: str = "") ->
 
 
 def declared_loop_scripts(store: Store, cfg: Config) -> tuple[str, ...]:
-    """Return sorted unique brain-confined script paths declared in enabled loops' `run:` argv."""
+    """Return sorted unique brain-confined script paths declared in enabled loops' `run:`, `gate:`, and `watch.network_probe`."""
     paths = {
         rel
         for loop in cfg.loops.values()
         if loop.enabled
-        for tok in loop.run
+        for tok in (*loop.run, *loop.gate)
         if (rel := _normalize_watched_script(store, tok, loop_name=loop.name))
     }
+    paths.update(
+        rel for tok in cfg.watch.network_probe if (rel := _normalize_watched_script(store, tok, loop_name="watch"))
+    )
     return tuple(sorted(paths))
 
 
@@ -72,7 +75,7 @@ def scan_watch_snapshot(
             _stat_into(store, rel, snap, regular_only=True)
     with suppress(FileNotFoundError, Error, OSError):
         st_dir = private_dir(store, ".bf", "state", create=False)
-        for state_file in (events.EVENTS_FILE, *(f"{dn}.json" for dn in state_names)):
+        for state_file in (events.EVENTS_FILE, timers.TIMERS_FILE, *(f"{dn}.json" for dn in state_names)):
             _stat_into(st_dir, state_file, snap, key=f".bf/state/{state_file}")
     return snap
 
@@ -137,7 +140,9 @@ def classify_change(
         return "note"
     if rel in {"bf.yaml", ".env"} or parts[0] in {"sensors", "routines", "agents"}:
         return "config"
-    if rel == f".bf/state/{events.EVENTS_FILE}" or (rel.startswith(".bf/state/") and rel.endswith(".json")):
+    if rel in {f".bf/state/{events.EVENTS_FILE}", f".bf/state/{timers.TIMERS_FILE}"} or (
+        rel.startswith(".bf/state/") and rel.endswith(".json")
+    ):
         return "wake"
     if parts[0] not in _UNWATCHED_SCRIPT_ROOTS and rel in script_paths:
         return "config"

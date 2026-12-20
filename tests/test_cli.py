@@ -466,15 +466,14 @@ def test_cli_schema_state_formats_and_sigterm_exit_143(
     ev_out = c.json(["emit", "wake.check", "--data", '{"id":"ev-1"}', "--dedupe"])
     assert (ev_out["ok"], ev_out["deduped"]) == (True, False)
     assert "scheduled" not in ev_out
-    for bad_em in (["emit", "wake.check", "--in", "30m"], ["emit", "wake.check", "--at", "2026-12-01T09:00:00Z"]):
-        c.fail(bad_em)
+    c.fail(["emit", "wake.check", "--in", "30m", "--at", "2026-12-01T09:00:00Z"])
 
     ev_j = c.json(["events"])
     assert ev_j["ok"] is True
     assert "pending_timers" not in ev_j
     assert "Events: f20" in c.text(["events", "--format", "text"])
     c.text(["events", "--format", "jsonl", "-n", "1"])
-    assert c.json(["events", "--since", "0", "-n", "1"])["items"][0]["seq"] == 1
+    assert c.json(["events", "--all-kinds", "--since", "0", "-n", "1"])["items"][0]["seq"] == 1
     assert c.json(["events", "--since", "999999"])["items"] == []
     for bad_ev in (
         ["events", "--timers"],
@@ -861,10 +860,10 @@ def test_cli_batch_read_and_targeted_review_ref(tmp_path: Path, run_cli: CliRunn
     c.fail(["review", "--ref", "README.md"])
 
 
-def test_cli_state_ack_and_query_until_repeatable_scope(
+def test_cli_state_ack_removed_kv_and_query_until_repeatable_scope(
     tmp_path: Path, run_cli: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exercise `bf state ack` (`json|text`, `--dry-run`, error codes) and `bf query --until` + repeatable `-s/--scope`."""
+    """Verify removed `bf state ack` exits 2, exercise `bf state kv` & `reset --errors`, and `bf query --until` + `-s`."""
     monkeypatch.setenv("NO_COLOR", "1")
     b = tmp_path / "cli-up"
     run_cli.json(["init", str(b), "--name", "cli-up"])
@@ -874,7 +873,7 @@ def test_cli_state_ack_and_query_until_repeatable_scope(
     (b / "bf.yaml").write_text(
         f"version: {FORMAT}\nname: cli-up\nloops:\n  triage:\n    run: [{sys.executable!r}, -c, 'pass']\n"
     )
-    assert "NO-OP" in c.text(["state", "ack", "triage", "--format", "text"])
+    c.fail(["state", "ack", "triage"], code=2)
 
     st_dir = b / ".bf" / "state"
     st_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -883,56 +882,65 @@ def test_cli_state_ack_and_query_until_repeatable_scope(
         json.dumps(
             {
                 "name": "triage",
-                "status": "ok",
+                "status": "failed",
                 "event_seq": 55,
                 "runs": 12,
                 "last_success": "2026-12-01T10:00:00Z",
                 "dead_lettered": 3,
                 "last_dead_letter_seq": 42,
+                "first_failed_at": "2026-12-01T10:05:00Z",
+                "consecutive_failures": 2,
+                "error": "boom",
             }
         )
         + "\n"
     )
     st_file.chmod(0o600)
 
-    dry_txt = c.text(["state", "ack", "triage", "--dry-run", "--format", "text"])
-    assert "DRY RUN" in dry_txt
-    assert "would clear 3 dead-lettered event(s)" in dry_txt
-    assert "last_dead_letter_seq=42" in dry_txt
+    dry_res = run_cli.json(["state", "--brain", str(b), "reset", "triage", "--errors", "--dry-run"])
+    assert (dry_res["dry_run"], dry_res["errors_only"]) == (True, True)
     assert json.loads(st_file.read_text())["dead_lettered"] == 3
 
-    assert run_cli.json(["state", "--brain", str(b), "ack", "triage"]) == {
-        "ok": True,
-        "brain": "cli-up",
-        "loop": "triage",
-        "exists": True,
-        "cleared": 3,
-        "dead_lettered": 0,
-        "previous_last_dead_letter_seq": 42,
-        "dry_run": False,
-    }
+    rst_res = run_cli.json(["state", "--brain", str(b), "reset", "triage", "--errors"])
+    assert (rst_res["ok"], rst_res["reset"], rst_res["errors_only"]) == (True, ["triage"], True)
     saved = json.loads(st_file.read_text())
-    assert (saved["dead_lettered"], saved["last_dead_letter_seq"], saved["event_seq"], saved["runs"]) == (0, 0, 55, 12)
+    assert (
+        saved["dead_lettered"],
+        saved["last_dead_letter_seq"],
+        saved["first_failed_at"],
+        saved["event_seq"],
+        saved["runs"],
+    ) == (0, 0, "", 55, 12)
 
-    # Re-acking in text mode shows NO-OP; seed again to cover text ACKED path too.
-    assert "NO-OP" in c.text(["state", "ack", "triage", "--format", "text"])
-    st_file.write_text(json.dumps({"name": "triage", "dead_lettered": 1, "last_dead_letter_seq": 7}) + "\n")
-    st_file.chmod(0o600)
-    ack_txt = c.text(["state", "ack", "triage", "--format", "text", "--no-color"])
-    assert "ACKED" in ack_txt
-    assert "cleared 1 dead-lettered event(s)" in ack_txt
+    # `bf state kv` CLI round-trip (set/get/del, --brain, json/text/raw, error codes).
+    kv_dry = run_cli.json(
+        ["state", "kv", "--brain", str(b), "set", "--loop", "triage", "cursor", "42", "--json", "--dry-run"]
+    )
+    assert (kv_dry["dry_run"], kv_dry["value"]) == (True, 42)
+    assert not (st_dir / "triage" / "kv.json").exists()
 
-    # Error paths: unknown loop / invalid name / invalid format -> 2; corrupt file -> 1.
-    for bad_ack in (
-        ["state", "ack", "missing"],
-        ["state", "ack", "BAD_NAME"],
-        ["state", "ack", "triage", "--format", "xml"],
+    kv_set = run_cli.json(["state", "kv", "--brain", str(b), "set", "--loop", "triage", "cursor", "42", "--json"])
+    assert (kv_set["ok"], kv_set["key"], kv_set["value"], kv_set["dry_run"]) == (True, "cursor", 42, False)
+    assert c.text(["state", "kv", "get", "--loop", "triage", "cursor", "--format", "text"]).strip() == (
+        "State kv: triage (cli-up)\n  cursor=42"
+    )
+    assert c.text(["state", "kv", "get", "--loop", "triage", "cursor", "--format", "raw"]).strip() == "42"
+    assert c.json(["state", "kv", "get", "--loop", "triage"])["items"] == {"cursor": 42}
+    assert c.json(["state", "kv", "del", "--loop", "triage", "cursor"])["deleted"] is True
+    assert c.json(["state", "kv", "get", "--loop", "triage", "cursor"])["exists"] is False
+
+    for bad_kv in (
+        ["state", "kv", "get", "--loop", "missing"],
+        ["state", "kv", "set", "--loop", "triage", "bad key", "v"],
+        ["state", "kv", "set", "--loop", "triage", "x", "{bad", "--json"],
     ):
-        c.fail(bad_ack)
+        c.fail(bad_kv)
 
-    st_file.write_text("{corrupt\n")
-    st_file.chmod(0o600)
-    assert "bf:" in c.fail(["state", "ack", "triage"], code=1)
+    # Corrupt KV file fails closed with exit 1.
+    kv_file = st_dir / "triage" / "kv.json"
+    kv_file.write_text("{corrupt\n")
+    kv_file.chmod(0o600)
+    assert "bf:" in c.fail(["state", "kv", "get", "--loop", "triage"], code=1)
 
     # CLI `bf query --until` and repeatable `-s/--scope`.
     (b / "concepts" / "oct.md").write_text(

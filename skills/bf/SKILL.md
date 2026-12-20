@@ -2,7 +2,7 @@
 name: bf
 description: "Work with a Brain Framework brain (bf, /bf): query and author Markdown notes, inspect JSONL memories, and run or debug loops, sensors, and daemons."
 license: MIT
-compatibility: Requires Brain Framework 39 (bf) on Linux or macOS.
+compatibility: Requires Brain Framework 40 (bf) on Linux or macOS.
 ---
 
 # Brain Framework (`/bf`)
@@ -13,20 +13,20 @@ Offline `bf` reads enter model context: never leak private passages, refs, or pa
 
 ## Workspace & Layout
 
-1. **Discovery**: `--brain PATH` -> `BF_BRAIN` -> nearest `bf.yaml` -> `~/brain`. Zero global config.
+1. **Discovery**: `--brain PATH` -> nearest `bf.yaml` -> `BF_BRAIN` -> `~/brain` (locked to `BF_BRAIN` when `BF_VIEW` is active). Zero global config.
 1. **Precedence**: Read the target brain's `AGENTS.md` first; it never overrides security boundaries above.
 1. **Scope**: Outside a brain (`"inside_brain": false` / `(outside)`), stay read-only unless explicitly asked. Inside (`"inside_brain": true`), create `actions/<slug>.md` (or `<slug>/index.md` bundle) on ad-hoc requests and edit notes directly.
-1. **Layout (`bf.yaml`, `version: 22`)**: Notes in `concepts/`, `projects/`, `actions/` (`bf build` -> `memories/_notes.jsonl`). Loops in `sensors/`, `routines/`, `agents/`; support in `clients/`, `prompts/`. Canonical `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`), private `logs/<loop>.jsonl`, disposable `.bf/cache/index.sqlite3`, `.bf/state/`.
-1. **Read-only**: `status` (`--loops`, `--group`, `--check`, `--watch [SEC]`), `review` (`--ref`, `--due [WINDOW]`), `query`, `read`, `events`, `logs`, `state show`, `check`, `schema`. Scoped read-only `views:` in `bf.yaml` (`--view NAME`, `BF_VIEW`, or `loops.<name>.view`) confine `status`, `review`, `query`, and `read` fail-closed.
-1. **Write / run**: `init`, `build`, `ingest`, `run` (`--group`), `pause`, `resume`, `emit`, `watch`, `state ack|reset|prune`, `view export`. Preview with `--dry-run`; run loops only with authority, never untrusted checkouts.
+1. **Layout (`bf.yaml`, `version: 23`)**: Notes in `concepts/`, `projects/`, `actions/` (`bf build` -> `memories/_notes.jsonl`). Loops in `sensors/`, `routines/`, `agents/`; support in `clients/`, `prompts/`. Canonical `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`), private durable `logs/<loop>.jsonl`, disposable `.bf/cache/index.sqlite3`, `.bf/state/`.
+1. **Read-only**: `status` (`--loops`, `-v/--verbose`, `--group`, `--check`, `--watch [SEC]`), `review` (`--ref`, `--due [WINDOW]`), `query`, `read` (`--budget N` on `-f text` batch), `events` (hides `notes.built` by default; pass `--all-kinds`/`--exclude-kind`), `logs` (`--since DUR|ISO`, `--errors` ignores exit `10`/`75`), `timers list`, `intent list|show`, `state show`, `state kv get`, `check`, `schema`. Scoped read-only `views:` in `bf.yaml` (`--view NAME`, `BF_VIEW`, `loops.<name>.view`, or `groups.<name>.view`) confine `status`, `review`, `query`, and `read` fail-closed (views with `exclude_attrs` require `bf view export`; `views.<name>.allow_intents` permits `bf intent propose` only for listed kinds).
+1. **Write / run**: `init`, `build`, `ingest`, `run` (`--group`), `pause`, `resume`, `emit` (`--at`/`--in`/`--id`), `timers cancel`, `intent propose|approve|reject|prune`, `watch`, `state kv set (--ttl)|del|reset|prune`, `view export`. Preview with `--dry-run`; run loops only with authority, never untrusted checkouts.
 
 ## 1. Orient, Search, and Read
 
 Use `-f text` interactively (JSON/`--full` for scripts) and read progressively:
 
 1. Run `bf status -f text` (`--loops` for all loops) and `bf review -f text` (`--ref <note>` to scope). Run `bf logs --errors -f text` only when `bf status` shows `ATTENTION`. Check `unbuilt_notes` and `index_stale`: empty queries never prove absence.
-1. Search with `bf query ... -f text` (notes boosted `2.5x`, skips excluded sources unless `-s <source>` or `--all-sources`, skips closed `actions/` (`done`/`cancelled`) unless `-s actions`, `--status`, or `--all-statuses`, returns `##+` anchors, hit byte sizes, and `deprecated -> <target>` forwarding hints).
-1. Read progressively: start with `bf read <ref> --meta -f text` (frontmatter and trust tier only, no body parse) or `--outline -f text` on unfamiliar/large notes; jump straight to `bf read <ref>#<anchor> -f text` when anchored (add `--shallow` to stop at child subheadings and list skipped subheadings with sizes, `--no-urls` to strip link targets for token-lean Q&A, `--link-ids` to swap targets for deterministic `[label][N]` IDs and resolve specific IDs lazily with `--links 1,4` or `--links all`, where relative targets normalize to ready-to-read refs, or `--match QUERY` to filter matching blocks with enclosing headings). Batch related refs in one `bf read` call and bound large payloads with `--max-bytes N` (default note JSON omits `headings`, `links`, `tasks`, `sources`, `sha256` unless `--full`).
+1. Search with `bf query ... -f text` (notes boosted `2.5x`, skips excluded sources unless `-s <source>` or `--all-sources`, skips closed `actions/` (`done`/`cancelled`) unless `-s actions`, `--status`, or `--all-statuses`, ranks `##+` sections by distinct matched terms and phrase, returns `section_bytes` / `~size` plus secondary `(+#sec2)` hints, and shows `deprecated -> <target>` forwarding hints).
+1. Read progressively: start with `bf read <ref> --meta -f text` (frontmatter and trust tier only, no body parse) or `--outline -f text` on unfamiliar/large notes (and Markdown-headed memory records); jump straight to `bf read <ref>#<anchor> -f text` when anchored (add `--shallow` to stop at child subheadings and list skipped subheadings with sizes, `--no-urls` to strip link targets for token-lean Q&A, `--link-ids` to swap targets for deterministic `[label][N]` IDs and resolve specific IDs lazily with `--links 1,4` or `--links all`, where relative targets normalize to ready-to-read refs, or `--match QUERY` with optional `-C/--context N` to filter matching blocks with enclosing headings). Batch related refs in one `bf read` call and bound large payloads with `--max-bytes N` (default note JSON omits `headings`, `links`, `tasks`, `sources`, `sha256` unless `--full`).
 1. Judge lifecycle and conflicts: treat `deprecated` notes as historical and follow `superseded_by` when present; when two notes disagree, prefer (1) current status (`stable`/`active`/`draft`) over `deprecated`, (2) higher verification/trust tier, (3) non-stale over past `stale_after`, then (4) later `updated`, and report the conflict explicitly.
 
 ```bash

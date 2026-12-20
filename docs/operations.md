@@ -19,6 +19,8 @@ bf watch
 bf status --watch
 ```
 
+On an interactive terminal, `bf watch` opens a scrollable, filterable, read-only cockpit (`Loops`, `Events`, `Logs`, `Health`) with adaptive refresh (`0.5s` when running or changing, `1.5s` under attention, `3.0s` when idle). Press `/` to filter, `f` to cycle state or errors, `s`/`o` to sort, `p` to pause refresh, `1`-`4` to switch tabs, and `q` to stop.
+
 For 24/7 operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` recovers via wake-jump detection (`>= 30s`), success-triggered recovery sweeps (`300s` cooldown), or `SIGUSR1` (POSIX); use `bf run --failed` to retry on demand.
 
 ## 2. Control live loops and forgotten records
@@ -29,9 +31,12 @@ Operate live loops without editing `bf.yaml`:
 bf pause github-issues --for 2h             # Mute a flaky loop temporarily
 bf resume github-issues                     # Resume early
 bf state show github-issues --format text   # Inspect a loop's checkpoint safely mid-run
-bf logs github-issues --errors --format text # Inspect recent redacted loop error logs
-bf state ack github-issues                  # Clear historical dead-letter count without resetting history
-bf state reset github-issues --errors       # Clear error/backoff/degraded state without wiping cursors
+bf logs github-issues --errors --since 24h -f text # Inspect recent redacted loop error logs (ignores exit 10/75)
+bf state kv set --loop github-issues tok val --ttl 1h # Private 0600 per-loop KV state with optional TTL
+bf state kv get --loop github-issues cursor    # Read private 0600 per-loop KV state (or use BF_LOOP)
+bf timers list -f text                      # Inspect pending one-shot timers scheduled via bf emit --at/--in
+bf intent list -f text                      # Review pending SHA-256-sealed action intents
+bf state reset github-issues --errors       # Clear error/backoff/degraded/dead-letter state without wiping cursors
 ```
 
 If an ingested record should stay removed on future syncs, list its ID (one per line, bare `<id>` or `<source>:<id>`) in `memories/<source>.forgotten` instead of overriding snapshot safety checks.
@@ -44,23 +49,17 @@ Before crossing a major version, back up your brain and check `Breaking changes`
 
 ## 4. Maintenance runbook
 
-**Acknowledge historical dead letters**
-
-1. Inspect `.bf/state/<loop>.json` with `bf state show <loop>` and preview with `bf state ack <loop> --dry-run --format text`.
-2. Run `bf state ack <loop> --format text`.
-3. Blast radius: resets only `dead_lettered` and `last_dead_letter_seq` to `0` atomically (`0600`), preserving `event_seq`, watermarks, pause state, and run history. Verify `(N dead-lettered)` clears in `bf status --loops --format text`.
-
-**Reset loop errors or a stuck cursor**
+**Reset loop errors, dead letters, or a stuck cursor**
 
 1. Check `bf status --format text` and `bf logs <loop> --errors --format text`, and back up `.bf/state/<loop>.json` if you want a rollback copy.
-2. To clear only `error`, `status`, backoff counters, `dead_lettered`, `pending_events_missed`, and degraded `incomplete` flags while preserving `event_seq`, `schedule_last`, `last_success`, `runs`/`failures`, and `paused`, run `bf state reset <loop> --errors --dry-run` then `bf state reset <loop> --errors`.
+2. To clear only `error`, `status`, `first_failed_at`, backoff counters, `dead_lettered`, `last_dead_letter_seq`, `pending_events_missed`, and degraded `incomplete` flags while preserving `event_seq`, `schedule_last`, `last_success`, `runs`/`failures`, and `paused`, run `bf state reset <loop> --errors --dry-run` then `bf state reset <loop> --errors`.
 3. For a full reset (clearing schedule anchors so the next run re-backfills `window.backfill`, wiping run history and watermarks, clearing `paused`, and anchoring `event_seq` at the latest event), preview with `bf state reset <loop> --dry-run` then run `bf state reset <loop>`. Verify with `bf status --format text`.
 
-**Prune removed loop artifacts**
+**Prune removed loop and lock artifacts**
 
 1. Preview with `bf state prune --dry-run` and copy any `.bf/state/<loop>.json`, `.bf/state/<loop>/`, or `logs/<loop>.jsonl` files you want to keep.
 2. Run `bf state prune`.
-3. Blast radius: deletes orphaned state files, state dirs, unlocked lock files, and logs for loops removed from `bf.yaml` (active locked loops are skipped). Verify `orphans` clears in `bf status --format text`.
+3. Blast radius: deletes orphaned state files, state dirs, unlocked `loop-*.lock`/`log-*.lock`/`source-*.lock`/`view-*.lock` files, and logs for removed loops (active locked loops/sources are skipped). Verify `orphans` clears in `bf status --format text`.
 
 **Rebuild a corrupt or stale search cache**
 

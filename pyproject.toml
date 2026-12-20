@@ -1,7 +1,7 @@
 # https://packaging.python.org/en/latest/specifications/pyproject-toml/
 [project]
 name = "brain-framework"
-version = "39.0.0"
+version = "40.0.0"
 description = "Brain Framework: from information to informed actions."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,6 +42,7 @@ dependencies = [
   "jsonschema-rs>=0.63.0,<1",
   "markdown-it-py>=3.0.0,<5",
   "pyyaml>=6.0.3,<7",
+  "textual>=8.2.8,<9",
 ]
 
 [project.urls]

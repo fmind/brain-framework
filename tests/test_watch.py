@@ -1059,7 +1059,7 @@ def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
         tmp_path,
         "wake-brain",
         yaml_extra=(
-            "concurrency: 1\nloops:\n"
+            "watch:\n  wake_settle: 0\nconcurrency: 1\nloops:\n"
             f"  net:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n    ingest: upsert\n"
             f"  net2:\n    when: 1h\n    run: [{sys.executable!r}, sensors/ok.py]\n    ingest: upsert\n"
         ),
@@ -1082,7 +1082,6 @@ def test_watch_detects_suspend_wake_settles_and_retries_failed_loops(
 
     monkeypatch.setattr(watch.time, "time", fake_time)
     monkeypatch.setattr(watch, "_WAKE_JUMP_SECS", 30.0)
-    monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.05)
     monkeypatch.setattr(watch, "next_due_delay", fake_delay)
 
     capsys.readouterr()
@@ -1129,7 +1128,7 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
         tmp_path,
         "wake-err",
         yaml_extra=(
-            "loops:\n"
+            "watch:\n  wake_settle: 0\nloops:\n"
             f"  bot:\n    mode: daemon\n    run: {json.dumps([py, '-c', 'import time; time.sleep(5)'])}\n"
             f"  net:\n    run: {json.dumps([py, '-c', 'print(1)'])}\n    when: 1h\n"
         ),
@@ -1144,7 +1143,6 @@ def test_watch_wake_wakes_daemons_and_preserves_retry_across_tick_error(
     monkeypatch.setattr(bot_stream, "wake_backoff", lambda: woken.append("bot"))
     sup.daemons["bot"] = ((), bot_stream)
     monkeypatch.setattr(watch, "_WAKE_JUMP_SECS", 30.0)
-    monkeypatch.setattr(watch, "_WAKE_SETTLE_SECS", 0.0)
     monkeypatch.setattr(watch.time, "time", lambda: 10000.0)
     monkeypatch.setattr(watch.time, "monotonic", lambda: 100.0)
     sup.wake_event.set()

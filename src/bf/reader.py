@@ -6,6 +6,7 @@ import posixpath
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
@@ -118,6 +119,14 @@ def _cap_json_bytes(out: dict[str, Any], max_bytes: int | None) -> dict[str, Any
 
 def _outline_from_text(brain: str, ref: str, path: str, text: str, *, target_kind: str) -> dict[str, Any]:
     clean_body = models.strip_unsafe_text(text).strip()
+    headings: list[dict[str, Any]] = []
+    open_tasks = 0
+    if clean_body:
+        with suppress(Error):
+            _, parsed_headings, _, tasks, _, _ = markdown_syntax.parse_body(ref, clean_body)
+            if parsed_headings:
+                headings = markdown.outline_headings_from_body(clean_body, parsed_headings)
+            open_tasks = sum(1 for t in tasks if isinstance(t, dict) and not t.get("done"))
     return {
         "ok": True,
         "brain": brain,
@@ -127,9 +136,9 @@ def _outline_from_text(brain: str, ref: str, path: str, text: str, *, target_kin
         "path": path,
         "lines": len(clean_body.splitlines()) if clean_body else 0,
         "bytes": len(clean_body.encode("utf-8")),
-        "headings": [],
+        "headings": headings,
         "links_count": 0,
-        "open_tasks": 0,
+        "open_tasks": open_tasks,
     }
 
 
@@ -208,6 +217,7 @@ class _ReadOpts:
     links: str | None = None
     links_spec: frozenset[int] | None = None
     match: str = ""
+    context: int = 0
     brain_rel_prefix: str = ""
 
 
@@ -232,7 +242,7 @@ def _transform_body(
     else:
         out = body
     if opts.match:
-        matched, count = filter_matching_blocks(out, opts.match)
+        matched, count = filter_matching_blocks(out, opts.match, context=opts.context)
         return matched, count, links_cnt
     return out, None, links_cnt
 
@@ -537,35 +547,47 @@ def _validate_read_flag_combos(
     link_ids: bool,
     links: str | None,
     match: str | None,
+    context: int = 0,
 ) -> None:
-    pairs = (
-        (meta and outline, "--meta cannot be combined with --outline"),
-        (meta and full, "--meta cannot be combined with --full"),
-        (meta and shallow, "--meta cannot be combined with --shallow"),
-        (meta and fmt == "raw", "--meta cannot be combined with --format raw"),
-        (meta and no_urls, "--meta cannot be combined with --no-urls"),
-        (meta and link_ids, "--meta cannot be combined with --link-ids"),
-        (meta and match is not None, "--meta cannot be combined with --match"),
-        (meta and links is not None, "--meta cannot be combined with --links"),
-        (shallow and outline, "--shallow cannot be combined with --outline"),
-        (shallow and full, "--shallow cannot be combined with --full"),
-        (shallow and links is not None, "--shallow cannot be combined with --links"),
-        (outline and full, "--outline cannot be combined with --full"),
-        (outline and fmt == "raw", "--outline cannot be combined with --format raw"),
-        (outline and no_urls, "--no-urls cannot be combined with --outline"),
-        (outline and link_ids, "--link-ids cannot be combined with --outline"),
-        (outline and match is not None, "--match cannot be combined with --outline"),
-        (outline and links is not None, "--links cannot be combined with --outline"),
-        (link_ids and no_urls, "--link-ids cannot be combined with --no-urls"),
-        (link_ids and links is not None, "--link-ids cannot be combined with --links"),
-        (links is not None and no_urls, "--links cannot be combined with --no-urls"),
-        (links is not None and match is not None, "--links cannot be combined with --match"),
-        (links is not None and full, "--links cannot be combined with --full"),
-        (full and fmt != "json", "--full applies only to --format json"),
-    )
-    for bad, msg in pairs:
-        if bad:
-            raise InputError(msg)
+    has_links = links is not None
+    has_match = match is not None
+    modes = [name for on, name in ((meta, "--meta"), (outline, "--outline"), (has_links, "--links")) if on]
+    if len(modes) > 1:
+        raise InputError(f"{modes[0]} cannot be combined with {modes[1]}")
+    if meta or outline:
+        flag = "--meta" if meta else "--outline"
+        for bad, other in (
+            (fmt == "raw", "--format raw"),
+            (full, "--full"),
+            (shallow, "--shallow"),
+            (no_urls, "--no-urls"),
+            (link_ids, "--link-ids"),
+            (has_match, "--match"),
+            (context > 0, "--context"),
+        ):
+            if bad:
+                raise InputError(f"{other} cannot be combined with {flag}")
+        return
+    if has_links:
+        for bad, other in (
+            (full, "--full"),
+            (shallow, "--shallow"),
+            (no_urls, "--no-urls"),
+            (link_ids, "--link-ids"),
+            (has_match, "--match"),
+            (context > 0, "--context"),
+        ):
+            if bad:
+                raise InputError(f"--links cannot be combined with {other}")
+        return
+    if link_ids and no_urls:
+        raise InputError("--link-ids cannot be combined with --no-urls")
+    if shallow and full:
+        raise InputError("--shallow cannot be combined with --full")
+    if full and fmt != "json":
+        raise InputError("--full applies only to --format json")
+    if context > 0 and not has_match:
+        raise InputError("--context requires --match")
 
 
 def validate_read_args(
@@ -581,10 +603,13 @@ def validate_read_args(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> str:
     """Validate brain-independent `bf read` arguments and return the stripped, control-free target."""
     if fmt not in {"json", "raw", "text"}:
         raise InputError("format must be 'json', 'raw', or 'text'")
+    if type(context) is not int or not (0 <= context <= 20):
+        raise InputError("--context must be between 0 and 20")
     _validate_read_flag_combos(
         fmt=fmt,
         meta=meta,
@@ -595,6 +620,7 @@ def validate_read_args(
         link_ids=link_ids,
         links=links,
         match=match,
+        context=context,
     )
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise InputError("--max-bytes must be at least 1")
@@ -621,6 +647,7 @@ def validate_read_many_args(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> list[str]:
     """Validate brain-independent multi-target `bf read` arguments and return deduplicated targets in order."""
     if not raw_targets:
@@ -642,6 +669,7 @@ def validate_read_many_args(
             link_ids=link_ids,
             links=links,
             match=match,
+            context=context,
         )
         for raw in raw_targets
     ]
@@ -752,6 +780,7 @@ def _read_cross_brain(
         links=opts.links,
         links_spec=opts.links_spec,
         match=opts.match,
+        context=opts.context,
         brain_rel_prefix=sib_roots.get(host, ""),
     )
     resolved = _resolve_note_path(sib, rest, None)
@@ -840,6 +869,7 @@ def read_target(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> str: ...
 @overload
 def read_target(
@@ -859,6 +889,7 @@ def read_target(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> dict[str, Any]: ...
 @overload
 def read_target(
@@ -878,6 +909,7 @@ def read_target(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> dict[str, Any] | str: ...
 def read_target(
     store: Store,
@@ -896,6 +928,7 @@ def read_target(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> dict[str, Any] | str:
     """Strictly read-only allowlisted resolver for notes, `#anchor` sections, `source:id` records, aliases, or declared sibling notes."""
     target = validate_read_args(
@@ -910,6 +943,7 @@ def read_target(
         link_ids=link_ids,
         links=links,
         match=match,
+        context=context,
     )
     clean_match = _validate_match_opt(match)
     links_spec = _validate_links_opt(links)
@@ -932,6 +966,7 @@ def read_target(
                 links=links,
                 links_spec=links_spec,
                 match=clean_match,
+                context=context,
             )
             res_doc = _read_one(store, cfg, ctx, target, opts_t)
             if not isinstance(res_doc, dict):
@@ -955,6 +990,7 @@ def read_target(
             links=links,
             links_spec=links_spec,
             match=clean_match,
+            context=context,
         )
         return _read_one(store, cfg, ctx, target, opts)
 
@@ -974,6 +1010,7 @@ def _read_targets_with_extras(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> tuple[dict[str, Any], dict[str, tuple[str, list[str]]]]:
     targets = validate_read_many_args(
         raw_targets,
@@ -987,6 +1024,7 @@ def _read_targets_with_extras(
         link_ids=link_ids,
         links=links,
         match=match,
+        context=context,
     )
     clean_match = _validate_match_opt(match)
     links_spec = _validate_links_opt(links)
@@ -1008,6 +1046,7 @@ def _read_targets_with_extras(
         links=links,
         links_spec=links_spec,
         match=clean_match,
+        context=context,
     )
     results: list[dict[str, Any]] = []
     found_cnt = missing_cnt = 0
@@ -1050,6 +1089,7 @@ def read_targets(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> dict[str, Any]:
     """Read multiple targets in order sharing config and SQLite cache, preserving missing targets as per-item errors."""
     batch, _ = _read_targets_with_extras(
@@ -1065,8 +1105,31 @@ def read_targets(
         link_ids=link_ids,
         links=links,
         match=match,
+        context=context,
     )
     return batch
+
+
+def _allocate_budget_caps(sizes: Sequence[int], budget: int) -> list[int | None]:
+    """Two-pass fair byte allocation across rendered items; returns per-item caps (`None` if unchanged)."""
+    n = len(sizes)
+    if n == 0 or sum(sizes) <= budget:
+        return [None] * n
+    floor = 256
+    remaining = budget
+    caps: list[int | None] = [None] * n
+    oversized = list(range(n))
+    while oversized:
+        share = max(floor, remaining // len(oversized))
+        small = [i for i in oversized if sizes[i] <= share]
+        if not small:
+            for i in oversized:
+                caps[i] = share
+            break
+        for i in small:
+            remaining -= sizes[i]
+        oversized = [i for i in oversized if sizes[i] > share]
+    return caps
 
 
 def read_targets_text(
@@ -1074,6 +1137,7 @@ def read_targets_text(
     raw_targets: Sequence[str],
     *,
     max_bytes: int | None = None,
+    budget: int | None = None,
     warn_raw_trunc: bool = False,
     color: bool = False,
     meta: bool = False,
@@ -1084,8 +1148,13 @@ def read_targets_text(
     link_ids: bool = False,
     links: str | None = None,
     match: str | None = None,
+    context: int = 0,
 ) -> tuple[bool, str]:
-    """Read and render multiple targets for `--format text` with optional per-target `--max-bytes`."""
+    """Read and render multiple targets for `--format text` with optional per-target `--max-bytes` or total `--budget`."""
+    if budget is not None and budget < 256:
+        raise InputError("--budget must be at least 256 bytes")
+    if budget is not None and max_bytes is not None:
+        raise InputError("--budget and --max-bytes are mutually exclusive")
     batch, extras = _read_targets_with_extras(
         store,
         raw_targets,
@@ -1099,7 +1168,36 @@ def read_targets_text(
         link_ids=link_ids,
         links=links,
         match=match,
+        context=context,
     )
+    if budget is not None:
+        sep = f"\n\n{'\033[90m' if color else ''}---{'\033[0m' if color else ''}\n\n"
+        sep_cost = len(sep.encode("utf-8")) * max(0, len(batch.get("results") or ()) - 1)
+        rendered_raw = [
+            render_read.format_read_text(
+                entry,
+                color=color,
+                markdown_body=extras.get(str(entry.get("ref") or ""), (None, None))[0]
+                if entry.get("kind") == "note" and not isinstance(entry.get("links"), Mapping)
+                else None,
+                fm_links=extras.get(str(entry.get("ref") or ""), (None, None))[1]
+                if entry.get("kind") == "note" and not isinstance(entry.get("links"), Mapping)
+                else None,
+                no_urls=no_urls,
+                link_ids=link_ids,
+            ).rstrip("\n")
+            if entry.get("ok")
+            else f"ERROR  {entry.get('target', '')}  {entry.get('error', 'not found')}"
+            for entry in (batch.get("results") or ())
+            if isinstance(entry, Mapping)
+        ]
+        avail = max(256, budget - sep_cost)
+        caps = _allocate_budget_caps([len(chunk.encode("utf-8")) for chunk in rendered_raw], avail)
+        capped = [
+            (_cap_text_bytes(chunk, cap, color=color, warn=warn_raw_trunc) if cap is not None else chunk)
+            for chunk, cap in zip(rendered_raw, caps, strict=True)
+        ]
+        return bool(batch["ok"]), (sep.join(capped) + "\n") if capped else ""
     cap = (
         (lambda txt: _cap_text_bytes(txt, max_bytes, color=color, warn=warn_raw_trunc))
         if max_bytes is not None
