@@ -1,6 +1,0 @@
-# Docs: https://jactionlint.jdx.dev/config
-profile: pedantic
-rules:
-  # dependabot.yml sets open-pull-requests-limit: 0 for security-updates-only mode;
-  # verify directories: ["/", "/.github/actions/**/*"] explicitly when composite actions exist.
-  dependabot-missing-actions-update: off

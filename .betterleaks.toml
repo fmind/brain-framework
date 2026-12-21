@@ -1,10 +1,39 @@
-# https://github.com/betterleaks/betterleaks/blob/main/docs/config.md
-title = "brain-framework"
+# Docs: https://github.com/betterleaks/betterleaks/blob/main/docs/config.md
+# Guarded prefilter skips working-tree caches during `betterleaks fs` while never skipping Git history.
+
+minVersion = "2.0.0"
+
+prefilter = '''
+(attributes["git.sha"] ?? "") == "" && matchesAny(attributes["path"] ?? "", [
+  `^(?:\./)?(?:\.git|\.agents/tmp|\.cache|\.pytest_cache|\.ruff_cache|\.ty_cache|\.venv|dist|htmlcov|site)(?:/|$)`,
+])
+'''
+
+filter = '''
+(
+  attributes["git.sha"] == "2020d27d45727cd52d68e8199ac4446c65177a20"
+  && attributes["path"] == "src/bf/proc.py"
+  && finding.rule_id == "private-key"
+  && finding.line contains "_append_redacted("
+) || (
+  attributes["git.sha"] in [
+    "123972d6e78b5d3bc9985cc92e6dad6eab01bef4",
+    "d288bf26bbbf9836b1dc9b6c93e1cf780fb435e5",
+    "f198b70d9965d4fdf2eb7ae672346ad60eec4aed",
+  ]
+  && attributes["path"] in [
+    "services/preset_failfast_test.go",
+    "services/git_log_json_test.go",
+    "services/preset_script_test.go",
+    "tests/assets/test_helper_local.py",
+  ]
+  && finding.rule_id == "generic-credential-uri"
+) || (
+  (attributes["git.sha"] ?? "") == ""
+  && attributes["path"] == "tests/assets/test_helper_local.py"
+  && finding.rule_id == "generic-credential-uri"
+)
+'''
 
 [extend]
 useDefault = true
-
-# Working-tree-only skips for `betterleaks dir`; `betterleaks git` scans history/staged blobs without this allowlist.
-[[allowlists]]
-description = "Ignored generated output: environments, builds, caches, reports and the rendered site."
-paths = ['''^(\./)?(\.agents/tmp|\.cache|\.pytest_cache|\.ruff_cache|\.ty_cache|\.venv|dist|htmlcov|site)/''']
