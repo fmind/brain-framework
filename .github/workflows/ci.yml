@@ -13,6 +13,7 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
+  MISE_LOCKED: "1"
   UV_LOCKED: "1"
 jobs:
   check:
@@ -27,7 +28,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install locked toolchain
-        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          min_version: "2026.12.3"
+          minimum_release_age: 2d
+          install_args: --locked
+          cache: true
+          cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
       - name: Sync locked Python dependencies
         env:
           UV_MALWARE_CHECK: "1"
@@ -59,7 +66,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install locked toolchain
-        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          min_version: "2026.12.3"
+          minimum_release_age: 2d
+          install_args: --locked
+          cache: true
+          cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
       - name: Sync locked Python dependencies
         env:
           UV_MALWARE_CHECK: "1"

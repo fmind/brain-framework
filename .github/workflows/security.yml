@@ -8,17 +8,44 @@ permissions: {}
 defaults:
   run:
     shell: bash
+env:
+  MISE_LOCKED: "1"
+  UV_LOCKED: "1"
 concurrency:
   group: security
   cancel-in-progress: true
 jobs:
   scan:
     name: Full-history and dependency scan
-    uses: fmind/.github/.github/workflows/mise-security.yml@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     permissions:
       contents: read
-    with:
-      timeout-minutes: 30
+    steps:
+      - name: Checkout complete history
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install mise and security tools
+        id: setup
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          min_version: "2026.12.3"
+          minimum_release_age: 2d
+          install_args: --locked
+          cache: false
+      - name: Scan complete Git history
+        run: mise run check:leaks:full
+      - name: Audit locked dependencies
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
+        run: mise run check:network
+      - name: Audit workflows online
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mise run check:actions:online
   install:
     name: Unlocked installation (Python ${{ matrix.python }})
     runs-on: ubuntu-26.04
@@ -35,9 +62,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install locked toolchain
-        uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          tools: "python uv"
+          min_version: "2026.12.3"
+          minimum_release_age: 2d
+          install_args: --locked -- python uv
+          cache: false
       - name: Build distributions
         run: uv build --clear --no-sources
       - name: Smoke-test distributions with newest allowed dependencies

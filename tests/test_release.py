@@ -39,11 +39,11 @@ def test_release_notes_print_exactly_one_section(tmp_path: Path) -> None:
 
 
 def test_every_workflow_pins_the_same_shared_actions() -> None:
-    # Keep CI, CD, and security pinned to one fmind/.github SHA so mise setup matches across jobs.
+    # Keep CI, CD, and security pinned to one jdx/mise-action SHA so mise setup matches across jobs.
     refs = {
         match.group(1)
         for path in (ROOT / ".github/workflows").glob("*.yml")
-        for match in re.finditer(r"uses:\s+fmind/\.github/[^\s@]+@([0-9a-f]{40})\b", path.read_text())
+        for match in re.finditer(r"uses:\s+jdx/mise-action@([0-9a-f]{40})\b", path.read_text())
     }
     assert len(refs) == 1, refs
 
