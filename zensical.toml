@@ -27,7 +27,6 @@ nav = [
   ] },
   { "Reference" = [
     { "Reference" = "reference.md" },
-    { "Changelog" = "changelog.md" },
     { "License" = "license.md" },
   ] },
 ]
@@ -119,7 +118,7 @@ toc.permalink = true
 pymdownx.details = {}
 pymdownx.highlight.line_spans = "__span"
 pymdownx.highlight.pygments_lang_class = true
-# Fail build if included repo files (changelog, license) are missing.
+# Fail build if included repo files (license) are missing.
 pymdownx.snippets.check_paths = true
 pymdownx.snippets.restrict_base_path = true
 pymdownx.superfences = {}
@@ -133,7 +132,7 @@ redirect_maps = { "docs/index.md" = "index.md", "docs/getting-started.md" = "get
 # Publish llms.txt and llms-full.txt so agents can read the guides as Markdown.
 [project.plugins.llmstxt]
 full_output = "llms-full.txt"
-markdown_description = "Brain Framework (`bf`) turns a plain Git folder into a living second brain for humans and AI coding agents: Markdown notes, flat JSONL memories, ranked offline search, automatic staleness checks, and continuous loops for sensors, daemons, and always-on agents. Release notes and upgrade steps are in the [changelog](https://raw.githubusercontent.com/fmind/brain-framework/main/CHANGELOG.md)."
+markdown_description = "Brain Framework (`bf`) turns a plain Git folder into a living second brain for humans and AI coding agents: Markdown notes, flat JSONL memories, ranked offline search, automatic staleness checks, and continuous loops for sensors, daemons, and always-on agents. Release notes and upgrade steps are on [GitHub Releases](https://github.com/fmind/brain-framework/releases)."
 
 [project.plugins.llmstxt.sections]
 # Kept in sync with page front matter by tests/test_docs.py.

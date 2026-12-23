@@ -16,11 +16,11 @@ Maintainer checklist for **explicitly authorized** releases from a clean `main` 
 
 ## Workflow
 
-1. **Bump version and changelog**: run `uv version X.Y.Z` (`bf.__version__` reads package metadata automatically), update `uv.lock` (`uv lock`), and move `## Unreleased` in [CHANGELOG.md](../../../CHANGELOG.md) under `## [vX.Y.Z](https://github.com/fmind/brain-framework/releases/tag/vX.Y.Z) - YYYY-MM-DD` (majors list manual steps under `### Breaking changes`).
+1. **Bump version**: run `uv version X.Y.Z` (`bf.__version__` reads package metadata automatically) and update `uv.lock` (`uv lock`); publish release notes on GitHub Releases from the annotated tag message rather than a tracked `CHANGELOG.md` (majors list manual steps under `### Breaking changes`).
 1. **Majors only**: confirm `compatibility:` in [skills/bf/SKILL.md](../../../skills/bf/SKILL.md) matches the new major and `tests/contract/` matches `docs/*.schema.json` (breaking PRs refresh `tests/contract/` alongside schema edits; tag `vX.Y.Z` immediately after merging `skills/bf/SKILL.md` to `main`).
 1. **Verify locally**: run `mise run format && mise run all` and inspect `git diff`.
 1. **Commit and push `main`**: commit `chore(release): release vX.Y.Z`, push `origin main`, and wait for [CI](../../../.github/workflows/ci.yml) to pass on that commit.
-1. **Tag to publish**: create and push the annotated tag so [CD](../../../.github/workflows/cd.yml) builds, attests, and publishes to PyPI, GitHub Releases, and GitHub Pages:
+1. **Tag to publish**: create and push an annotated tag carrying the release notes so [CD](../../../.github/workflows/cd.yml) builds, attests, and publishes to PyPI, GitHub Releases (`--notes-from-tag`), and GitHub Pages:
 
    ```bash
    git tag -a vX.Y.Z -m vX.Y.Z

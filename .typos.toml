@@ -1,7 +1,7 @@
 # Docs: https://github.com/crate-ci/typos/blob/master/docs/reference.md
 
 [files]
-extend-exclude = [".git/**", "CHANGELOG.md"]
+extend-exclude = [".git/**"]
 
 [default]
 extend-ignore-re = [

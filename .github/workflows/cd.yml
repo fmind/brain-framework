@@ -166,12 +166,10 @@ jobs:
           test "$(sha256sum dist/*.whl | awk '{print $1}')" = "$WHEEL_SHA256"
           test "$(sha256sum dist/*.tar.gz | awk '{print $1}')" = "$SDIST_SHA256"
           test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Extract release notes
-        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag
   publish_github_pages:
     name: Publish GitHub Pages
     needs: publish_python_package

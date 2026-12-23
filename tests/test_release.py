@@ -1,4 +1,4 @@
-"""Tests for CI/CD release guards (`scripts/release-notes.sh`, `scripts/verify-release-tag.sh`) and workflow hygiene."""
+"""Tests for CI/CD release guards (`scripts/verify-release-tag.sh`) and workflow hygiene."""
 
 from __future__ import annotations
 
@@ -12,30 +12,7 @@ import pytest
 import yaml
 from tests.conftest import ROOT
 
-RELEASE_NOTES = ROOT / "scripts" / "release-notes.sh"
 VERIFY_RELEASE_TAG = ROOT / "scripts" / "verify-release-tag.sh"
-
-
-def test_release_notes_print_exactly_one_section(tmp_path: Path) -> None:
-    changelog = tmp_path / "CHANGELOG.md"
-
-    def notes(sections: str, tag: str = "v1.2.3") -> subprocess.CompletedProcess[str]:
-        changelog.write_text(f"# Changelog\n\n{sections}")
-        return subprocess.run(  # noqa: S603 - the repository's own release script
-            [str(RELEASE_NOTES), tag, str(changelog)], capture_output=True, text=True, timeout=30, check=False
-        )
-
-    released = "## Unreleased\n\n## [v1.2.3](url) - 2026-09-29\n\nFixed.\n\n## [v1.2.2](url)\n\nOld.\n"
-    assert notes(released).stdout == "\nFixed.\n\n"
-    # Any H2 heading ends the section so drafts below never ship.
-    assert notes("## [v1.2.3](url)\n\nFixed.\n\n## Unreleased\n\n- Draft entry.\n").stdout == "\nFixed.\n\n"
-    for sections, tag, message in (
-        (released, "v9.9.9", "no section for v9.9.9"),
-        ("## [v1.2.3](url)\n\nFixed.\n\n## [v1.2.3](url)\n\nAgain.\n", "v1.2.3", "duplicate sections for v1.2.3"),
-        ("## [v1.2.3](url)\n\n## [v1.2.2](url)\n\nOld.\n", "v1.2.3", "empty section for v1.2.3"),
-    ):
-        refused = notes(sections, tag)
-        assert (refused.returncode, refused.stdout, message in refused.stderr) == (1, "", True), refused.stderr
 
 
 def test_every_workflow_pins_the_same_shared_actions() -> None:

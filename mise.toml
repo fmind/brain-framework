@@ -50,7 +50,6 @@ depends = ["check:local", "check:network"]
 description = "Run the offline static checks in parallel"
 depends = [
   "check:actions",
-  "check:changelog",
   "check:deps",
   "check:docs",
   "check:format",
@@ -75,10 +74,6 @@ run = "arbitre --strict-exit"
 [tasks."check:actions:online"]
 description = "Audit workflows with arbitre's online rules (needs GH_TOKEN; weekly in security.yml)"
 run = "arbitre --online=strict --strict-exit"
-
-[tasks."check:changelog"]
-description = "Check that CHANGELOG.md has exactly one nonempty section for the project version"
-run = 'scripts/release-notes.sh "v$(uv version --short)" > /dev/null'
 
 [tasks."check:deps"]
 description = "Find missing, unused, transitive, and misplaced dependencies (deptry)"

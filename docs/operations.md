@@ -45,7 +45,7 @@ If an ingested record should stay removed on future syncs, list its ID (one per 
 
 Upgrade the CLI with `uv tool upgrade brain-framework`.
 
-Before crossing a major version, back up your brain and check `Breaking changes` in the [changelog](changelog.md). Preview state cleanup with `bf state prune --dry-run`, then run `bf state prune && bf build && bf check`.
+Before crossing a major version, back up your brain and check `Breaking changes` on [GitHub Releases](https://github.com/fmind/brain-framework/releases). Preview state cleanup with `bf state prune --dry-run`, then run `bf state prune && bf build && bf check`.
 
 ## 4. Maintenance runbook
 
