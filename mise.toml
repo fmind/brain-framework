@@ -1,6 +1,6 @@
 # :schema https://mise.jdx.dev/schema/mise.json
 # Docs: https://mise.jdx.dev/configuration.html
-min_version = "2026.12.3"
+min_version = "2026.12.12"
 
 [tools]
 betterleaks = "2.0.3"
@@ -20,8 +20,8 @@ github_attestations = true
 locked_verify_provenance = true
 lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
-# "0d" not "0": mise self_update rejects "0".
-minimum_release_age = "0d"
+# 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
+minimum_release_age = "2d"
 slsa = true
 
 [tool_config]

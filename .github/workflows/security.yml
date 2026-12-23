@@ -32,7 +32,7 @@ jobs:
         id: setup
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          min_version: "2026.12.3"
+          min_version: "2026.12.12"
           minimum_release_age: 2d
           install_args: --locked
           cache: false
@@ -64,7 +64,7 @@ jobs:
       - name: Install locked toolchain
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          min_version: "2026.12.3"
+          min_version: "2026.12.12"
           minimum_release_age: 2d
           install_args: --locked -- python uv
           cache: false
