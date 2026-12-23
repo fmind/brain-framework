@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from tests.conftest import make_brain, running_watch, wait_until, write_yaml
@@ -986,6 +986,7 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
     assert b"\033[J" in raw_tty
 
     class _InterruptEvent(threading.Event):
+        @override
         def wait(self, timeout: float | None = None) -> bool:
             assert timeout is not None
             assert 0 < timeout <= 0.2
@@ -1004,6 +1005,7 @@ def test_status_watch_and_live_watch_screen(tmp_path: Path, monkeypatch: pytest.
         assert status.watch_status(store, interval=0.5, stop_event=ev_stop) == 0
 
     class _TermEvent(threading.Event):
+        @override
         def wait(self, timeout: float | None = None) -> bool:
             assert timeout is not None
             assert 0 < timeout <= 0.2

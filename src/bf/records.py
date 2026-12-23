@@ -132,7 +132,7 @@ def _unpack_link_dict(
     raw_meta = {} if item.get("meta") is None else item["meta"]
     if not isinstance(raw_meta, dict) or not all(isinstance(x, str) for kv in raw_meta.items() for x in kv):
         raise Error(f"{label}.links: link meta must map strings to strings")
-    meta = dict(raw_meta)
+    meta: dict[str, str] = {str(k): str(v) for k, v in raw_meta.items()}
     if "rel" in item and item["rel"] is not None:
         if not isinstance(rel_s := item["rel"], str) or not rel_s.strip():
             raise Error(f"{label}.links: rel must be a non-empty string")

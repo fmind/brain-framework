@@ -27,7 +27,7 @@ def anchors(path: Path, *, site: bool) -> set[str]:
     if site:
         rendered = markdown.Markdown(extensions=["extra", "toc"]).convert(text)
         return set(re.findall(r'\bid="([^"]+)"', rendered))
-    found = set(re.findall(r'\bid="([^"]+)"', text))
+    found: set[str] = {str(item) for item in re.findall(r'\bid="([^"]+)"', text)}
     rendered = markdown.Markdown(extensions=["fenced_code", "tables"]).convert(text)
     for heading_html in re.findall(r"<h[1-6][^>]*>(.*?)</h[1-6]>", rendered, flags=re.DOTALL):
         plain = html.unescape(re.sub(r"<[^>]+>", "", heading_html)).strip()

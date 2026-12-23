@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import sys
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from bf import config, events, logs, models, render, render_text, status
 from bf.models import parse_iso_utc, printable
 from bf.storage import Store
+
+ThemeMode = Literal["auto", "light", "dark"]
+ResolvedTheme = Literal["light", "dark"]
+
+_OSC11_RE = re.compile(rb"\x1b\]11;rgb:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})(?:\x07|\x1b\\)")
+_LIGHT_ANSI_BG = frozenset({7, 9, 10, 11, 12, 13, 14, 15})
+_DARK_ANSI_BG = frozenset({0, 1, 2, 3, 4, 5, 6, 8})
+_DA1_QUERY = b"\x1b]11;?\x1b\\\x1b[c"
+_OSC_MAX_BYTES = 512
 
 CORPUS_CACHE_TTL = 10.0
 REFRESH_ACTIVE = 0.5
@@ -93,6 +106,105 @@ class UiSnapshot:
     fingerprint: tuple[Any, ...]
 
 
+def parse_osc11_theme(raw: bytes) -> ResolvedTheme | None:
+    """Classify an OSC 11 terminal background reply as `light` or `dark` using BT.709 luminance."""
+    match = _OSC11_RE.search(raw)
+    if match is None:
+        return None
+    channels: list[float] = []
+    for part in match.groups():
+        denom = (1 << (4 * len(part))) - 1
+        if denom <= 0:
+            return None
+        channels.append(int(part, 16) / denom)
+    lum = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+    return "light" if lum >= 0.5 else "dark"
+
+
+def parse_colorfgbg_theme(value: str) -> ResolvedTheme | None:
+    """Classify a `COLORFGBG` env value (e.g. `0;15` or `15;0`) as `light` or `dark`."""
+    tokens = [tok.strip() for tok in value.split(";") if tok.strip()]
+    if not tokens:
+        return None
+    try:
+        bg = int(tokens[-1])
+    except ValueError:
+        return None
+    if bg in _LIGHT_ANSI_BG:
+        return "light"
+    if bg in _DARK_ANSI_BG:
+        return "dark"
+    return None
+
+
+def _read_osc11_bytes(fd: int, timeout: float) -> bytes:
+    import select
+
+    deadline = time.monotonic() + timeout
+    buf = bytearray()
+    while len(buf) < _OSC_MAX_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        readable, _, _ = select.select([fd], [], [], remaining)
+        if not readable:
+            break
+        chunk = os.read(fd, _OSC_MAX_BYTES - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+        esc_idx = buf.find(b"\x1b[")
+        if esc_idx != -1 and buf.find(b"c", esc_idx + 2) != -1:
+            break
+    return bytes(buf)
+
+
+def _probe_osc11(timeout: float = 0.08) -> bytes:
+    """Query terminal background color via OSC 11 + DA1 sentinel, always restoring termios."""
+    if os.name != "posix" or os.environ.get("TERM") == "dumb":
+        return b""
+    stdin, stdout = sys.stdin, sys.stdout
+    if stdin is None or stdout is None or getattr(stdin, "closed", True) or getattr(stdout, "closed", True):
+        return b""
+    try:
+        if not (stdin.isatty() and stdout.isatty()):
+            return b""
+        in_fd = stdin.fileno()
+        out_fd = stdout.fileno()
+    except (OSError, ValueError):
+        return b""
+
+    import termios
+
+    old_attrs: list[Any] | None = None
+    try:
+        old_attrs = termios.tcgetattr(in_fd)
+        raw_attrs = termios.tcgetattr(in_fd)
+        raw_attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        raw_attrs[6][termios.VMIN] = 0
+        raw_attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(in_fd, termios.TCSADRAIN, raw_attrs)
+        os.write(out_fd, _DA1_QUERY)
+        return _read_osc11_bytes(in_fd, timeout)
+    except (OSError, ValueError, termios.error):
+        return b""
+    finally:
+        if old_attrs is not None:
+            with suppress(OSError, ValueError, termios.error):
+                termios.tcsetattr(in_fd, termios.TCSADRAIN, old_attrs)
+
+
+def resolve_theme(mode: ThemeMode = "auto", *, probe: bool = False) -> ResolvedTheme:
+    """Resolve `auto|light|dark` cockpit palette mode using optional OSC 11 probe and `COLORFGBG`."""
+    if mode in ("light", "dark"):
+        return mode
+    if probe and (detected := parse_osc11_theme(_probe_osc11())) is not None:
+        return detected
+    if (env_theme := parse_colorfgbg_theme(os.environ.get("COLORFGBG", ""))) is not None:
+        return env_theme
+    return "dark"
+
+
 def fmt_coarse_duration(sec: int) -> str:
     """Format whole seconds as compact `<N>d` / `<N>h` / `<N>m` / `<N>s`."""
     clamped = max(0, sec)
@@ -164,7 +276,7 @@ def _row_state_and_severity(data: Mapping[str, Any], reason: str) -> tuple[str, 
 
 def _format_detail(data: Mapping[str, Any], reason: str, now: datetime) -> str:
     if not data.get("enabled", True):
-        return render_text.trim_words(printable(str(data.get("description") or "disabled")), 120)
+        return render_text.single_line(data.get("description") or "disabled")
     st = str(data.get("status") or "idle")
     pool = str(data.get("pool") or "")
     pool_tag = f"[{printable(pool)}] " if pool else ""
@@ -173,13 +285,13 @@ def _format_detail(data: Mapping[str, Any], reason: str, now: datetime) -> str:
         return f"{pool_tag}paused ({left})" if left else f"{pool_tag}paused"
     if reason == "failed":
         consec = int(data.get("consecutive_failures") or 0)
-        err = render_text.single_line(data.get("error") or "failed", 160)
+        err = render_text.single_line(data.get("error") or "failed")
         prefix = f"({consec}x) " if consec > 1 else ""
         left = fmt_until(str(data.get("backoff_until") or ""), now)
         tail = f" (backoff {left})" if left else ""
         return f"{pool_tag}{prefix}{err}{tail}"
     if reason == "crashed":
-        return f"{pool_tag}{render_text.single_line(data.get('error') or 'crashed (lock not held)', 160)}"
+        return f"{pool_tag}{render_text.single_line(data.get('error') or 'crashed (lock not held)')}"
     if reason == "dead_lettered":
         return f"{pool_tag}{int(data.get('dead_lettered') or 0)} dead-lettered event(s)"
     if reason == "events_missed":
@@ -189,11 +301,11 @@ def _format_detail(data: Mapping[str, Any], reason: str, now: datetime) -> str:
         missed = lr.get("incomplete_missed") if isinstance(lr, Mapping) else None
         return f"{pool_tag}{render.format_degraded_msg(missed, wrap=True)}"
     if reason == "overdue":
-        err = render_text.single_line(data.get("error") or "", 120)
+        err = render_text.single_line(data.get("error") or "")
         return f"{pool_tag}deferred overdue: {err}" if st == "deferred" and err else f"{pool_tag}overdue schedule"
     if st == "ok" and isinstance(lr := data.get("last_run"), Mapping) and (d := render_text.format_run_detail(lr)):
         return f"{pool_tag}{d}"
-    return f"{pool_tag}{render_text.trim_words(printable(str(data.get('description') or '')), 120)}"
+    return f"{pool_tag}{render_text.single_line(data.get('description') or '')}"
 
 
 def build_loop_rows(loops_map: Mapping[str, Any], *, now: datetime) -> list[LoopRow]:
@@ -214,7 +326,7 @@ def build_loop_rows(loops_map: Mapping[str, Any], *, now: datetime) -> list[Loop
         mode = printable(str(data.get("mode") or "cycle"))
         trigger = printable(str(data.get("trigger") or mode))
         detail = _format_detail(data, reason, now)
-        blob = " ".join((name, group, pool, mode, trigger, disp_state, reason, desc, err, detail)).casefold()
+        blob = f"{name} {group} {pool} {mode} {trigger} {disp_state} {reason} {desc} {err} {detail}".casefold()
         rows.append(
             LoopRow(
                 name=printable(str(name)),

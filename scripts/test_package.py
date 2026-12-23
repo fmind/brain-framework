@@ -209,7 +209,7 @@ def _verify_installed_cli(artifact: Path, bf: str, python: str, home: Path, brai
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--python", default="3.14", help="Interpreter version for the isolated environments.")
+    parser.add_argument("--python", default="3.15", help="Interpreter version for the isolated environments.")
     parser.add_argument("--unlocked", action="store_true", help="Ignore uv.lock and resolve the newest dependencies.")
     args = parser.parse_args()
     if UV is None:

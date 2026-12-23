@@ -479,7 +479,8 @@ def normalize_tags(raw_tags: object, label: str) -> list[str]:
     """Validate and deduplicate a list of string/numeric tags without spaces or slashes."""
     if not isinstance(raw_tags, list):
         raise Error(f"{label}: tags must be a list of strings")
-    out, seen = [], set()
+    out: list[str] = []
+    seen: set[str] = set()
     for item in raw_tags:
         val = str(item) if type(item) in {int, float} else item
         if not isinstance(val, str) or not val.strip() or re.search(r"[/\\\s]", val) or invisible(val):

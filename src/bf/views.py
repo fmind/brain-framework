@@ -324,7 +324,8 @@ def _render_export_bf_yaml(cfg: config.Config, view: config.ViewSpec, exported_s
     }
     if exported_sources:
         doc["sources"] = {src: ({"search": "exclude"} if src in excl else {}) for src in exported_sources}
-    return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True).encode("utf-8")
+    dumped = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    return dumped if isinstance(dumped, bytes) else str(dumped).encode("utf-8")
 
 
 @contextmanager
@@ -349,7 +350,7 @@ def _is_reusable(dest_path: Path, fingerprint: str) -> bool:
         meta = decode(raw_marker, _MARKER_FILE, check_duplicates=False)
     except (FileNotFoundError, Error, OSError):
         return False
-    return (
+    return bool(
         isinstance(meta, dict)
         and meta.get("bf_view_export") == _MARKER_VERSION
         and meta.get("fingerprint") == fingerprint

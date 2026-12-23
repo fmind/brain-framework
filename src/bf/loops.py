@@ -63,8 +63,8 @@ def _resolve_dot_path(obj: Mapping[str, Any], path: str) -> tuple[bool, Any]:
 
 def _scalar_eq(actual: Any, expected: Any) -> bool:
     if isinstance(actual, bool) or isinstance(expected, bool):
-        return type(actual) is type(expected) and actual == expected
-    return actual == expected
+        return bool(type(actual) is type(expected) and actual == expected)
+    return bool(actual == expected)
 
 
 def match_event_where(ev: Mapping[str, Any], where: Mapping[str, Any]) -> bool:

@@ -19,7 +19,7 @@ bf watch
 bf status --watch
 ```
 
-On an interactive terminal, `bf watch` opens a scrollable, filterable, read-only cockpit (`Loops`, `Events`, `Logs`, `Health`) with adaptive refresh (`0.5s` when running or changing, `1.5s` under attention, `3.0s` when idle). Press `/` to filter, `f` to cycle state or errors, `s`/`o` to sort, `p` to pause refresh, `1`-`4` to switch tabs, and `q` to stop.
+On an interactive terminal, `bf watch` opens a lightweight, read-only cockpit (`Loops`, `Events`, `Logs`, `Health`) styled with your native terminal ANSI palette (`--theme auto|light|dark`, detecting terminal background via OSC 11 and `COLORFGBG`) and adaptive refresh (`0.5s` when running or changing, `1.5s` under attention, `3.0s` when idle). Press `/` to search, `f`/`g`/`m` to filter, `s`/`o` to sort, `Enter` to zoom the full detail pane, `d` to toggle the detail pane, `[`/`]` to scroll details, `h`/`l` to pan columns, `t` to toggle light/dark, `p` to pause refresh, `1`-`4` to switch tabs, and `q` to stop.
 
 For 24/7 operation, run `bf watch --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` recovers via wake-jump detection (`>= 30s`), success-triggered recovery sweeps (`300s` cooldown), or `SIGUSR1` (POSIX); use `bf run --failed` to retry on demand.
 

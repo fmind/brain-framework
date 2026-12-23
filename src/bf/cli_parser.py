@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Any, NoReturn
+from typing import Any, NoReturn, override
 
 from bf.models import InputError
 
@@ -21,12 +21,13 @@ class _VersionAction(argparse.Action):
             help="Show program's version number and exit.",
         )
 
+    @override
     def __call__(
         self,
         parser: argparse.ArgumentParser,
-        namespace: argparse.Namespace,  # noqa: ARG002
-        values: Any,  # noqa: ARG002
-        option_string: str | None = None,  # noqa: ARG002
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
     ) -> None:
         import bf
 
@@ -39,6 +40,7 @@ _PARSER_EXTRA: dict[str, Any] = {"suggest_on_error": True} if sys.version_info >
 
 
 class _Parser(argparse.ArgumentParser):
+    @override
     def error(self, message: str) -> NoReturn:
         missing_sub = (
             "the following arguments are required: COMMAND" in message
@@ -47,6 +49,7 @@ class _Parser(argparse.ArgumentParser):
         hint = f"{message}; run {self.prog} --help" if missing_sub else message
         raise InputError(hint)
 
+    @override
     def _print_message(self, message: str, file: Any = None) -> None:
         super()._print_message(message, file)
         if message and (target := file or sys.stderr) is not None:
@@ -73,7 +76,7 @@ def _add_cmd(
     dry_run: str = "",
     loop_verb: str = "",
 ) -> _Parser:
-    sp: _Parser = sub.add_parser(
+    sp = sub.add_parser(
         name,
         help=help_text,
         description=help_text,
@@ -81,6 +84,8 @@ def _add_cmd(
         allow_abbrev=False,
         **_PARSER_EXTRA,
     )
+    if not isinstance(sp, _Parser):
+        raise TypeError(f"expected _Parser subcommand for {name!r}")
     sp.add_argument(
         "--no-color", dest="no_color", action="store_true", default=argparse.SUPPRESS, help="Disable ANSI color output."
     )
@@ -350,6 +355,12 @@ def _register_loop_commands(sub: Any) -> None:
     )
     w_h = "Output mode: auto (live cockpit on TTY, jsonl on pipe/TERM=dumb), live, text, or jsonl."
     _add_format(sp, ("auto", "live", "text", "jsonl"), default="auto", help_text=w_h)
+    sp.add_argument(
+        "--theme",
+        choices=("auto", "light", "dark"),
+        default="auto",
+        help="Cockpit palette mode: auto (detect terminal light/dark), light, or dark.",
+    )
 
     sp = _add_cmd(
         sub,

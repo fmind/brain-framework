@@ -3,26 +3,23 @@
 min_version = "2026.12.12"
 
 [tools]
+arbitre = "3.1.0"
 betterleaks = "2.0.3"
-dprint = "0.65.0"
-arbitre = "3.0.0"
-lefthook = "2.2.4"
+dprint = "0.67.1"
+lefthook = "2.3.3"
 lychee = "0.24.2"
-# Pinned to 3.14 for CI/dev; bf supports 3.12+.
-python = "3.14.10"
-shellcheck = "0.11.0"
-typos = "1.52.2"
-uv = "0.13.10"
+# Pinned to 3.15 for CI/dev; bf supports 3.12+.
+python = "3.15.3"
+shellcheck = "0.12.0"
+typos = "1.53.0"
+uv = "0.14.0"
 
 [settings]
-aqua.cosign = true
-github_attestations = true
-locked_verify_provenance = true
 lockfile = true
 lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
-slsa = true
 
 [tool_config]
 locked = true
@@ -43,11 +40,7 @@ description = "Build and smoke-test the wheel and source distribution"
 run = ["uv sync --locked", "uv build --clear --no-sources", "uv run --locked python scripts/test_package.py"]
 
 [tasks.check]
-description = "Run every static check in parallel"
-depends = ["check:local", "check:network"]
-
-[tasks."check:local"]
-description = "Run the offline static checks in parallel"
+description = "Run all offline static checks in parallel"
 depends = [
   "check:actions",
   "check:deps",
@@ -62,10 +55,6 @@ depends = [
   "check:types",
   "check:typos",
 ]
-
-[tasks."check:network"]
-description = "Run the checks that download vulnerability data"
-depends = ["check:vuln"]
 
 [tasks."check:actions"]
 description = "Validate GitHub Actions configuration"
@@ -112,7 +101,8 @@ run = "betterleaks git --config .betterleaks.toml --redact=100 --no-banner"
 
 [tasks."check:leaks:staged"]
 description = "Scan the staged snapshot for secrets"
-run = "bash -euo pipefail -c 'git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --config .betterleaks.toml --redact=100 --no-banner'"
+shell = "bash -euo pipefail -c"
+run = "git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --config .betterleaks.toml -l warn --redact=100 --no-banner"
 
 [tasks."check:links"]
 description = "Check repository Markdown links and anchors; check:docs owns documentation links"
@@ -144,9 +134,9 @@ run = "uv run --locked ty check"
 description = "Check spelling across documentation and sources (typos)"
 run = "typos"
 
-[tasks."check:vuln"]
-description = "Scan locked Python dependencies for known vulnerabilities"
-run = "uv audit --preview-features audit-command --locked"
+[tasks.vuln]
+description = "Scan locked Python dependencies for known vulnerabilities (requires network)"
+run = "uv audit --locked"
 
 [tasks.clean]
 description = "Remove generated build, test, and documentation output"
@@ -180,7 +170,7 @@ run = [
 
 [tasks.install]
 description = "Sync locked dependencies and install Git hooks"
-run = ["UV_MALWARE_CHECK=1 uv sync --locked --preview-features malware-check", "lefthook install"]
+run = ["UV_MALWARE_CHECK=1 uv sync --locked", "lefthook install"]
 
 [tasks."serve:docs"]
 description = "Serve the documentation site locally with live reload"

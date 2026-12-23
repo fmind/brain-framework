@@ -1383,7 +1383,8 @@ def test_state_fail_closed_ack_edges_escaped_dedupe_and_read_redaction(tmp_path:
     assert existing["seq"] == 1
 
     # Read-time redaction in `bf logs`, `bf state show`, and lowercase Bech32 age keys.
-    low_age = f"{'-'.join(('age', 'secret', 'key', '1'))}{'q' * 58}"
+    age_prefix = "age-"
+    low_age = f"{age_prefix}secret-key-1{'q' * 58}"
     raw_token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
     assert models.redact_secrets(f"key={low_age}") == "key=[REDACTED]"
     private_dir(store, "logs").write(

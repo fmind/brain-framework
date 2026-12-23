@@ -59,7 +59,7 @@ def _is_related_link(lk: Mapping[str, Any]) -> bool:
     rel = _link_rel(lk)
     if rel == "related-to":
         return True
-    return not rel and bool(lk.get("section")) and lk.get("kind") != "record"
+    return bool(not rel and lk.get("section") and lk.get("kind") != "record")
 
 
 def _skips_review(lk: Mapping[str, Any], *, incoming: bool = False) -> bool:

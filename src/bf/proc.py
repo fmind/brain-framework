@@ -251,8 +251,8 @@ def _wait_unreaped(pid: int, timeout_s: float) -> Literal["exited", "reaped", "t
 
 def stop_proc(proc: subprocess.Popen[bytes], wait: float = 2.0) -> int:
     """Terminate a subprocess process group (`SIGTERM`, then `SIGKILL` after `wait`s, cleaning surviving grandchildren)."""
-    if proc.poll() is not None:
-        return proc.returncode
+    if (rc := proc.poll()) is not None:
+        return rc
     with suppress(OSError):
         os.killpg(proc.pid, signal.SIGTERM)
     state = _wait_unreaped(proc.pid, wait)
@@ -274,7 +274,7 @@ def stop_proc(proc: subprocess.Popen[bytes], wait: float = 2.0) -> int:
             os.killpg(proc.pid, signal.SIGKILL)
     with suppress(OSError, subprocess.TimeoutExpired):
         return proc.wait(timeout=2.0)
-    return -1 if proc.returncode is None else proc.returncode
+    return -1 if proc.returncode is None else int(proc.returncode)
 
 
 def _write_stdin_fd(dup_fd: int, data: bytes, stop_ev: threading.Event) -> None:

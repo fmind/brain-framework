@@ -585,3 +585,171 @@ def test_token_lean_status_events_and_read_budget(tmp_path: Path, run_cli: CliRu
     assert len(budget_txt.encode("utf-8")) <= 950
     c.fail(["read", "concepts/short.md", "concepts/long.md", "--budget", "900", "-f", "json"])
     c.fail(["read", "concepts/short.md", "concepts/long.md", "--budget", "900", "--max-bytes", "300", "-f", "text"])
+
+
+def test_timers_validation_corruption_dry_run_and_bounds(tmp_path: Path) -> None:
+    store = make_brain(tmp_path, "timers-edge")
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+
+    # resolve_fire_at date normalization and mutual exclusion.
+    assert timers.resolve_fire_at(at="2026-12-30", now=now) == "2026-12-30T00:00:00Z"
+    assert timers.resolve_fire_at(in_dur="10m", now=now) == "2026-12-23T12:10:00Z"
+    with pytest.raises(models.InputError, match="exactly one"):
+        timers.resolve_fire_at(now=now)
+    with pytest.raises(models.InputError, match="exactly one"):
+        timers.resolve_fire_at(at="2026-12-30", in_dur="5m", now=now)
+
+    # Empty store edge cases.
+    assert timers.flush_due(store, now=now) == []
+    assert timers.next_fire_delay(store, now) is None
+
+    # Input validation on source, kind, dedupe, and timer_id.
+    with pytest.raises(models.InputError, match="--source"):
+        timers.schedule_timer(store, "reminder.due", "BAD_SRC", {}, fire_at="2026-12-30T00:00:00Z", now=now)
+    with pytest.raises(models.InputError, match="event kind"):
+        timers.schedule_timer(store, "BAD KIND", "bf", {}, fire_at="2026-12-30T00:00:00Z", now=now)
+    with pytest.raises(models.InputError, match="--dedupe"):
+        timers.schedule_timer(store, "reminder.due", "bf", {}, fire_at="2026-12-30T00:00:00Z", dedupe=True, now=now)
+    with pytest.raises(models.InputError, match="timer id"):
+        timers.schedule_timer(
+            store, "reminder.due", "bf", {}, fire_at="2026-12-30T00:00:00Z", timer_id="bad id!", now=now
+        )
+
+    # Dry-run schedule leaves no timers persisted.
+    preview = timers.schedule_timer(
+        store, "reminder.due", "bf", {"id": "d1"}, fire_at="2026-12-30", timer_id="t-dry", dry_run=True, now=now
+    )
+    assert preview["fire_at"] == "2026-12-30T00:00:00Z"
+    assert timers.list_timers(store, "timers-edge")["count"] == 0
+
+    # List filters, validation, truncation, and cancel dry-run / missing paths.
+    timers.schedule_timer(
+        store, "alpha.due", "bf", {"id": "1"}, fire_at="2026-12-23T12:00:00Z", timer_id="t-1", now=now
+    )
+    timers.schedule_timer(
+        store, "beta.due", "src-b", {"id": "2"}, fire_at="2026-12-23T13:00:00Z", timer_id="t-2", now=now
+    )
+    with pytest.raises(models.InputError, match="--kind"):
+        timers.list_timers(store, "timers-edge", kind="BAD")
+    with pytest.raises(models.InputError, match="--source"):
+        timers.list_timers(store, "timers-edge", source="BAD")
+    trunc = timers.list_timers(store, "timers-edge", limit=1)
+    assert (trunc["count"], trunc["total"], trunc["truncated"]) == (1, 2, True)
+    assert timers.list_timers(store, "timers-edge", source="src-b")["count"] == 1
+    assert timers.next_fire_delay(store, now) == 0.5
+
+    assert timers.cancel_timer(store, "timers-edge", "t-1", dry_run=True)["cancelled"] is True
+    assert timers.cancel_timer(store, "timers-edge", "missing-id", dry_run=True)["cancelled"] is False
+    assert timers.cancel_timer(store, "timers-edge", "missing-id")["cancelled"] is False
+
+    # Corrupt timers.json fails closed on read/list while next_fire_delay degrades to None.
+    st_dir = events.state_dir(store, create=True)
+    st_dir.write(timers.TIMERS_FILE, b'{"version":1,"items":null}', mode=0o600)
+    assert timers.list_timers(store, "timers-edge")["count"] == 0
+
+    st_dir.write(timers.TIMERS_FILE, b"[]", mode=0o600)
+    with pytest.raises(models.Error, match="expected a JSON object"):
+        timers.list_timers(store, "timers-edge")
+    assert timers.next_fire_delay(store, now) is None
+
+    st_dir.write(timers.TIMERS_FILE, b'{"version":1,"items":[]}', mode=0o600)
+    with pytest.raises(models.Error, match="items must be a JSON object"):
+        timers.list_timers(store, "timers-edge")
+
+
+def test_intents_validation_corruption_dry_run_and_prune_guards(tmp_path: Path) -> None:
+    store = make_brain(tmp_path, "intents-edge")
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+
+    # Validation guards on propose.
+    with pytest.raises(models.InputError, match="intent kind"):
+        intents.propose_intent(store, "BAD KIND", "Title", now=now)
+    with pytest.raises(models.InputError, match="--source"):
+        intents.propose_intent(store, "mail.send", "Title", source="BAD_SRC", now=now)
+    with pytest.raises(models.InputError, match="--title"):
+        intents.propose_intent(store, "mail.send", "   ", now=now)
+    with pytest.raises(models.InputError, match="at most one"):
+        intents.propose_intent(store, "mail.send", "Title", at="2026-12-30", in_dur="1h", now=now)
+
+    # Dry-run propose preserves empty store.
+    dry_prop = intents.propose_intent(
+        store, "mail.send", "Dry mail", at="2026-12-24T10:00:00Z", dedupe_key="k1", dry_run=True, now=now
+    )
+    assert (dry_prop["dry_run"], dry_prop["intent"]["id"]) == (True, "dry-run")
+    assert dry_prop["intent"]["not_before"] == "2026-12-24T10:00:00Z"
+    assert intents.list_intents(store, "intents-edge", status="all", now=now)["count"] == 0
+
+    # Propose two intents to exercise list, show, dry-run approve/reject, and validation guards.
+    p1 = intents.propose_intent(store, "mail.send", "Send 1", data={"to": "a@example.com"}, expires="1h", now=now)
+    p2 = intents.propose_intent(store, "ticket.open", "Open 2", data={"id": "t2"}, expires="7d", now=now)
+    id1, sha1 = str(p1["intent"]["id"]), str(p1["intent"]["sha256"])
+    id2 = str(p2["intent"]["id"])
+
+    with pytest.raises(models.InputError, match="--status"):
+        intents.list_intents(store, "intents-edge", status="bogus", now=now)
+    with pytest.raises(models.InputError, match="--kind"):
+        intents.list_intents(store, "intents-edge", kind="BAD", now=now)
+    assert intents.list_intents(store, "intents-edge", kind="ticket.open", now=now)["count"] == 1
+    trunc = intents.list_intents(store, "intents-edge", status="all", limit=1, now=now)
+    assert (trunc["count"], trunc["total"], trunc["truncated"]) == (1, 2, True)
+
+    with pytest.raises(models.InputError, match="positive integer"):
+        intents.show_intent(store, "intents-edge", "0", now=now)
+    with pytest.raises(models.Error, match="not found"):
+        intents.show_intent(store, "intents-edge", "999", now=now)
+
+    # Approve validation + dry-run guards.
+    with pytest.raises(models.InputError, match="at most one"):
+        intents.approve_intent(store, "intents-edge", id1, at="2026-12-24", in_dur="1h", now=now)
+    with pytest.raises(models.Error, match="not found"):
+        intents.approve_intent(store, "intents-edge", "999", dry_run=True, now=now)
+    with pytest.raises(models.Error, match="not found"):
+        intents.approve_intent(store, "intents-edge", "999", now=now)
+    with pytest.raises(models.InputError, match="7 to 64"):
+        intents.approve_intent(store, "intents-edge", id1, sha256_prefix="abc", dry_run=True, now=now)
+    with pytest.raises(models.InputError, match="does not match"):
+        intents.approve_intent(store, "intents-edge", id1, sha256_prefix="0000000", dry_run=True, now=now)
+    dry_app = intents.approve_intent(
+        store, "intents-edge", id1, sha256_prefix=sha1[:12], in_dur="2h", dry_run=True, now=now
+    )
+    assert (dry_app["dry_run"], dry_app["scheduled"]) == (True, True)
+
+    # Expired intent cannot be approved or rejected.
+    later = now + timedelta(hours=2)
+    with pytest.raises(models.InputError, match="expired"):
+        intents.approve_intent(store, "intents-edge", id1, now=later)
+    with pytest.raises(models.InputError, match="expired"):
+        intents.reject_intent(store, "intents-edge", id1, dry_run=True, now=later)
+    with pytest.raises(models.InputError, match="expired"):
+        intents.reject_intent(store, "intents-edge", id1, now=later)
+
+    # Reject dry-run, missing ID, and actual rejection.
+    with pytest.raises(models.Error, match="not found"):
+        intents.reject_intent(store, "intents-edge", "999", dry_run=True, now=now)
+    with pytest.raises(models.Error, match="not found"):
+        intents.reject_intent(store, "intents-edge", "999", now=now)
+    assert intents.reject_intent(store, "intents-edge", id2, dry_run=True, now=now)["dry_run"] is True
+    rej = intents.reject_intent(store, "intents-edge", id2, reason="no longer needed", now=now)
+    assert rej["intent"]["status"] == "rejected"
+
+    # Prune dry-run vs non-dry-run removes old non-pending intents while keeping pending ones.
+    p3 = intents.propose_intent(store, "mail.send", "Keep pending", expires="90d", now=now)
+    id3 = str(p3["intent"]["id"])
+    future = now + timedelta(days=40)
+    assert intents.prune_intents(store, "intents-edge", older_than="30d", dry_run=True, now=future)["removed"] == 2
+    assert intents.prune_intents(store, "intents-edge", older_than="30d", now=now)["removed"] == 0
+    assert intents.prune_intents(store, "intents-edge", older_than="30d", now=future)["removed"] == 2
+    remaining = intents.list_intents(store, "intents-edge", status="all", now=future)
+    assert [it["id"] for it in remaining["items"]] == [id3]
+
+    # Corrupt intents.json fails closed.
+    st_dir = events.state_dir(store, create=True)
+    st_dir.write(intents.INTENTS_FILE, b"[]", mode=0o600)
+    with pytest.raises(models.Error, match="expected a JSON object"):
+        intents.list_intents(store, "intents-edge", now=now)
+    st_dir.write(intents.INTENTS_FILE, b'{"version":1,"next_id":0,"items":[]}', mode=0o600)
+    with pytest.raises(models.Error, match="invalid next_id"):
+        intents.list_intents(store, "intents-edge", now=now)
+    st_dir.write(intents.INTENTS_FILE, b'{"version":1,"next_id":1,"items":{}}', mode=0o600)
+    with pytest.raises(models.Error, match="items must be a JSON array"):
+        intents.list_intents(store, "intents-edge", now=now)

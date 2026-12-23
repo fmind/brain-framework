@@ -49,14 +49,14 @@ def _read_in(spec: str) -> bytes:
     try:
         if spec == "-":
             _check_piped_stdin("pipe JSON records or pass --input FILE")
-            data = sys.stdin.buffer.read(MAX_BATCH + 1)
+            data = bytes(sys.stdin.buffer.read(MAX_BATCH + 1))
         else:
             path = expand(Path(spec))
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
             with os.fdopen(fd, "rb") as fh:
                 if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                     raise InputError("--input must be a regular file (use '-' for pipes/stdin)")
-                data = fh.read(MAX_BATCH + 1)
+                data = bytes(fh.read(MAX_BATCH + 1))
     except InputError:
         raise
     except (OSError, ValueError) as err:
@@ -158,7 +158,11 @@ def _cmd_init(args: argparse.Namespace, _brain_arg: str) -> int:
 def _cmd_watch(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, watch
 
-    return int(watch.serve(config.select(brain_arg), fmt=args.format, color=_use_color(args)).get("exit_code", 0))
+    return int(
+        watch.serve(config.select(brain_arg), fmt=args.format, color=_use_color(args), theme=args.theme).get(
+            "exit_code", 0
+        )
+    )
 
 
 def _cmd_status(args: argparse.Namespace, brain_arg: str) -> int:
@@ -516,7 +520,7 @@ def _cmd_ingest(args: argparse.Namespace, brain_arg: str) -> int:
 def _cmd_read(args: argparse.Namespace, brain_arg: str) -> int:
     from bf import config, reader
 
-    targets: list[str] = args.targets
+    targets: list[str] = [str(target) for target in args.targets]
     eff_fmt = args.format
     view_arg = getattr(args, "active_view", "")
     if args.budget is not None and args.max_bytes is not None:
@@ -697,7 +701,7 @@ def _resolve_brain_arg(args: argparse.Namespace) -> str:
     _nonempty_opts(("--brain", vals))
     if len({expand(Path(v)).resolve() for v in vals}) > 1:
         raise InputError("conflicting --brain values")
-    return vals[0] if vals else ""
+    return str(vals[0]) if vals else ""
 
 
 _VIEW_COMMANDS = frozenset(("query", "read", "review", "status"))

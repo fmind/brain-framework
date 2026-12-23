@@ -19,7 +19,9 @@ def _bf(*args: str) -> dict[str, object]:
         timeout=30,
         check=True,
     )
-    return json.loads(proc.stdout)
+    data = json.loads(proc.stdout)
+    assert isinstance(data, dict)
+    return {str(k): v for k, v in data.items()}
 
 
 def test_welcome_concept_is_searchable() -> None:

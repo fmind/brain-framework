@@ -15,7 +15,7 @@ Brain Framework (`bf`) lets humans and AI coding agents build a personal or team
 - **Focused test**: `uv run --locked pytest -q tests/<file>.py`
 - **Acceptance specs**: `mise run test:acceptance` (or `mise run report:acceptance` to export `.cache/acceptance-spec.md`)
 - **Format**: `mise run format`
-- **Full gate**: `mise run all` (checks, unit + acceptance tests, docs, package; list all via `mise tasks`).
+- **Full gate**: `mise run all` (offline checks, unit + acceptance tests, docs, package; `mise run vuln` audits locked dependencies online; list all via `mise tasks`).
 - **Regenerate**: `mise run generate:schema` (after schema changes).
 
 ## Layout

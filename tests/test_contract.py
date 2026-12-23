@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import cast, get_args
+from typing import Any, cast, get_args
 
 import pytest
 
@@ -41,18 +41,19 @@ UPPER = {"exclusiveMaximum", "maxItems", "maxLength", "maxProperties", "maximum"
 LOWER = {"exclusiveMinimum", "minItems", "minLength", "minProperties", "minimum"}
 
 
-def _resolve(schema: dict, root: dict) -> dict:
+def _resolve(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
     """Follow local `$ref`s, keeping the keywords beside each; published schemas only reference their own `$defs`."""
     while isinstance(schema, dict) and "$ref" in schema:
         node: object = root
         for part in schema["$ref"].removeprefix("#/").split("/"):
-            node = node[part]  # type: ignore[index]
+            assert isinstance(node, dict)
+            node = node[part]
         # Sibling keywords beside $ref still apply.
-        schema = {**cast(dict, node), **{key: value for key, value in schema.items() if key != "$ref"}}
+        schema = {**cast(dict[str, Any], node), **{key: value for key, value in schema.items() if key != "$ref"}}
     return schema
 
 
-def _values(schema: dict) -> set[str] | None:
+def _values(schema: dict[str, Any]) -> set[str] | None:
     """The literal values a schema accepts, when it names them."""
     if "const" in schema:
         return {json.dumps(schema["const"])}
@@ -61,7 +62,9 @@ def _values(schema: dict) -> set[str] | None:
     return None
 
 
-def _breaks_mappings(old: dict, new: dict, old_root: dict, new_root: dict, path: str) -> list[str]:
+def _breaks_mappings(
+    old: dict[str, Any], new: dict[str, Any], old_root: dict[str, Any], new_root: dict[str, Any], path: str
+) -> list[str]:
     problems: list[str] = []
     for keyword in ("properties", "patternProperties"):
         for key, value in old.get(keyword, {}).items():
@@ -81,7 +84,9 @@ def _breaks_mappings(old: dict, new: dict, old_root: dict, new_root: dict, path:
     return problems
 
 
-def _breaks_alternatives(old: dict, new: dict, old_root: dict, new_root: dict, path: str) -> list[str]:
+def _breaks_alternatives(
+    old: dict[str, Any], new: dict[str, Any], old_root: dict[str, Any], new_root: dict[str, Any], path: str
+) -> list[str]:
     problems: list[str] = []
     alternatives = new.get("oneOf", []) + new.get("anyOf", [])
     originals = old.get("oneOf", []) + old.get("anyOf", [])
@@ -117,7 +122,13 @@ def _breaks_alternatives(old: dict, new: dict, old_root: dict, new_root: dict, p
     return problems
 
 
-def _breaks(old: dict | bool, new: dict | bool, old_root: dict, new_root: dict, path: str) -> list[str]:
+def _breaks(
+    old: dict[str, Any] | bool,
+    new: dict[str, Any] | bool,
+    old_root: dict[str, Any],
+    new_root: dict[str, Any],
+    path: str,
+) -> list[str]:
     """Where `new` breaks what `old` promised: a file loses an accepted form."""
     if isinstance(old, bool) or isinstance(new, bool):
         return [] if (old == new or new is True) else [f"{path}: boolean schema changed"]
@@ -169,7 +180,7 @@ def test_schemas_keep_the_release_contract(kind: str) -> None:
 
 
 def test_the_comparison_catches_breaking_changes() -> None:
-    def check(old: dict, new: dict) -> list[str]:
+    def check(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         return _breaks(old, new, old, new, "s")
 
     old = {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}, "b": {"enum": ["x", "y"]}}}
@@ -202,7 +213,7 @@ def test_the_comparison_catches_breaking_changes() -> None:
 
 
 def test_files_keep_every_accepted_bound_pattern_and_condition() -> None:
-    def breaks(before: dict, after: dict) -> list[str]:
+    def breaks(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         old, new = (
             {
                 "properties": {"loops": {"patternProperties": {"^[a-z]+$": {"$ref": "#/$defs/Loop"}}}},
@@ -266,7 +277,7 @@ def test_files_keep_every_accepted_bound_pattern_and_condition() -> None:
         ({"type": "string", "enum": ["a", "b"]}, {"type": "string", "enum": ["a"]}, True),
     ],
 )
-def test_listed_values_widen_files(old: dict, new: dict, *, broken: bool) -> None:
+def test_listed_values_widen_files(old: dict[str, Any], new: dict[str, Any], *, broken: bool) -> None:
     assert bool(_breaks(old, new, old, new, "value")) is broken
     assert _breaks(True, False, {}, {}, "p") == ["p: boolean schema changed"]
     assert _breaks(False, True, {}, {}, "p") == []

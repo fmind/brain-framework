@@ -74,10 +74,12 @@ class _WatchSupervisor:
         fmt: Literal["auto", "live", "text", "jsonl"],
         stop_event: threading.Event | None,
         color: bool | None,
+        theme: Literal["auto", "light", "dark"] = "auto",
         network_check: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
         self.cfg = cfg
+        self.theme: Literal["auto", "light", "dark"] = theme
         self.stop_ev = stop_event if stop_event is not None else threading.Event()
         self.term_ev = threading.Event()
         self.wake_event = threading.Event()
@@ -594,6 +596,7 @@ class _WatchSupervisor:
                     tui.run_watch_ui(
                         [self.store],
                         no_color=not self.out.use_color,
+                        theme=self.theme,
                         should_stop=lambda: self.stop_ev.is_set() or self.term_hit,
                         dirty_event=self.render_dirty,
                         on_quit=self._stop_all,
@@ -627,6 +630,7 @@ def serve(
     fmt: Literal["auto", "live", "text", "jsonl"] = "auto",
     stop_event: threading.Event | None = None,
     color: bool | None = None,
+    theme: Literal["auto", "light", "dark"] = "auto",
     network_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Supervise notes, events, daemon loops, and concurrent cycle loops (`live`, `text`, or `jsonl`)."""
@@ -634,5 +638,5 @@ def serve(
     busy = "another bf watch is already running for this brain; stop it before starting a new one"
     with writer(store, wait=0.0, busy=busy, name="watch.lock"):
         return _WatchSupervisor(
-            store, cfg, fmt=fmt, stop_event=stop_event, color=color, network_check=network_check
+            store, cfg, fmt=fmt, stop_event=stop_event, color=color, theme=theme, network_check=network_check
         ).run()

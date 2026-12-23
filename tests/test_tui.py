@@ -9,9 +9,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from tests.conftest import make_brain
 
-from bf import cli, config, events, models, tui, tui_data, watch
+from bf import cli, cli_parser, config, events, models, tui, tui_data, watch
 from bf.storage import private_dir
 
 NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
@@ -146,6 +147,8 @@ def _make_rich_brain(tmp_path: Path) -> Path:
             }
         ).encode(),
     )
+    long_err_pad = "x" * 240
+    long_log_pad = "y" * 240
     st_dir.write(
         "beta-failed.json",
         json.dumps(
@@ -156,7 +159,7 @@ def _make_rich_brain(tmp_path: Path) -> Path:
                 "consecutive_failures": 2,
                 "duration_ms": 2100,
                 "last_end": recent_fail,
-                "error": "bad token [abc] ghp_1234567890abcdefghijklmnopqrstuvwx",
+                "error": f"bad token [abc] ghp_1234567890abcdefghijklmnopqrstuvwx {long_err_pad} END_ERR_MARKER",
             }
         ).encode(),
     )
@@ -175,7 +178,7 @@ def _make_rich_brain(tmp_path: Path) -> Path:
                     "message": "loop.failed",
                     "exit_code": 1,
                     "duration_ms": 2100,
-                    "error": "boom [markup] ghp_1234567890abcdefghijklmnopqrstuvwx",
+                    "error": f"boom [markup] ghp_1234567890abcdefghijklmnopqrstuvwx {long_log_pad} END_LOG_MARKER",
                 }
             )
             + "\n"
@@ -311,43 +314,152 @@ def test_bf_watch_supervisor_tui_hooks_and_no_ui_subcommand(tmp_path: Path) -> N
     assert quit_calls
 
 
+def test_theme_detection_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert tui_data.parse_osc11_theme(b"\x1b]11;rgb:ffff/ffff/ffff\x07") == "light"
+    assert tui_data.parse_osc11_theme(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\") == "dark"
+    assert tui_data.parse_osc11_theme(b"\x1b]11;rgb:f0/f0/f0\x07") == "light"
+    assert tui_data.parse_osc11_theme(b"garbage") is None
+    assert tui_data.parse_osc11_theme(b"") is None
+
+    assert tui_data.parse_colorfgbg_theme("0;15") == "light"
+    assert tui_data.parse_colorfgbg_theme("15;0") == "dark"
+    assert tui_data.parse_colorfgbg_theme("0;default;7") == "light"
+    assert tui_data.parse_colorfgbg_theme("15;8") == "dark"
+    assert tui_data.parse_colorfgbg_theme("invalid") is None
+    assert tui_data.parse_colorfgbg_theme("") is None
+
+    monkeypatch.setenv("COLORFGBG", "0;15")
+    assert tui_data.resolve_theme("dark", probe=False) == "dark"
+    assert tui_data.resolve_theme("auto", probe=False) == "light"
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    assert tui_data.resolve_theme("light", probe=False) == "light"
+    assert tui_data.resolve_theme("auto", probe=False) == "dark"
+
+
+def test_watch_cli_theme_option() -> None:
+    parser = cli_parser.build_parser()
+    assert parser.parse_args(["watch"]).theme == "auto"
+    assert parser.parse_args(["watch", "--theme", "light"]).theme == "light"
+    assert parser.parse_args(["watch", "--theme", "dark"]).theme == "dark"
+    assert parser.parse_args(["watch", "--theme", "auto"]).theme == "auto"
+
+
 def test_textual_cockpit_navigation_filters_sort_tabs_and_redaction(tmp_path: Path) -> None:
-    from textual.widgets import DataTable, Input, Static, Switch, TabbedContent
+    from textual.containers import VerticalScroll
+    from textual.widgets import DataTable, Footer, Input, Select, Static, Switch, TabbedContent
 
     brain = _make_rich_brain(tmp_path)
     store = config.select(str(brain))
 
     async def _exercise() -> None:
-        app = tui.create_app([store], no_color=False, auto_refresh=False)
+        app = tui.create_app([store], no_color=False, auto_refresh=False, theme="light")
         async with app.run_test(size=(120, 34)) as pilot:
             await pilot.pause(0.2)
+
+            # Native ANSI light theme active with no truecolor escapes.
+            assert app.theme == "terminal-light"
+            assert app.current_theme.ansi is True
+            assert app.current_theme.dark is False
+            assert app.native_ansi_color is True
+            with app.console.capture() as cap:
+                app.console.print(app.screen._compositor)  # noqa: SLF001
+            rendered_ansi = cap.get()
+            assert "38;2;" not in rendered_ansi
+            assert "48;2;" not in rendered_ansi
+
+            # Toggle theme with `t`.
+            await pilot.press("t")
+            await pilot.pause(0.1)
+            assert app.theme == "terminal-dark"
+            assert app.current_theme.dark is True
+            assert app.current_theme.ansi is True
+            await pilot.press("t")
+            await pilot.pause(0.1)
+            assert app.theme == "terminal-light"
+
+            # Sleek DOM: no Select/Switch chrome, hidden search input, no palette button.
+            assert len(app.query(Select)) == 0
+            assert len(app.query(Switch)) == 0
+            loops_search = app.query_one("#loops-search", Input)
+            assert not loops_search.has_class("visible")
+            assert app.query_one(Footer).show_command_palette is False
+
             # Default: urgency sort with disabled loop at the very end, nothing hidden.
             tbl = app.query_one("#loops-table", DataTable)
             row_keys = [str(r.key.value) for r in tbl.ordered_rows]
             assert row_keys == ["beta-failed", "gamma-daemon", "alpha-ok", "zeta-disabled"]
 
-            # Detail pane renders un-truncated redacted error without markup crash.
+            # Columns auto-size beyond header lengths.
+            col_widths = {str(col.key.value): col.content_width for col in tbl.ordered_columns}
+            assert col_widths["loop"] >= len("beta-failed")
+            assert col_widths["detail"] > 20
+
+            # Detail pane renders un-truncated redacted error & recent log without markup crash.
             detail_txt = str(app.query_one("#loops-detail", Static).render())
             assert "beta-failed" in detail_txt
             assert "bad token [abc]" in detail_txt
+            assert "END_ERR_MARKER" in detail_txt
+            assert "END_LOG_MARKER" in detail_txt
             assert "ghp_" not in detail_txt
 
-            # Search filters live, Escape clears and returns to table.
+            # Zoom detail pane with Enter and exit with Escape.
+            loops_pane = app.query_one("#loops-detail-pane", VerticalScroll)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            assert loops_pane.has_class("zoomed")
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            assert not loops_pane.has_class("zoomed")
+
+            # Toggle detail pane visibility with `d`.
+            await pilot.press("d")
+            await pilot.pause(0.1)
+            assert loops_pane.has_class("hidden")
+            await pilot.press("d")
+            await pilot.pause(0.1)
+            assert not loops_pane.has_class("hidden")
+
+            # Search reveals and filters live; Escape clears, hides, and returns to table.
             await pilot.press("slash")
+            await pilot.pause(0.05)
             assert isinstance(app.focused, Input)
+            assert loops_search.has_class("visible")
             await pilot.press("z", "e", "t", "a")
             await pilot.pause(0.1)
             assert [str(r.key.value) for r in tbl.ordered_rows] == ["zeta-disabled"]
             await pilot.press("escape")
             await pilot.pause(0.1)
+            assert not loops_search.has_class("visible")
             assert len(tbl.ordered_rows) == 4
 
             # Cycle state filter (`f` -> attention).
             await pilot.press("f")
             await pilot.pause(0.1)
             assert [str(r.key.value) for r in tbl.ordered_rows] == ["beta-failed"]
+            assert "attention" in str(app.query_one("#loops-filter-strip", Static).render())
             for _ in range(len(tui_data.STATE_FILTERS) - 1):
                 await pilot.press("f")
+            await pilot.pause(0.1)
+            assert len(tbl.ordered_rows) == 4
+
+            # Cycle group filter (`g` -> feeds -> ops -> all).
+            await pilot.press("g")
+            await pilot.pause(0.1)
+            assert {str(r.key.value) for r in tbl.ordered_rows} == {"beta-failed", "alpha-ok"}
+            assert "feeds" in str(app.query_one("#loops-filter-strip", Static).render())
+            await pilot.press("g")
+            await pilot.press("g")
+            await pilot.pause(0.1)
+            assert len(tbl.ordered_rows) == 4
+
+            # Cycle mode filter (`m` -> cycle -> daemon -> all).
+            await pilot.press("m")
+            await pilot.pause(0.1)
+            assert "gamma-daemon" not in {str(r.key.value) for r in tbl.ordered_rows}
+            await pilot.press("m")
+            await pilot.pause(0.1)
+            assert [str(r.key.value) for r in tbl.ordered_rows] == ["gamma-daemon"]
+            await pilot.press("m")
             await pilot.pause(0.1)
             assert len(tbl.ordered_rows) == 4
 
@@ -369,12 +481,17 @@ def test_textual_cockpit_navigation_filters_sort_tabs_and_redaction(tmp_path: Pa
             await pilot.pause(0.1)
             assert "PAUSED" in str(app.query_one("#top-bar", Static).render())
 
-            # Tabs: Events, Logs (with errors switch), Health.
+            # Tabs: Events (with kind cycling), Logs (with errors toggle and loop cycling), Health.
             await pilot.press("2")
             await pilot.pause(0.1)
             assert app.query_one("#tabs", TabbedContent).active == "tab-events"
             ev_tbl = app.query_one("#events-table", DataTable)
             assert len(ev_tbl.ordered_rows) >= 2
+            ev_col_widths = {str(col.key.value): col.content_width for col in ev_tbl.ordered_columns}
+            assert ev_col_widths["data"] > 10
+            await pilot.press("f")
+            await pilot.pause(0.1)
+            assert len(ev_tbl.ordered_rows) >= 1
 
             await pilot.press("3")
             await pilot.pause(0.1)
@@ -383,11 +500,17 @@ def test_textual_cockpit_navigation_filters_sort_tabs_and_redaction(tmp_path: Pa
             assert len(log_tbl.ordered_rows) == 2
             await pilot.press("f")
             await pilot.pause(0.1)
-            assert app.query_one("#logs-errors", Switch).value is True
             assert len(log_tbl.ordered_rows) == 1
             log_detail = str(app.query_one("#logs-detail", Static).render())
             assert "boom [markup]" in log_detail
+            assert "END_LOG_MARKER" in log_detail
             assert "ghp_" not in log_detail
+            await pilot.press("f")
+            await pilot.pause(0.1)
+            assert len(log_tbl.ordered_rows) == 2
+            await pilot.press("g")
+            await pilot.pause(0.1)
+            assert len(log_tbl.ordered_rows) == 1
 
             await pilot.press("4")
             await pilot.pause(0.1)

@@ -127,7 +127,7 @@ def _connect_rw(store: Store, brain_name: str) -> tuple[sqlite3.Connection, bool
             con.executescript(_DDL)
             with con:
                 con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('brain', ?)", (brain_name,))
-        return con, rebuilt
+        return con, bool(rebuilt)
     except BaseException:
         con.close()
         raise

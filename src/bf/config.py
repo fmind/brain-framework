@@ -497,7 +497,7 @@ def _parse_ingest(raw_ingest: object, name: str, label: str) -> tuple[str, Liter
         raise Error(f"{label}.ingest: source {name!r} is reserved")
     if isinstance(raw_ingest, dict):
         mode: Literal["upsert", "snapshot"] = "snapshot" if raw_ingest.get("mode") == "snapshot" else "upsert"
-        return name, mode, str(raw_ingest.get("schema") or ""), raw_ingest.get("search") == "exclude"
+        return name, mode, str(raw_ingest.get("schema") or ""), bool(raw_ingest.get("search") == "exclude")
     return name, ("snapshot" if raw_ingest == "snapshot" else "upsert"), "", False
 
 
@@ -847,8 +847,9 @@ def _validate_view_note(raw_path: str, label: str) -> str:
 
 
 def _parse_view_exclude_attrs(raw: object, label: str) -> Mapping[str, tuple[str, ...]]:
+    empty: Mapping[str, tuple[str, ...]] = MappingProxyType({})
     if not isinstance(raw, dict) or not raw:
-        return _EMPTY_MAP
+        return empty
     out: dict[str, tuple[str, ...]] = {}
     for raw_k, raw_v in raw.items():
         key = models.clean(str(raw_k).strip(), f"{label}.{raw_k}")
@@ -860,7 +861,7 @@ def _parse_view_exclude_attrs(raw: object, label: str) -> Mapping[str, tuple[str
         )
         if vals:
             out[key] = vals
-    return MappingProxyType(out) if out else _EMPTY_MAP
+    return MappingProxyType(out) if out else empty
 
 
 def _parse_views(raw_views: object) -> dict[str, ViewSpec]:

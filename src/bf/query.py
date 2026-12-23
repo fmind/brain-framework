@@ -103,7 +103,7 @@ def _score_section_matches(
         hid, title = str(h.get("id") or ""), str(h.get("title") or "")
         leaf_text, sec_bytes = _section_span_and_bytes(headings, starts, idx, lvl, body_txt, title)
         sec_tasks = " ".join(tasks_by_sec.get(hid, ()))
-        f_combined = fold_ascii(" ".join((title, leaf_text, sec_tasks)))
+        f_combined = fold_ascii(f"{title} {leaf_text} {sec_tasks}")
         distinct_all = sum(1 for t in terms if t in f_combined)
         if distinct_all == 0:
             continue

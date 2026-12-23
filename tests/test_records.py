@@ -10,7 +10,7 @@ import stat
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Self, override
 
 import pytest
 from tests.conftest import load_jsonl, make_brain, open_ro
@@ -568,16 +568,16 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
             self._inner = inner
 
         def fileno(self) -> int:
-            return self._inner.fileno()
+            return int(self._inner.fileno())
 
         def write(self, _view: Any) -> int:
             self._inner.write(b"{partial")
             raise OSError("disk full")
 
-        def __enter__(self) -> _ShortFile:
+        def __enter__(self) -> Self:
             return self
 
-        def __exit__(self, *a: Any) -> None:
+        def __exit__(self, *a: object) -> None:
             self._inner.close()
 
     with pytest.MonkeyPatch.context() as mp:
@@ -593,6 +593,7 @@ def test_ingest_atomic_jsonl_write_url_records_and_stderr_logger_edges(brain: St
     assert bf_dir.read("events.jsonl") == before_ev
 
     class _ZeroFile(_ShortFile):
+        @override
         def write(self, _view: Any) -> int:
             return 0
 

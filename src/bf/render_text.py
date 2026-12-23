@@ -88,7 +88,7 @@ def cap_ansi_bytes(text: str, max_bytes: int | None, *, color: bool, warn: bool 
 
 def is_interactive_tty() -> bool:
     """Return True when `stdout` is an interactive non-dumb terminal."""
-    return sys.stdout.isatty() and os.environ.get("TERM", "") not in {"", "dumb"}
+    return bool(sys.stdout.isatty()) and os.environ.get("TERM", "") not in {"", "dumb"}
 
 
 def stdout_color(*, no_color: bool = False) -> bool:

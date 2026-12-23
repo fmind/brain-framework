@@ -17,17 +17,17 @@ PROJECT = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
 
 def pages(entries: list[Any]) -> list[str]:
     """Nav targets in reading order; groups are flattened."""
-    found = []
+    found: list[str] = []
     for entry in entries:
         for target in entry.values():
-            found.extend(pages(target) if isinstance(target, list) else [target])
+            found.extend(pages(target) if isinstance(target, list) else [str(target)])
     return found
 
 
 def description(page: str) -> str:
     match = re.search(r'^description: "?(.*?)"?$', (DOCS / page).read_text(), re.MULTILINE)
     assert match, f"{page} has no description"
-    return match[1]
+    return str(match[1])
 
 
 def test_nav_lists_every_page_once_and_only_site_pages() -> None:

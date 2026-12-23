@@ -10,6 +10,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import override
 
 import pytest
 from tests.conftest import CliRunner, make_brain, wait_until
@@ -64,6 +65,7 @@ def test_cli_commands_and_exit_codes(tmp_path: Path, run_cli: CliRunner, monkeyp
     )
 
     class _TtyStdin(io.StringIO):
+        @override
         def isatty(self) -> bool:
             return True
 
@@ -173,8 +175,10 @@ def test_cli_commands_and_exit_codes(tmp_path: Path, run_cli: CliRunner, monkeyp
 
     called_watch: list[tuple[Path, str]] = []
 
-    def fake_watch_serve(store: Store, *, fmt: str = "auto", color: bool | None = None) -> dict[str, object]:
-        del color
+    def fake_watch_serve(
+        store: Store, *, fmt: str = "auto", color: bool | None = None, theme: str = "auto"
+    ) -> dict[str, object]:
+        del color, theme
         called_watch.append((store.root, fmt))
         return {"ok": True, "brain": "cli-demo", "exit_code": 0 if len(called_watch) == 1 else 143}
 
@@ -622,7 +626,8 @@ def test_cli_validation_order_jsonl_hints_and_broken_status(
         seen_calls.append(("status", (st.root.name, interval, isinstance(color, bool))))
         return 0
 
-    def _fake_serve(st: Store, *, fmt: str = "auto", color: bool | None = None) -> dict[str, int]:
+    def _fake_serve(st: Store, *, fmt: str = "auto", color: bool | None = None, theme: str = "auto") -> dict[str, int]:
+        del theme
         seen_calls.append(("watch", (st.root.name, fmt, isinstance(color, bool))))
         return {"exit_code": 0}
 

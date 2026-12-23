@@ -1,7 +1,7 @@
 # https://packaging.python.org/en/latest/specifications/pyproject-toml/
 [project]
 name = "brain-framework"
-version = "40.0.0"
+version = "40.1.0"
 description = "Brain Framework: from information to informed actions."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -34,6 +34,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
   "Topic :: Text Processing :: Indexing",
   "Typing :: Typed",
@@ -56,8 +57,14 @@ Security = "https://github.com/fmind/brain-framework/security/policy"
 bf = "bf:main"
 
 [build-system]
-requires = ["uv_build>=0.12.10,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
+
+[tool.uv]
+# 48h supply-chain cooldown matching mise.toml; override per package only for urgent CVE fixes or timestamp-bounded first-party releases.
+exclude-newer = "2d"
+no-build = true
+preview-features = ["audit-command", "malware-check"]
 
 [tool.uv.build-backend]
 module-name = "bf"
@@ -73,9 +80,9 @@ dev = [
   "pytest-socket>=0.8.1",
   "pytest-timeout>=2.4.0",
   "pytest-xdist>=3.8.0",
-  "pytest>=9.1.1",
-  "ruff>=0.16.6",
-  "ty>=0.0.70,<0.1",
+  "pytest>=9.2.0",
+  "ruff>=0.17.8",
+  "ty>=1.5.0",
   # [all] validates classifiers offline.
   "validate-pyproject[all]>=0.25",
   "zensical>=0.1.0,<0.2",
@@ -83,8 +90,10 @@ dev = [
 
 [tool.ruff]
 line-length = 120
+output-format = "concise"
 src = ["src", "tests"]
 extend-exclude = ["*.md"] # dprint owns Markdown, including its Python code blocks.
+force-exclude = true
 # Copied examples run with the host's python3, not the package interpreter.
 per-file-target-version = { "examples/**/*.py" = "py312" }
 
@@ -94,49 +103,43 @@ line-ending = "lf"
 quote-style = "double"
 
 [tool.ruff.lint]
-select = [
+# Inherit Ruff 0.17+ curated defaults and layer strict typing, safety, and maintainability rules.
+extend-select = [
   "A",
+  "ANN",
   "ARG",
   "ASYNC",
-  "B",
-  "BLE",
-  "C4",
+  "B904",
+  "B905",
   "C90",
+  "DTZ",
   "E",
   "ERA",
-  "F",
-  "FA",
-  "FURB",
-  "I",
-  "ISC",
+  "G",
   "LOG",
   "N",
   "PERF",
   "PGH",
-  "PIE",
-  "PLE",
   "PLR0912",
   "PLR0915",
-  "PLW",
   "PT",
   "PTH",
-  "Q",
   "RET",
   "RSE",
   "RUF",
   "S",
   "SIM",
   "SLF",
-  "T10",
+  "SLOT",
   "T20",
   "TID",
-  "UP",
+  "TRY400",
+  "UP042",
   "W",
 ]
 ignore = [
+  "ANN401", # Allow explicit Any at dynamic wire and helper boundaries.
   "E501", # Long CLI help and schema descriptions are clearer as one string.
-  "PLW0108", # Unnecessary-lambda is style outside Ruff's default set.
-  "PLW2901", # Deliberate loop-variable rebinding is outside Ruff's default set.
 ]
 
 [tool.ruff.lint.mccabe]
@@ -169,10 +172,18 @@ max-complexity = 12
 extend_exclude = ["examples", "scripts"]
 known_first_party = ["bf"]
 
+[tool.ty.terminal]
+output-format = "concise"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false # require explicit `ty: ignore[<rule>]`; reject `# type: ignore`
+return-type-inference = "always" # infer returns on unannotated helpers
+
 [tool.ty.rules]
-blanket-ignore-comment = "error" # Require `ty: ignore[<rule>]`; Ruff PGH003 checks only `type: ignore`.
-unused-ignore-comment = "error"
-unused-type-ignore-comment = "error"
+all = "error" # enable all ty rules, opting out only of noisy gradual-typing checks
+redundant-condition-strict = "ignore" # allow defensive checks on narrowed or gradual types
+truthiness-test-of-none-union = "ignore" # allow idiomatic truthiness checks on str | None
+unsound-yield = "ignore" # allow gradual Any yields in fixtures and generators
 
 [[tool.ty.overrides]]
 include = ["tests/acceptance/**"]

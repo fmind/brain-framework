@@ -124,7 +124,7 @@ def step_fence(fence: str, line: str) -> tuple[str, bool]:
         if fence and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
             return "", True
         if not fence and not (match[1][0] == "`" and "`" in match[2]):
-            return match[1], True
+            return str(match[1]), True
     return fence, bool(fence)
 
 
@@ -140,7 +140,8 @@ def split_frontmatter(path: str, data: bytes, *, parse_yaml: bool) -> tuple[dict
         clean_text(text, path)
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = norm.split("\n")
-    offset, frontmatter, fence = 0, {}, ""
+    offset, fence = 0, ""
+    frontmatter: dict[str, object] = {}
     if lines and lines[0] == "---":
         if (end := next((i for i, ln in enumerate(lines[1:], 1) if ln == "---"), None)) is None:
             if parse_yaml:
@@ -186,7 +187,7 @@ def parse_attr_block(raw_inner: str, path: str, *, strict: bool = True) -> tuple
             return None
         found_any = True
         if raw_id := m.group("id"):
-            explicit_id = raw_id[1:]
+            explicit_id = str(raw_id[1:])
         elif raw_cls := m.group("cls"):
             classes.append(raw_cls[1:])
         elif key := m.group("key"):
@@ -322,7 +323,8 @@ def render_inline(
         idx += 1
 
     text = re.sub(r"\s+", " ", strip_unsafe_text("".join(parts))).strip()
-    explicit_id, tail_meta, stripped_tail = "", {}, False
+    explicit_id, stripped_tail = "", False
+    tail_meta: dict[str, str] = {}
     # Check last child is text so trailing inline code is not parsed as attrs.
     if (
         (m := _ATTR_TAIL.search(text))

@@ -1922,7 +1922,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
         note_scans[0] += 1
         return real_load_notes(*a, **kw)  # ty: ignore[invalid-argument-type]
 
-    def _spy_eval_note(*a: object, **kw: object) -> tuple[int, dict[str, object] | None]:
+    def _spy_eval_note(*a: object, **kw: object) -> tuple[int, dict[str, Any] | None]:
         entry = a[0]
         assert isinstance(entry, dict)
         evaluated_refs.append(str(entry["ref"]))
@@ -1977,7 +1977,7 @@ def test_review_targeted_ref_filtering_o1_index_and_fallback_parity(
     store.delete(f".bf/cache/{index.INDEX_NAME}")
     evaluated_fallback: list[str] = []
 
-    def _spy_eval_fb(*a: object, **kw: object) -> tuple[int, dict[str, object] | None]:
+    def _spy_eval_fb(*a: object, **kw: object) -> tuple[int, dict[str, Any] | None]:
         entry = a[0]
         assert isinstance(entry, dict)
         evaluated_fallback.append(str(entry["ref"]))

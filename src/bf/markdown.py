@@ -403,7 +403,7 @@ def _unpack_fm_link_obj(path: str, item: dict[str, Any], bad_fm: str) -> tuple[s
         isinstance(k, str) and isinstance(v, str) for k, v in raw_meta.items()
     ):
         raise Error(bad_fm)
-    meta = dict(raw_meta)
+    meta: dict[str, str] = {str(k): str(v) for k, v in raw_meta.items()}
     if "rel" in item and item["rel"] is not None:
         if not isinstance(rel_s := item["rel"], str) or not rel_s.strip():
             raise Error(bad_fm)
@@ -411,7 +411,7 @@ def _unpack_fm_link_obj(path: str, item: dict[str, Any], bad_fm: str) -> tuple[s
         if "rel" in meta and meta["rel"] != rel_clean:
             raise Error(f"{path}: conflicting link rel {rel_clean!r} vs meta.rel {meta['rel']!r}")
         meta["rel"] = rel_clean
-    return to_s, meta, ""
+    return str(to_s), meta, ""
 
 
 def _parse_frontmatter_links(path: str, fm_links: object) -> list[tuple[str, dict[str, str], str]]:

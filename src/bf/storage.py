@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Iterable, Sequence
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from bf.models import MAX_FILE, MAX_FILES, NAME_RE, NOTES_FILE, RESERVED_MEMORY_SOURCES, BusyError, Error, decode
 
@@ -103,7 +103,7 @@ def fstat_regular(fd: int, name: str, *, private: bool = False) -> os.stat_resul
     return info
 
 
-def _dir_open_error(error: OSError, fd: int, part: str, parts: tuple[str, ...], number: int, priv_n: int) -> None:
+def _dir_open_error(error: OSError, fd: int, part: str, parts: tuple[str, ...], number: int, priv_n: int) -> NoReturn:
     if error.errno not in {errno.ELOOP, errno.ENOTDIR}:
         raise error
     if number <= priv_n:
@@ -348,7 +348,8 @@ class Store:
             fd = open_regular(parent, leaf, name)
         try:
             info = fstat_regular(fd, name, private=private or bool(self._private))
-            chunks, total = [], 0
+            chunks: list[bytes] = []
+            total = 0
             while total <= limit and (
                 chunk := os.read(fd, min(limit + 1 - total, max(info.st_size - total + 1, 4096)))
             ):

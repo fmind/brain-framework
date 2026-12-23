@@ -30,7 +30,8 @@ def _seed_batches(store: Store, source: str, items: list[dict[str, object]]) -> 
         item_len = len(json.dumps(item).encode()) + 2
         if batch and batch_bytes + item_len > MAX_BATCH - 65_536:
             records.ingest(store, source, json.dumps(batch).encode(), mode="upsert")
-            batch, batch_bytes = [], 2
+            batch = []
+            batch_bytes = 2
         batch.append(item)
         batch_bytes += item_len
     if batch:
@@ -64,7 +65,8 @@ def _parse_args() -> argparse.Namespace:
 
 def _seed_corpus(store: Store, args: argparse.Namespace) -> tuple[list[dict[str, object]], str]:
     store.write("bf.yaml", f"version: {FORMAT}\nname: benchmark\n".encode())
-    background = ("Routine project background. " * args.body_chars)[: args.body_chars]
+    body_chars = int(args.body_chars)
+    background = ("Routine project background. " * body_chars)[:body_chars]
     items: list[dict[str, object]] = [
         {
             "id": str(n),

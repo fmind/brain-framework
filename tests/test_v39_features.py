@@ -9,6 +9,7 @@ import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -367,11 +368,11 @@ loops:
     emit: loop.message
 """,
     )
-    notified: list[tuple[str, dict]] = []
+    notified: list[tuple[str, dict[str, Any]]] = []
     stop_ev = threading.Event()
     wake_ev = threading.Event()
 
-    def _on_ev(kind: str, payload: dict) -> None:
+    def _on_ev(kind: str, payload: dict[str, Any]) -> None:
         notified.append((kind, payload))
         if payload.get("state") == "deferred":
             stop_ev.set()

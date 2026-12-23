@@ -709,7 +709,8 @@ def test_markdown_redos_linear_time_and_sanitize_multiline_age() -> None:
     pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----"
     norm = models.normalize_secrets((pem,))
     assert "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj" in norm
-    age_key = f"{'-'.join(('AGE', 'SECRET', 'KEY', '1'))}{'Q' * 58}"
+    age_prefix = "AGE-"
+    age_key = f"{age_prefix}SECRET-KEY-1{'Q' * 58}"
     redacted = models.redact_secrets(
         f"leaked line MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj and {age_key}", secrets=norm
     )

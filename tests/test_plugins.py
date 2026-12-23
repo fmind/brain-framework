@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_json(rel: str) -> dict:
+def _load_json(rel: str) -> dict[str, Any]:
     path = REPO_ROOT / rel
     assert path.is_file(), f"missing plugin manifest: {rel}"
     data = json.loads(path.read_text(encoding="utf-8"))

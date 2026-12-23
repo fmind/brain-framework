@@ -207,7 +207,7 @@ def _extract_inline_target(raw_inner: str) -> str:
 def _parse_ref_def(line: str) -> tuple[str, str] | None:
     if (m := _REF_DEF_RE.match(line)) is None:
         return None
-    key = m.group(1).strip().lower()
+    key = str(m.group(1)).strip().lower()
     target = _extract_inline_target(m.group(2))
     return (key, target) if target else None
 
@@ -578,7 +578,7 @@ def _split_blocks(text: str) -> list[_Block]:
 
 
 def _tokenize_block(text: str) -> tuple[list[str], set[str], str]:
-    words = WORD_RE.findall(fold_ascii(text))
+    words = [str(w) for w in WORD_RE.findall(fold_ascii(text))]
     return words, set(words), " ".join(words)
 
 

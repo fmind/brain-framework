@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from collections.abc import Generator
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -864,7 +865,7 @@ def test_partial_staleness_per_source_sqlite_reads(tmp_path: Path, monkeypatch: 
     scanned: list[str] = []
     real_iter = Store.iter_lines
 
-    def _spy_iter(self: Store, name: str, limit: int = models.MAX_FILE):  # type: ignore[no-untyped-def]
+    def _spy_iter(self: Store, name: str, limit: int = models.MAX_FILE) -> Generator[bytes]:
         scanned.append(name)
         return real_iter(self, name, limit)
 
