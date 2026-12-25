@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -128,7 +128,7 @@ func Check(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Check
 	}
 
 	issues := newIssueCollector()
-	validators := map[string]*jsonschema.Schema{}
+	validators := map[string]*jsonschema.Resolved{}
 	loadAllSchemaValidators(store, validators, issues)
 
 	if scopeSet["config"] {
@@ -216,7 +216,7 @@ func checkDotEnv(store *fsx.Store, issues *issueCollector) {
 	}
 }
 
-func loadAllSchemaValidators(store *fsx.Store, out map[string]*jsonschema.Schema, issues *issueCollector) {
+func loadAllSchemaValidators(store *fsx.Store, out map[string]*jsonschema.Resolved, issues *issueCollector) {
 	entries, err := readDirSafe(store, "schemas")
 	if err != nil {
 		return
@@ -244,7 +244,7 @@ func loadAllSchemaValidators(store *fsx.Store, out map[string]*jsonschema.Schema
 	}
 }
 
-func checkDeclaredSources(cfg *config.Config, validators map[string]*jsonschema.Schema, issues *issueCollector) {
+func checkDeclaredSources(cfg *config.Config, validators map[string]*jsonschema.Resolved, issues *issueCollector) {
 	for src, spec := range cfg.Sources {
 		if spec.Schema != "" {
 			if _, ok := validators[spec.Schema]; !ok {
@@ -254,7 +254,7 @@ func checkDeclaredSources(cfg *config.Config, validators map[string]*jsonschema.
 	}
 }
 
-func checkLoops(store *fsx.Store, cfg *config.Config, validators map[string]*jsonschema.Schema, issues *issueCollector) {
+func checkLoops(store *fsx.Store, cfg *config.Config, validators map[string]*jsonschema.Resolved, issues *issueCollector) {
 	for name, lp := range cfg.Loops {
 		if lp.Ingest != nil && lp.Ingest.Schema != "" {
 			if _, ok := validators[lp.Ingest.Schema]; !ok {

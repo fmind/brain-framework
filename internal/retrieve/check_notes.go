@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -28,7 +28,7 @@ func checkNotes(
 	ctx context.Context,
 	store *fsx.Store,
 	cfg *config.Config,
-	validators map[string]*jsonschema.Schema,
+	validators map[string]*jsonschema.Resolved,
 	opts CheckOptions,
 	maxLines, maxBytes int,
 	sourceRefs, forgottenMap map[string]map[string]bool,
@@ -112,8 +112,8 @@ func activeCitationPrefixes(store *fsx.Store, cfg *config.Config, opts CheckOpti
 
 func compileAndCheckNote(
 	store *fsx.Store,
-	coreSch *jsonschema.Schema,
-	validators map[string]*jsonschema.Schema,
+	coreSch *jsonschema.Resolved,
+	validators map[string]*jsonschema.Resolved,
 	builtSHAs map[string]string,
 	sibRoots map[string]string,
 	collectCit bool,
@@ -142,7 +142,7 @@ func compileAndCheckNote(
 	return cn
 }
 
-func validateCompiledNote(coreSch, srcSch *jsonschema.Schema, cn *markdown.CompiledNote, ref string, issues *issueCollector) {
+func validateCompiledNote(coreSch, srcSch *jsonschema.Resolved, cn *markdown.CompiledNote, ref string, issues *issueCollector) {
 	enc, err := model.EncodeJSON(cn.Record)
 	if err != nil {
 		issues.err("note", ref, err.Error(), "")

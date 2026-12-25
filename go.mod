@@ -20,7 +20,7 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/fmind/go-claims v0.4.0
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/urfave/cli/v3 v3.16.2
 	github.com/yuin/goldmark v1.8.8
 	go.yaml.in/yaml/v4 v4.0.0

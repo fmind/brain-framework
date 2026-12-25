@@ -5,12 +5,11 @@
 package records
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"sync"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -19,12 +18,12 @@ import (
 
 var (
 	coreSchemaOnce sync.Once
-	coreSchemaVal  *jsonschema.Schema
+	coreSchemaVal  *jsonschema.Resolved
 	errCoreSchema  error
 )
 
 // CompileCoreSchema returns the cached compiled Draft 2020-12 core record schema.
-func CompileCoreSchema() (*jsonschema.Schema, error) {
+func CompileCoreSchema() (*jsonschema.Resolved, error) {
 	coreSchemaOnce.Do(func() {
 		raw, err := config.BuiltinSchemaBytes("record")
 		if err != nil {
@@ -37,7 +36,7 @@ func CompileCoreSchema() (*jsonschema.Schema, error) {
 }
 
 // LoadOptionalSourceSchema loads schemas/<name>.json if present (rejecting reserved "record").
-func LoadOptionalSourceSchema(store *fsx.Store, name string) (*jsonschema.Schema, bool, error) {
+func LoadOptionalSourceSchema(store *fsx.Store, name string) (*jsonschema.Resolved, bool, error) {
 	if name == "" {
 		return nil, false, nil
 	}
@@ -62,20 +61,16 @@ func LoadOptionalSourceSchema(store *fsx.Store, name string) (*jsonschema.Schema
 	return sch, true, nil
 }
 
-func compileSchemaBytes(raw []byte, url string) (*jsonschema.Schema, error) {
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
+func compileSchemaBytes(raw []byte, url string) (*jsonschema.Resolved, error) {
+	var sch jsonschema.Schema
+	if err := json.Unmarshal(raw, &sch); err != nil {
 		return nil, err
 	}
-	c := jsonschema.NewCompiler()
-	if err := c.AddResource(url, doc); err != nil {
-		return nil, err
-	}
-	return c.Compile(url)
+	return sch.Resolve(&jsonschema.ResolveOptions{BaseURI: url})
 }
 
 // ValidatePrepared validates a pre-decoded JSON instance against coreSch and optional domainSch.
-func ValidatePrepared(coreSch, domainSch *jsonschema.Schema, inst any, label string) error {
+func ValidatePrepared(coreSch, domainSch *jsonschema.Resolved, inst any, label string) error {
 	if coreSch != nil {
 		if err := coreSch.Validate(inst); err != nil {
 			return model.NewRuntimeError("schema_validation", fmt.Sprintf("%s: %v", label, err), err)
@@ -90,7 +85,7 @@ func ValidatePrepared(coreSch, domainSch *jsonschema.Schema, inst any, label str
 }
 
 // ValidateRecord decodes canon once and validates it against the supplied schemas.
-func ValidateRecord(sch *jsonschema.Schema, rec any, label string) error {
+func ValidateRecord(sch *jsonschema.Resolved, rec any, label string) error {
 	if sch == nil {
 		return nil
 	}

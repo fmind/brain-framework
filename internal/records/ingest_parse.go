@@ -5,7 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/markdown"
 	"github.com/fmind/brain-framework/v41/internal/model"
@@ -164,7 +164,7 @@ func parseIncompleteField(raw any, present bool) (bool, int, error) {
 	}
 }
 
-func parseAndPrepareInput(raw []byte, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Schema) (map[string]preparedRecord, ParsedBatch, error) {
+func parseAndPrepareInput(raw []byte, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (map[string]preparedRecord, ParsedBatch, error) {
 	batch, err := ParseBatch(raw)
 	if err != nil {
 		return nil, ParsedBatch{}, err
@@ -177,7 +177,7 @@ func parseAndPrepareInput(raw []byte, source, nowISO string, siblingRoots map[st
 	return incoming, batch, nil
 }
 
-func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Schema) (map[string]preparedRecord, error) {
+func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (map[string]preparedRecord, error) {
 	out := make(map[string]preparedRecord, len(items))
 	for i, raw := range items {
 		items[i] = nil
@@ -193,7 +193,7 @@ func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots ma
 	return out, nil
 }
 
-func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Schema) (preparedRecord, error) {
+func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (preparedRecord, error) {
 	sanitized, err := model.SanitizeRecordStrings(raw, fmt.Sprintf("%s:%d", source, lineNo))
 	if err != nil {
 		return preparedRecord{}, err

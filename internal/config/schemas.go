@@ -1,13 +1,13 @@
 package config
 
 import (
-	"bytes"
 	"embed"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"sync"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/model"
 )
@@ -24,7 +24,7 @@ var embeddedSchemas embed.FS
 
 var (
 	bfSchemaOnce sync.Once
-	bfSchemaVal  *jsonschema.Schema
+	bfSchemaVal  *jsonschema.Resolved
 	errBFSchema  error
 )
 
@@ -43,24 +43,19 @@ func BuiltinSchemaBytes(name string) ([]byte, error) {
 	}
 }
 
-func compileBFSchema() (*jsonschema.Schema, error) {
+func compileBFSchema() (*jsonschema.Resolved, error) {
 	bfSchemaOnce.Do(func() {
 		raw, err := BuiltinSchemaBytes("bf")
 		if err != nil {
 			errBFSchema = err
 			return
 		}
-		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-		if err != nil {
+		var sch jsonschema.Schema
+		if err := json.Unmarshal(raw, &sch); err != nil {
 			errBFSchema = err
 			return
 		}
-		c := jsonschema.NewCompiler()
-		if err := c.AddResource(BFSchemaURL, doc); err != nil {
-			errBFSchema = err
-			return
-		}
-		bfSchemaVal, errBFSchema = c.Compile(BFSchemaURL)
+		bfSchemaVal, errBFSchema = sch.Resolve(&jsonschema.ResolveOptions{BaseURI: BFSchemaURL})
 	})
 	return bfSchemaVal, errBFSchema
 }
@@ -75,8 +70,8 @@ func ValidateConfigDoc(obj map[string]any) error {
 	if err != nil {
 		return model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
-	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
+	var inst any
+	if err := json.Unmarshal(raw, &inst); err != nil {
 		return model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
 	if err := sch.Validate(inst); err != nil {

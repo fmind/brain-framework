@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -17,7 +17,7 @@ import (
 func checkMemories(
 	store *fsx.Store,
 	cfg *config.Config,
-	validators map[string]*jsonschema.Schema,
+	validators map[string]*jsonschema.Resolved,
 	sourceRefs map[string]map[string]bool,
 	forgottenMap map[string]map[string]bool,
 	knownAliases map[string]bool,
@@ -93,7 +93,7 @@ func checkForgottenFile(store *fsx.Store, rel, src string, forgottenMap map[stri
 func checkMemoryFile(
 	store *fsx.Store,
 	src, rel string,
-	coreSch, userSch *jsonschema.Schema,
+	coreSch, userSch *jsonschema.Resolved,
 	sourceRefs map[string]map[string]bool,
 	knownAliases map[string]bool,
 	collectAliases bool,
@@ -138,7 +138,7 @@ func validateMemoryRow(
 	trimmed []byte,
 	src, rel string,
 	lineNo int,
-	coreSch, userSch *jsonschema.Schema,
+	coreSch, userSch *jsonschema.Resolved,
 	seenIDs, refSet, knownAliases map[string]bool,
 	collectAliases bool,
 	issues *issueCollector,
@@ -208,7 +208,7 @@ func checkMemoryRowLinksAndAliases(rec model.Record, label string, knownAliases 
 
 func checkUnusedDeclarations(
 	cfg *config.Config,
-	validators map[string]*jsonschema.Schema,
+	validators map[string]*jsonschema.Resolved,
 	sourceRefs, forgottenMap map[string]map[string]bool,
 	issues *issueCollector,
 ) {

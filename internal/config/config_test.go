@@ -2,12 +2,13 @@ package config_test
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -241,15 +242,11 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if !bytes.Equal(emb, docBytes) {
 			t.Errorf("embedded %s schema drifted from docs/%s.schema.json", name, name)
 		}
-		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(emb))
-		if err != nil {
+		var sch jsonschema.Schema
+		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		c := jsonschema.NewCompiler()
-		if err := c.AddResource("https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/"+name+".schema.json", doc); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Compile("https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/" + name + ".schema.json"); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}

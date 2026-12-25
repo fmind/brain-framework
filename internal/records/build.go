@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
@@ -139,12 +139,12 @@ func shouldSyncIndex(ctx context.Context, store *fsx.Store, cfg *config.Config, 
 	return err != nil || !fresh
 }
 
-func loadNoteSchemas(store *fsx.Store) (*jsonschema.Schema, map[string]*jsonschema.Schema, error) {
+func loadNoteSchemas(store *fsx.Store) (*jsonschema.Resolved, map[string]*jsonschema.Resolved, error) {
 	coreSch, err := CompileCoreSchema()
 	if err != nil {
 		return nil, nil, err
 	}
-	folderSchemas := map[string]*jsonschema.Schema{}
+	folderSchemas := map[string]*jsonschema.Resolved{}
 	for _, dir := range model.DefaultNoteDirs {
 		sch, _, err := LoadOptionalSourceSchema(store, dir)
 		if err != nil {
@@ -161,8 +161,8 @@ func compileNotesBatch(
 	notes []string,
 	prior map[string]priorNoteIndex,
 	priorFile *os.File,
-	coreSch *jsonschema.Schema,
-	folderSchemas map[string]*jsonschema.Schema,
+	coreSch *jsonschema.Resolved,
+	folderSchemas map[string]*jsonschema.Resolved,
 	dryRun bool,
 ) (map[string][]byte, map[string]index.PrecompiledNote, BuildResult, []time.Time) {
 	siblingRoots := config.SiblingRelRoots(store.RootPath(), cfg)
@@ -225,8 +225,8 @@ func compileOneNote(
 	ref string,
 	raw []byte,
 	siblingRoots map[string]string,
-	coreSch *jsonschema.Schema,
-	folderSchemas map[string]*jsonschema.Schema,
+	coreSch *jsonschema.Resolved,
+	folderSchemas map[string]*jsonschema.Resolved,
 ) ([]byte, index.PrecompiledNote, error) {
 	cn, err := markdown.CompileNote(ref, raw, siblingRoots, false)
 	if err != nil {
