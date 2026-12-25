@@ -50,3 +50,4 @@ git push origin refs/tags/vX.Y.Z
 
 - Verify the [CD](../../../.github/workflows/cd.yml) run succeeded.
 - Verify GitHub Release archives, checksums, packages, artifact attestations, and `fmind/homebrew-tap` cask update (`Casks/bf.rb`).
+- Confirm `bf` is listed accurately in the `fmind/homebrew-tap` `README.md` table when onboarding or changing its description.
