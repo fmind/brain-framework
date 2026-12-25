@@ -8,13 +8,13 @@
 
 # Brain Framework
 
-[![CI](https://github.com/fmind/brain-framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/brain-framework/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/brain-framework?color=174EA6)](https://pypi.org/project/brain-framework/) [![Python](https://img.shields.io/pypi/pyversions/brain-framework)](https://pypi.org/project/brain-framework/) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](https://github.com/fmind/brain-framework/blob/main/LICENSE)
+[![CI](https://github.com/fmind/brain-framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/brain-framework/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/fmind/brain-framework?color=174EA6)](https://github.com/fmind/brain-framework/releases) [![Go](https://img.shields.io/badge/Go-1.27-174EA6)](https://go.dev/) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](https://github.com/fmind/brain-framework/blob/main/LICENSE)
 
 Turn a regular Git folder into a living **second brain** that you own forever.
 
 Combine plain Markdown memory searchable offline with continuous loops for sensors, listeners, and always-on agents.
 
-Zero built-in LLMs, zero databases, and four runtime dependencies.
+Ships as a single static Go binary (`CGO_ENABLED=0`) with zero built-in LLMs, zero external databases, and zero runtime setup.
 
 ```mermaid
 mindmap
@@ -22,7 +22,7 @@ mindmap
     Memory
       Markdown notes
       JSONL records
-      FTS5 search
+      SQLite FTS5 cache
       Staleness review
     Loops
       Sensors
@@ -32,35 +32,40 @@ mindmap
     Safety
       Plain Git files
       Per-loop env_from
-      POSIX confinement
+      os.Root confinement
 ```
 
 ## Features
 
-- **Plain files, zero lock-in**: Markdown, YAML, and JSONL versioned in Git with zero built-in LLMs.
-- **Shared memory with evidence**: Edit notes in any editor, query offline from any coding agent, and flag stale decisions when linked facts change.
-- **Continuous agent loops**: Supervise scheduled sensors, live channel daemons, and event-driven agents together with `bf watch`.
-- **Scoped secrets**: Forward only explicitly allowlisted keys per loop via `env_from`.
+- **Plain files, zero lock-in**: Markdown, YAML 1.2, and JSONL versioned in Git with zero built-in LLMs.
+- **Shared memory with evidence**: Edit notes in any editor, query offline with section-level FTS5 ranking, follow `--links-to` and `--links-from`, and flag stale decisions when linked facts change.
+- **Continuous agent loops**: Supervise scheduled sensors, live channel daemons, and event-driven agents together in `bf watch`.
+- **Fail-closed confinement**: Enforce `os.Root` + `O_NOFOLLOW` confinement, per-loop `env_from` secret allowlists, and automatic log redaction.
 
 <p align="center">
   <img
     src="https://raw.githubusercontent.com/fmind/brain-framework/main/docs/assets/demo.gif"
-    alt="Brain Framework terminal demo: ranked search, backlinks, staleness review, and live bf watch supervision"
+    alt="Brain Framework terminal demo: ranked search, backlinks, staleness review, and live bf watch cockpit"
     width="100%"
   >
 </p>
 
 ## Prerequisites
 
-| Requirement | Details                                                                         |
-| :---------- | :------------------------------------------------------------------------------ |
-| Platform    | Linux or macOS (POSIX confinement)                                              |
-| Runtime     | [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.12+ |
+| Requirement | Details                                                   |
+| :---------- | :-------------------------------------------------------- |
+| Platform    | Linux or macOS (`amd64` / `arm64`, POSIX confinement)     |
+| Runtime     | None (single static Go binary; optional `rg`/`jq`/DuckDB) |
 
 ## Install
 
 ```bash
-uv tool install brain-framework
+# Homebrew (macOS / Linux)
+brew install fmind/tap/bf
+
+# Or download an archive / apk / archlinux / deb / rpm from GitHub Releases
+# https://github.com/fmind/brain-framework/releases
+
 bf init ~/brain
 cd ~/brain
 ```
@@ -69,7 +74,7 @@ cd ~/brain
 
 ### Quick start
 
-Ingest a source record, write a decision note citing it, and build the local search index:
+Ingest a source record, write a decision note citing it, and build the local search cache:
 
 ```bash
 bf ingest workspace <<'EOF'
@@ -100,17 +105,17 @@ Ship one product page first ([brief](workspace:brief)).
 EOF
 
 bf build
-bf query "product page" --format text
-bf review --format text
+bf query "product page"
+bf review
 ```
 
-Next, read [Getting started](https://fmind.github.io/brain-framework/getting-started/), wire loops in [Loops](https://fmind.github.io/brain-framework/loops/), or browse the [example brain](https://github.com/fmind/brain-framework/blob/main/examples/brain/README.md).
+Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](docs/loops.md), or browse the [example brain](examples/brain/README.md).
 
 ### Architecture
 
-<a href="https://raw.githubusercontent.com/fmind/brain-framework/main/docs/assets/brain-loop.svg">
+<a href="docs/assets/brain-loop.svg">
   <img
-    src="https://raw.githubusercontent.com/fmind/brain-framework/main/docs/assets/brain-loop.svg"
+    src="docs/assets/brain-loop.svg"
     alt="Perceive, normalize, connect, act, and learn loop connecting your tools, your brain folder, and your routines and agents"
     width="100%"
   >
@@ -118,7 +123,7 @@ Next, read [Getting started](https://fmind.github.io/brain-framework/getting-sta
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config for search, checks, and loops
+├── bf.yaml         # Declarative config (version: 24) for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
@@ -127,29 +132,30 @@ my-brain/
 └── agents/         # Scheduled and event-driven coding-harness tasks
 ```
 
-See the full layout in the [reference](https://fmind.github.io/brain-framework/reference/#brain-layout).
+See the full layout in the [reference](docs/reference.md#brain-layout).
 
 ### Coding agents
 
 Works with Claude Code, Codex, Copilot, Antigravity, Gemini CLI, OpenCode, and any terminal agent without an MCP server.
 
-Export `BF_BRAIN` and optionally install the [`/bf` skill](https://github.com/fmind/brain-framework/blob/main/skills/bf/SKILL.md) pinned to your `bf` release tag.
+Export `BF_BRAIN` and optionally install the [`/bf` skill](docs/getting-started.md#5-connect-your-ai-coding-agent) pinned to your `bf` release tag.
 
 ```bash
-bf status --format text                             # Orient: counts, attention, and scope (--loops for all)
-bf query "product page" --kind note --format text   # Search curated notes first
-bf read "projects/launch.md#decision" --format text # Jump straight to one #anchor
-bf read projects/launch.md --outline --format text  # Inspect heading sizes first
-bf query --links-to "workspace:brief" --format text # Follow backlinks
-bf review --format text                             # Spot stale decisions and open tasks
+bf status                                  # Orient: counts, attention, and scope (--loops for all)
+bf query "product page" --kind note         # Search curated notes first
+bf read "projects/launch.md#decision"       # Jump straight to one #anchor
+bf read projects/launch.md --outline        # Inspect heading sizes first
+bf query --links-to "workspace:brief"       # Follow incoming backlinks
+bf query --links-from "projects/launch.md"  # Follow outgoing links
+bf review                                   # Spot stale decisions and open tasks
 ```
 
 ### Continuous loops
 
-Declare plain shell or Python scripts in `bf.yaml` and supervise them with `bf watch`:
+Declare plain executable scripts in `bf.yaml` (`version: 24`) and supervise them with `bf watch`:
 
 ```yaml
-version: 23
+version: 24
 name: my-brain
 concurrency:
   default: 4
@@ -179,7 +185,7 @@ loops:
           source: chat
 ```
 
-Use `bf run triage --dry-run` to preview, `bf watch` for live supervision, `bf pause` to mute jobs, and `bf status --watch` to monitor read-only.
+Use `bf run triage --dry-run` to preview, `bf watch` for the read-only live ANSI status view, `bf pause` to mute jobs, and `bf status --watch 2` to monitor read-only.
 
 ### Comparison
 
@@ -195,13 +201,15 @@ Skip Brain Framework if you want turnkey SaaS connectors, semantic vector search
 
 ## Development
 
-| Task                  | Purpose                                       |
-| :-------------------- | :-------------------------------------------- |
-| `mise run check`      | Run all offline static checks in parallel     |
-| `mise run check:docs` | Build Zensical documentation and verify links |
-| `mise run all`        | Check, test (unit + acceptance), and build    |
+| Task             | Purpose                                                                     |
+| :--------------- | :-------------------------------------------------------------------------- |
+| `mise run check` | Run offline static checks (`golangci-lint`, `dprint`, `lychee`, `arbitre`)  |
+| `mise run test`  | Run `-race -shuffle=on` tests, `go-claims` drift check, and coverage floors |
+| `mise run bench` | Run synthetic `2k` and `10k` corpus benchmarks via `cmd/bf-bench`           |
+| `mise run all`   | Check, test, and build                                                      |
+| `mise run vuln`  | Scan Go dependencies and stdlib with `govulncheck` (requires network)       |
 
-Browse the [documentation](https://fmind.github.io/brain-framework/) and [CLI reference](https://fmind.github.io/brain-framework/reference/).
+Browse the [documentation](docs/index.md) and [CLI reference](docs/reference.md).
 
 ## Security
 
@@ -209,4 +217,4 @@ Report vulnerabilities via the [security policy](https://github.com/fmind/brain-
 
 ## License
 
-[MIT](https://github.com/fmind/brain-framework/blob/main/LICENSE) © Médéric Hurier (Fmind)
+[MIT](LICENSE) © Médéric Hurier (Fmind)

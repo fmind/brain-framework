@@ -1,0 +1,414 @@
+package render
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+// FormatBuild renders bf build summary text.
+func FormatBuild(res records.BuildResult, p ColorProfile) string {
+	var b strings.Builder
+	status := Colorize(p, "32", "ok")
+	if !res.OK {
+		status = Colorize(p, "31", "failed")
+	}
+	fmt.Fprintf(&b, "build %s: built=%d reused=%d removed=%d total=%d\n", status, res.Built, res.Reused, res.Removed, res.Total)
+	for _, prob := range res.Problems {
+		fmt.Fprintf(&b, "  error: %s\n", SanitizeLine(prob))
+	}
+	if res.IndexWarning != "" {
+		fmt.Fprintf(&b, "  warning: %s\n", SanitizeLine(res.IndexWarning))
+	}
+	return b.String()
+}
+
+// FormatIngest renders bf ingest summary text.
+func FormatIngest(res records.IngestResult, p ColorProfile) string {
+	tag := Colorize(p, "32", "ok")
+	if res.DryRun {
+		tag = Colorize(p, "33", "dry-run")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "ingest %s (%s/%s): added=%d updated=%d unchanged=%d removed=%d forgotten=%d total=%d\n",
+		tag, SanitizeLine(res.Source), SanitizeLine(res.Mode),
+		res.Added, res.Updated, res.Unchanged, res.Removed, res.Forgotten, res.Total)
+	if res.IndexWarning != "" {
+		fmt.Fprintf(&b, "  warning: %s\n", SanitizeLine(res.IndexWarning))
+	}
+	return b.String()
+}
+
+// FormatQuery renders bf query results as a display-width-aware table with optional snippets.
+func FormatQuery(res retrieve.QueryResult, p ColorProfile) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "brain=%s engine=%s count=%d/%d", SanitizeLine(res.Brain), SanitizeLine(res.Engine), res.Count, res.Total)
+	if res.Truncated {
+		b.WriteString(" truncated")
+	}
+	if len(res.UnbuiltNotes) > 0 {
+		fmt.Fprintf(&b, " unbuilt=%d", len(res.UnbuiltNotes))
+	}
+	b.WriteByte('\n')
+	if res.IndexWarning != "" {
+		fmt.Fprintf(&b, "warning: %s\n", SanitizeLine(res.IndexWarning))
+	}
+	if len(res.Items) == 0 {
+		b.WriteString("(no matches)\n")
+		return b.String()
+	}
+	rows := make([][]string, len(res.Items))
+	hasSnippets := false
+	for i, it := range res.Items {
+		ref := it.Ref
+		if it.Anchor != "" {
+			ref += "#" + it.Anchor
+		}
+		score := ""
+		if it.Score > 0 {
+			score = strconv.FormatFloat(it.Score, 'f', 2, 64)
+		}
+		if it.Snippet != "" {
+			hasSnippets = true
+		}
+		rows[i] = []string{ref, it.Kind, it.Title, score}
+	}
+	table := FormatTableStyled([]string{"REF", "KIND", "TITLE", "SCORE"}, rows, func(_, col int, s string) string {
+		if col == 0 {
+			return Colorize(p, "36", s)
+		}
+		return s
+	})
+	if !hasSnippets {
+		b.WriteString(table)
+		return b.String()
+	}
+	lines := strings.Split(strings.TrimSuffix(table, "\n"), "\n")
+	if len(lines) > 0 {
+		b.WriteString(lines[0])
+		b.WriteByte('\n')
+	}
+	for i, it := range res.Items {
+		if i+1 < len(lines) {
+			b.WriteString(lines[i+1])
+			b.WriteByte('\n')
+		}
+		if it.Snippet != "" {
+			fmt.Fprintf(&b, "  %s\n", SanitizeLine(it.Snippet))
+		}
+	}
+	return b.String()
+}
+
+// FormatReview renders bf review stale notes and due tasks.
+func FormatReview(res retrieve.ReviewResult, p ColorProfile) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "review brain=%s stale=%d open_tasks=%d", SanitizeLine(res.Brain), res.StaleCount, res.TotalTasksOpen)
+	if res.Truncated {
+		b.WriteString(" truncated")
+	}
+	b.WriteByte('\n')
+	if len(res.Stale) > 0 {
+		rows := make([][]string, len(res.Stale))
+		for i, s := range res.Stale {
+			newer := strconv.Itoa(s.NewerCount)
+			if len(s.Newer) > 0 {
+				newer += " (" + strings.Join(s.Newer, ",")
+				if s.NewerTruncated {
+					newer += ",..."
+				}
+				newer += ")"
+			}
+			rows[i] = []string{s.Ref, s.Status, strings.Join(s.Reasons, ","), newer}
+		}
+		b.WriteString(FormatTableStyled([]string{"REF", "STATUS", "REASONS", "NEWER"}, rows, func(_, col int, s string) string {
+			if col == 0 {
+				return Colorize(p, "33", s)
+			}
+			return s
+		}))
+	}
+	if len(res.DueTasks) > 0 {
+		b.WriteString("\nDUE TASKS\n")
+		rows := make([][]string, len(res.DueTasks))
+		for i, t := range res.DueTasks {
+			due := t.Due
+			if t.Overdue {
+				due += "!"
+			}
+			rows[i] = []string{due, t.Ref, t.Text}
+		}
+		b.WriteString(FormatTableStyled([]string{"DUE", "REF", "TASK"}, rows, func(row, col int, s string) string {
+			if col == 0 && res.DueTasks[row].Overdue {
+				return Colorize(p, "31", s)
+			}
+			return s
+		}))
+	}
+	return b.String()
+}
+
+// FormatCheck renders bf check structured errors, warnings, advisories, and hints.
+func FormatCheck(res retrieve.CheckResult, p ColorProfile) string {
+	var b strings.Builder
+	tag := Colorize(p, "32", "ok")
+	if !res.OK {
+		tag = Colorize(p, "31", "failed")
+	}
+	fmt.Fprintf(&b, "check %s: notes=%d records=%d errors=%d warnings=%d",
+		tag, res.Notes, res.Records, res.ErrorCount, res.WarningCount)
+	if res.AdvisoryCount > 0 {
+		fmt.Fprintf(&b, " advisories=%d", res.AdvisoryCount)
+	}
+	b.WriteByte('\n')
+	writeCheckIssues(&b, "error", res.Errors)
+	writeCheckIssues(&b, "warn", res.Warnings)
+	writeCheckIssues(&b, "advisory", res.Advisories)
+	return b.String()
+}
+
+func writeCheckIssues(b *strings.Builder, label string, issues []retrieve.CheckIssue) {
+	for _, iss := range issues {
+		prefix := label
+		if iss.Kind != "" {
+			prefix += "[" + SanitizeLine(iss.Kind) + "]"
+		}
+		if iss.Ref != "" {
+			fmt.Fprintf(b, "  %s %s: %s\n", prefix, SanitizeLine(iss.Ref), SanitizeLine(iss.Message))
+		} else {
+			fmt.Fprintf(b, "  %s: %s\n", prefix, SanitizeLine(iss.Message))
+		}
+		if iss.Hint != "" {
+			fmt.Fprintf(b, "    hint: %s\n", SanitizeLine(iss.Hint))
+		}
+	}
+}
+
+// FormatStatus renders bf status summary, health indicator, sources, and loop table.
+func FormatStatus(res retrieve.StatusResult, p ColorProfile) string {
+	var b strings.Builder
+	hasIssues := !res.OK || len(res.Attention) > 0 || len(res.UnbuiltNotes) > 0 || res.IndexStale || len(res.Problems) > 0 || res.Orphans.Total() > 0
+	tag := Colorize(p, "32", "ok")
+	if hasIssues {
+		tag = Colorize(p, "31", "attention")
+	}
+	fmt.Fprintf(&b, "%s %s: notes=%d records=%d sources=%d events=%d inside_brain=%v watch_running=%v\n",
+		SanitizeLine(res.Brain), tag, res.Notes, res.Records, len(res.Sources), res.EventsSeq, res.InsideBrain, res.WatchRunning)
+	if len(res.Sources) > 0 {
+		parts := make([]string, len(res.Sources))
+		for i, sc := range res.Sources {
+			parts[i] = fmt.Sprintf("%s=%d", SanitizeLine(sc.Source), sc.Records)
+		}
+		fmt.Fprintf(&b, "  sources: %s\n", strings.Join(parts, " "))
+	}
+	if len(res.UnbuiltNotes) > 0 {
+		fmt.Fprintf(&b, "  unbuilt notes: %d\n", len(res.UnbuiltNotes))
+	}
+	if res.IndexStale {
+		b.WriteString("  search index: stale (run bf build)\n")
+	}
+	if res.Orphans.Total() > 0 {
+		fmt.Fprintf(&b, "  orphans: %d\n", res.Orphans.Total())
+	}
+	for _, prob := range res.Problems {
+		fmt.Fprintf(&b, "  problem: %s\n", SanitizeLine(prob))
+	}
+	loopRows := res.Loops
+	if len(loopRows) == 0 {
+		loopRows = res.Attention
+	}
+	if len(loopRows) > 0 {
+		rows := make([][]string, len(loopRows))
+		for i, lp := range loopRows {
+			st := lp.Status
+			if lp.Paused {
+				st = "paused"
+			}
+			rows[i] = []string{lp.Name, lp.Mode, st, strings.Join(lp.Reasons, ","), lp.Trigger, lp.Error}
+		}
+		b.WriteString(FormatTableStyled([]string{"LOOP", "MODE", "STATUS", "REASONS", "TRIGGER", "ERROR"}, rows, func(row, col int, s string) string {
+			if col == 2 && !loopRows[row].Paused && len(loopRows[row].Reasons) > 0 {
+				return Colorize(p, "31", s)
+			}
+			return s
+		}))
+	}
+	return b.String()
+}
+
+// FormatRun renders bf run summary table.
+func FormatRun(res runtime.RunResult, p ColorProfile) string {
+	var b strings.Builder
+	tag := Colorize(p, "32", "ok")
+	if !res.OK {
+		tag = Colorize(p, "31", "failed")
+	} else if res.DryRun {
+		tag = Colorize(p, "33", "dry-run")
+	}
+	fmt.Fprintf(&b, "run %s: ran=%d skipped=%d failed=%d\n", tag, res.Ran, res.Skipped, res.Failed)
+	rows := make([][]string, len(res.Results))
+	for i, r := range res.Results {
+		rows[i] = []string{r.Loop, r.Status, strconv.Itoa(r.ExitCode), strconv.Itoa(r.DurationMs) + "ms", r.Error}
+	}
+	b.WriteString(FormatTable([]string{"LOOP", "STATUS", "EXIT", "DUR", "ERROR"}, rows))
+	return b.String()
+}
+
+// FormatEvents renders bf events list with compact data payloads and truncation marker.
+func FormatEvents(res state.ListEventsResult) string {
+	if len(res.Items) == 0 {
+		return "(no events)\n"
+	}
+	rows := make([][]string, len(res.Items))
+	for i, ev := range res.Items {
+		dataStr := ""
+		if len(ev.Data) > 0 {
+			if enc, err := model.EncodeJSON(ev.Data); err == nil {
+				dataStr = truncateRunesLine(SanitizeLine(string(enc)), 96)
+			}
+		}
+		rows[i] = []string{strconv.Itoa(ev.Seq), ev.Time, ev.Kind, ev.Source, dataStr}
+	}
+	out := FormatTable([]string{"SEQ", "TIME", "KIND", "SOURCE", "DATA"}, rows)
+	if res.Truncated {
+		out += fmt.Sprintf("(truncated: showing %d/%d)\n", res.Count, res.Total)
+	}
+	return out
+}
+
+// FormatLogs renders bf logs list with run ID, exit code, duration, and truncation marker.
+func FormatLogs(res retrieve.LogsResult) string {
+	if len(res.Items) == 0 {
+		return "(no logs)\n"
+	}
+	rows := make([][]string, len(res.Items))
+	for i, it := range res.Items {
+		runID := model.StringField(it, "run")
+		if runID == "" {
+			runID = model.StringField(it, "run_id")
+		}
+		exitStr := formatOptionalNumber(it, "exit_code", "")
+		durStr := formatOptionalNumber(it, "duration_ms", "ms")
+		rows[i] = []string{
+			model.StringField(it, "time"),
+			model.StringField(it, "loop"),
+			runID,
+			model.StringField(it, "severity"),
+			exitStr,
+			durStr,
+			model.StringField(it, "message"),
+			model.StringField(it, "error"),
+		}
+	}
+	out := FormatTable([]string{"TIME", "LOOP", "RUN", "SEV", "EXIT", "DUR", "MESSAGE", "ERROR"}, rows)
+	if res.Truncated {
+		out += fmt.Sprintf("(truncated: showing %d/%d)\n", res.Count, res.Total)
+	}
+	return out
+}
+
+func formatOptionalNumber(m map[string]any, key, suffix string) string {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	switch v := raw.(type) {
+	case int:
+		return strconv.Itoa(v) + suffix
+	case int64:
+		return strconv.FormatInt(v, 10) + suffix
+	case float64:
+		return strconv.Itoa(int(v)) + suffix
+	default:
+		return ""
+	}
+}
+
+func truncateRunesLine(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-3]) + "..."
+}
+
+// FormatExportView renders bf view export output.
+func FormatExportView(res records.ExportViewResult) string {
+	mode := "exported"
+	if res.DryRun {
+		mode = "dry-run"
+	} else if res.Reused {
+		mode = "reused"
+	}
+	return fmt.Sprintf("view %s %s -> %s: notes=%d sources=%d\n",
+		SanitizeLine(res.View), mode, SanitizeLine(res.Dest), res.Notes, res.Sources)
+}
+
+// FormatStateShow renders resolved loop configuration alongside persisted runtime state.
+func FormatStateShow(spec config.LoopSpec, st *state.LoopState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "loop: %s\n", SanitizeLine(spec.Name))
+	fmt.Fprintf(&b, "config: mode=%s enabled=%v group=%s pool=%s timeout=%s network=%v home=%s\n",
+		SanitizeLine(spec.Mode), spec.Enabled, emptyDash(spec.Group), emptyDash(spec.Pool),
+		spec.Timeout, spec.Network, SanitizeLine(spec.Home))
+	if spec.View != "" {
+		fmt.Fprintf(&b, "view: %s\n", SanitizeLine(spec.View))
+	}
+	if len(spec.Run) > 0 {
+		fmt.Fprintf(&b, "run: %s\n", SanitizeLine(strings.Join(spec.Run, " ")))
+	}
+	if spec.Emit != "" {
+		fmt.Fprintf(&b, "emit: %s\n", SanitizeLine(spec.Emit))
+	}
+	if spec.Ingest != nil {
+		fmt.Fprintf(&b, "ingest: mode=%s search=%s", SanitizeLine(spec.Ingest.Mode), SanitizeLine(spec.Ingest.Search))
+		if spec.Ingest.Schema != "" {
+			fmt.Fprintf(&b, " schema=%s", SanitizeLine(spec.Ingest.Schema))
+		}
+		b.WriteByte('\n')
+	}
+	if len(spec.Schedules) > 0 {
+		parts := make([]string, len(spec.Schedules))
+		for i, sc := range spec.Schedules {
+			parts[i] = SanitizeLine(sc.Raw)
+		}
+		fmt.Fprintf(&b, "schedules: %s\n", strings.Join(parts, ", "))
+	}
+	if len(spec.Events) > 0 {
+		parts := make([]string, len(spec.Events))
+		for i, ev := range spec.Events {
+			parts[i] = SanitizeLine(ev.Source + ":" + ev.Kind)
+		}
+		fmt.Fprintf(&b, "events: %s\n", strings.Join(parts, ", "))
+	}
+	if st == nil {
+		return b.String()
+	}
+	fmt.Fprintf(&b, "state: status=%s paused=%v runs=%d skips=%d failures=%d consecutive=%d event_seq=%d\n",
+		SanitizeLine(st.Status), st.Paused, st.Runs, st.Skips, st.Failures, st.ConsecutiveFailures, st.EventSeq)
+	if st.PausedUntil != "" {
+		fmt.Fprintf(&b, "paused_until: %s\n", SanitizeLine(st.PausedUntil))
+	}
+	if st.LastStart != "" || st.LastEnd != "" || st.LastSuccess != "" {
+		fmt.Fprintf(&b, "timing: last_start=%s last_end=%s last_success=%s\n",
+			emptyDash(st.LastStart), emptyDash(st.LastEnd), emptyDash(st.LastSuccess))
+	}
+	if st.Error != "" {
+		fmt.Fprintf(&b, "error: %s\n", SanitizeLine(st.Error))
+	}
+	return b.String()
+}
+
+func emptyDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return SanitizeLine(s)
+}

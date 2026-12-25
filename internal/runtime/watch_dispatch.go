@@ -1,0 +1,402 @@
+package runtime
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+func initialEventCursor(store *fsx.Store, cfg *config.Config) int {
+	latest := state.LatestEventSeq(store)
+	minSeq := latest
+	for name, lp := range cfg.Loops {
+		if !lp.Enabled || !lp.HasEvents() {
+			continue
+		}
+		st, err := state.LoadLoopState(store, name, 0, false)
+		if err != nil {
+			continue
+		}
+		if st.EventSeq < minSeq {
+			minSeq = st.EventSeq
+		}
+	}
+	return minSeq
+}
+
+func (e *watcherEngine) pollEvents(now time.Time) {
+	e.mu.Lock()
+	after := e.cursorSeq
+	cfg := e.cfg
+	e.mu.Unlock()
+	evs, latest, firstSeq, sizes := state.ReadEventsWindow(e.store, after, true)
+	if latest == after && len(evs) == 0 {
+		return
+	}
+	e.recordEventGaps(cfg, firstSeq)
+	for i, ev := range evs {
+		sz := 0
+		if i < len(sizes) {
+			sz = sizes[i]
+		}
+		e.routeEventToLoops(cfg, ev, sz, now)
+	}
+	e.mu.Lock()
+	if latest < after || latest > e.cursorSeq {
+		e.cursorSeq = latest
+	}
+	e.mu.Unlock()
+}
+
+func (e *watcherEngine) recordEventGaps(cfg *config.Config, firstSeq int) {
+	if firstSeq <= 1 {
+		return
+	}
+	for name, lp := range cfg.Loops {
+		if !lp.Enabled || !lp.HasEvents() {
+			continue
+		}
+		st := e.cachedLoopState(name)
+		if st == nil || st.EventSeq <= 0 || firstSeq <= st.EventSeq+1 {
+			continue
+		}
+		missed := firstSeq - (st.EventSeq + 1)
+		_, _ = state.UpdateLoopState(e.store, name, nil, func(s *state.LoopState) {
+			if firstSeq > s.EventSeq+1 {
+				s.PendingEventsMissed += missed
+				s.EventSeq = firstSeq - 1
+			}
+		})
+		e.invalidateState(name)
+	}
+}
+
+func (e *watcherEngine) routeEventToLoops(cfg *config.Config, ev state.Event, sz int, now time.Time) {
+	for name, lp := range cfg.Loops {
+		if !lp.Enabled || !lp.HasEvents() {
+			continue
+		}
+		st := e.cachedLoopState(name)
+		if st != nil && ev.Seq <= st.EventSeq {
+			continue
+		}
+		ps := e.pendingFor(name)
+		e.mu.Lock()
+		if slices.ContainsFunc(ps.Events, func(existing state.Event) bool { return existing.Seq == ev.Seq }) {
+			e.mu.Unlock()
+			continue
+		}
+		matched := slices.ContainsFunc(lp.Events, func(trig config.EventTrigger) bool {
+			if !EventMatchesTrigger(ev, name, trig) {
+				return false
+			}
+			ps.Enqueue(ev, trig, now)
+			return true
+		})
+		flush := false
+		if !matched && len(ps.Events) == 0 && ps.ShouldFlushCursor(1, sz) {
+			ps.ResetCursorCounters()
+			flush = true
+		}
+		e.mu.Unlock()
+		if flush {
+			_, _ = state.UpdateLoopState(e.store, name, nil, func(s *state.LoopState) {
+				if ev.Seq > s.EventSeq {
+					s.EventSeq = ev.Seq
+				}
+			})
+			e.invalidateState(name)
+		}
+	}
+}
+
+func (e *watcherEngine) pendingFor(name string) *PendingEventState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ps := e.pending[name]
+	if ps == nil {
+		ps = &PendingEventState{}
+		e.pending[name] = ps
+	}
+	return ps
+}
+
+func (e *watcherEngine) dispatchManual(ctx context.Context, wg *sync.WaitGroup, name string, now time.Time) {
+	e.mu.Lock()
+	lp, ok := e.cfg.Loops[name]
+	cfg := e.cfg
+	e.mu.Unlock()
+	if !ok {
+		return
+	}
+	e.launchLoop(ctx, wg, cfg, lp, ExecOptions{Trigger: "watch", Version: e.version, Now: now, Bus: e.bus}, nil)
+}
+
+func (e *watcherEngine) dispatchDue(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
+	e.mu.Lock()
+	if now.Before(e.wakeHoldUntil) {
+		e.mu.Unlock()
+		return
+	}
+	cfg := e.cfg
+	e.mu.Unlock()
+
+	names := make([]string, 0, len(cfg.Loops))
+	for n := range cfg.Loops {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		e.dispatchOneLoop(ctx, wg, cfg, name, now)
+	}
+}
+
+func (e *watcherEngine) dispatchOneLoop(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, name string, now time.Time) {
+	lp := cfg.Loops[name]
+	if !lp.Enabled || lp.Mode == "daemon" {
+		return
+	}
+	e.mu.Lock()
+	if e.active[name] {
+		e.mu.Unlock()
+		return
+	}
+	ps := e.pending[name]
+	e.mu.Unlock()
+
+	st := e.cachedLoopState(name)
+	if st.IsPaused(now) || (lp.Network && !e.checkOnline(ctx, now)) {
+		return
+	}
+	if e.tryLaunchPending(ctx, wg, cfg, lp, st, ps, now) {
+		return
+	}
+	e.tryLaunchDue(ctx, wg, cfg, lp, st, now)
+}
+
+func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, ps *PendingEventState, now time.Time) bool {
+	if ps == nil {
+		return false
+	}
+	e.mu.Lock()
+	hasEvents := len(ps.Events) > 0
+	e.mu.Unlock()
+	if !hasEvents {
+		return false
+	}
+	if st != nil && BackoffRemaining(st.LastEventEnd, st.EventFailures, BackoffCap(lp), now) > 0 {
+		return true
+	}
+	var lastEvOK time.Time
+	if st != nil {
+		lastEvOK, _ = model.ParseISOUTC(st.LastEventOK)
+	}
+	e.mu.Lock()
+	ready := ps.Ready(now, lastEvOK, cfg.Location)
+	e.mu.Unlock()
+	if !ready {
+		return false
+	}
+	sem, ok := e.reserveSlot(lp)
+	if !ok {
+		return true
+	}
+	if !e.allowRunaway(lp.Name, now) {
+		e.releaseSlot(lp.Name, sem)
+		return true
+	}
+	e.mu.Lock()
+	batch := ps.Drain()
+	e.mu.Unlock()
+	if len(batch) == 0 {
+		e.releaseSlot(lp.Name, sem)
+		return false
+	}
+	e.launchReserved(ctx, wg, cfg, lp, sem, ExecOptions{Trigger: "event", Events: batch, Version: e.version, Now: now, Bus: e.bus}, func(res ExecResult) {
+		if res.Status == "ok" || res.Status == "skipped" || res.DeadLetter {
+			return
+		}
+		delay := time.Duration(0)
+		if res.Status == "deferred" || res.Status == "busy" {
+			delay = 15 * time.Second
+		}
+		e.requeueEvents(lp.Name, batch, time.Now().UTC(), delay)
+	})
+	return true
+}
+
+func (e *watcherEngine) requeueEvents(name string, batch []state.Event, now time.Time, delay time.Duration) {
+	if len(batch) == 0 {
+		return
+	}
+	curSt, _ := state.LoadLoopState(e.store, name, 0, true)
+	cursor := 0
+	if curSt != nil {
+		cursor = curSt.EventSeq
+	}
+	ps := e.pendingFor(name)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	lp := e.cfg.Loops[name]
+	existing := make(map[int]bool, len(ps.Events))
+	for _, ev := range ps.Events {
+		existing[ev.Seq] = true
+	}
+	var prep []state.Event
+	for _, ev := range batch {
+		if ev.Seq <= cursor || existing[ev.Seq] {
+			continue
+		}
+		prep = append(prep, ev)
+		mergeEventTriggerTiming(ps, name, ev, lp.Events)
+	}
+	if len(prep) == 0 {
+		return
+	}
+	ps.Events = append(prep, ps.Events...)
+	if ps.FirstAt.IsZero() {
+		ps.FirstAt = now
+	}
+	if due := now.Add(delay); ps.DueAt.IsZero() || due.After(ps.DueAt) {
+		ps.DueAt = due
+	}
+}
+
+func mergeEventTriggerTiming(ps *PendingEventState, name string, ev state.Event, trigs []config.EventTrigger) {
+	for _, trig := range trigs {
+		if !EventMatchesTrigger(ev, name, trig) {
+			continue
+		}
+		if trig.Debounce > ps.Debounce {
+			ps.Debounce = trig.Debounce
+		}
+		if trig.Cooldown > ps.Cooldown {
+			ps.Cooldown = trig.Cooldown
+		}
+		if ps.ActiveHrs == "" {
+			ps.ActiveHrs = trig.ActiveHours
+		}
+	}
+}
+
+func (e *watcherEngine) tryLaunchDue(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, now time.Time) {
+	due := DueSchedules(lp, st, now, cfg.Location)
+	if len(due) == 0 {
+		return
+	}
+	sem, ok := e.reserveSlot(lp)
+	if !ok {
+		return
+	}
+	if !e.allowRunaway(lp.Name, now) {
+		e.releaseSlot(lp.Name, sem)
+		return
+	}
+	sc := due[0]
+	e.launchReserved(ctx, wg, cfg, lp, sem, ExecOptions{Trigger: "schedule", Schedule: &sc, Version: e.version, Now: now, Bus: e.bus}, nil)
+}
+
+func (e *watcherEngine) allowRunaway(name string, now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cutoff := now.Add(-runawayWindow)
+	hist := e.runHistory[name]
+	kept := hist[:0]
+	for _, t := range hist {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= runawayMaxRuns {
+		e.runHistory[name] = kept
+		e.recentNotice = "runaway guard paused " + name
+		return false
+	}
+	e.runHistory[name] = append(kept, now)
+	return true
+}
+
+func (e *watcherEngine) reserveSlot(lp config.LoopSpec) (*poolSem, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sem := e.pools[lp.Pool]
+	if sem == nil {
+		sem = e.pools["default"]
+	}
+	if e.active[lp.Name] {
+		return nil, false
+	}
+	select {
+	case sem.ch <- struct{}{}:
+		sem.active++
+		e.active[lp.Name] = true
+		return sem, true
+	default:
+		return nil, false
+	}
+}
+
+func (e *watcherEngine) releaseSlot(name string, sem *poolSem) {
+	<-sem.ch
+	e.mu.Lock()
+	sem.active--
+	delete(e.active, name)
+	e.mu.Unlock()
+}
+
+func (e *watcherEngine) launchLoop(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, opts ExecOptions, onDone func(ExecResult)) {
+	sem, ok := e.reserveSlot(lp)
+	if !ok {
+		return
+	}
+	e.launchReserved(ctx, wg, cfg, lp, sem, opts, onDone)
+}
+
+func (e *watcherEngine) launchReserved(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, sem *poolSem, opts ExecOptions, onDone func(ExecResult)) {
+	wg.Go(func() {
+		defer e.releaseSlot(lp.Name, sem)
+		opts.OnStatus = func(name, status string) {
+			e.invalidateState(name)
+			e.setNotice(name + ": " + status)
+		}
+		res := ExecuteLoop(ctx, e.store, cfg, lp, opts)
+		e.invalidateState(lp.Name)
+		if onDone != nil {
+			onDone(res)
+		}
+	})
+}
+
+func (e *watcherEngine) checkOnline(ctx context.Context, now time.Time) bool {
+	e.mu.Lock()
+	cacheTTL := netProbeCacheTTL
+	if !e.online {
+		cacheTTL = netProbeRetryDelay
+	}
+	cached := e.online
+	stale := e.lastNetProbe.IsZero() || now.Sub(e.lastNetProbe) >= cacheTTL
+	if !stale || e.probeInFlight {
+		e.mu.Unlock()
+		return cached
+	}
+	e.probeInFlight = true
+	probeFn := e.netProbe
+	e.mu.Unlock()
+
+	go func() {
+		online := probeFn(ctx)
+		e.mu.Lock()
+		e.online = online
+		e.lastNetProbe = time.Now().UTC()
+		e.probeInFlight = false
+		e.mu.Unlock()
+	}()
+	return cached
+}

@@ -1,194 +1,118 @@
 # :schema https://mise.jdx.dev/schema/mise.json
 # Docs: https://mise.jdx.dev/configuration.html
-min_version = "2026.12.12"
 
-[tools]
-arbitre = "3.1.0"
-betterleaks = "2.0.3"
-dprint = "0.67.1"
-lefthook = "2.3.3"
-lychee = "0.24.2"
-# Pinned to 3.15 for CI/dev; bf supports 3.12+.
-python = "3.15.3"
-shellcheck = "0.12.0"
-typos = "1.53.0"
-uv = "0.14.0"
+# Fail early on a mise older than the baseline this repo requires.
+min_version = "2026.12.12"
 
 [settings]
 lockfile = true
-lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
+task.quiet = true
+task.run_auto_install = false
 
 [tool_config]
 locked = true
 
-[settings.task]
-quiet = true
-run_auto_install = false
-
 [task_config]
 dir = "{{config_root}}"
 
+[vars]
+govulncheck_version = "v1.11.0"
+
+[env]
+GOTOOLCHAIN = "local"
+
+[tools]
+arbitre = { version = "3.1.0", os = ["linux", "macos"] }
+betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
+dprint = { version = "0.67.1", os = ["linux", "macos"] }
+go = "1.27.5"
+golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
+goreleaser = { version = "2.20.6", os = ["linux", "macos"] }
+gotestsum = "1.13.0"
+lefthook = { version = "2.3.3", os = ["linux", "macos"] }
+lychee = { version = "0.24.2", os = ["linux", "macos"] }
+# Used implicitly by arbitre (check) to lint workflow run: scripts.
+shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
+
 [tasks.all]
-description = "Check, test (unit + acceptance), and build without rewriting source files"
-run = ["mise run check", "mise run test", "mise run test:acceptance", "mise run build"]
+description = "Run check, test, and build"
+run = [{ task = "check" }, { task = "test" }, { task = "build" }]
+
+[tasks.bench]
+description = "Run scale and latency benchmarks against synthetic disk corpora"
+env = { CGO_ENABLED = "0" }
+run = "go run ./cmd/bf-bench --records 2000 --notes 100 --repeats 3 --batch 100 && go run ./cmd/bf-bench --records 10000 --notes 300 --repeats 3 --batch 100"
 
 [tasks.build]
-description = "Build and smoke-test the wheel and source distribution"
-run = ["uv sync --locked", "uv build --clear --no-sources", "uv run --locked python scripts/test_package.py"]
+description = "Compile all Go packages"
+env = { CGO_ENABLED = "0" }
+run = "go build -trimpath ./..."
 
 [tasks.check]
-description = "Run all offline static checks in parallel"
-depends = [
-  "check:actions",
-  "check:deps",
-  "check:docs",
-  "check:format",
-  "check:leaks",
-  "check:links",
-  "check:lint",
-  "check:schema",
-  "check:shell",
-  "check:tasks",
-  "check:types",
-  "check:typos",
-]
-
-[tasks."check:actions"]
-description = "Validate GitHub Actions configuration"
-run = "arbitre --strict-exit"
-
-[tasks."check:actions:online"]
-description = "Audit workflows with arbitre's online rules (needs GH_TOKEN; weekly in security.yml)"
-run = "arbitre --online=strict --strict-exit"
-
-[tasks."check:deps"]
-description = "Find missing, unused, transitive, and misplaced dependencies (deptry)"
-run = "uv run --locked deptry ."
-
-[tasks."check:docs"]
-description = "Build strict documentation and check rendered links and anchors"
-wait_for = ["check:leaks"]
+description = "Run all offline static checks"
+output = "summary"
 run = [
-  "uv run --locked zensical build --clean --strict",
-  'lychee --offline --include-fragments --index-files index.html --root-dir "$PWD/site" --no-progress "site/brain-framework/**/*.html"',
-]
-
-[tasks."check:format"]
-description = "Check Python, metadata, lockfile, markup, and whitespace formatting"
-run = [
-  "uv lock --check",
-  "uv run --locked validate-pyproject pyproject.toml",
-  "uv run --locked ruff format --check",
+  "golangci-lint config verify",
+  "golangci-lint fmt --diff",
+  "golangci-lint run ./...",
+  "go mod tidy -diff",
+  "go mod verify",
+  "goreleaser check",
+  "mise lock --check",
+  "mise tasks validate",
+  "lefthook validate",
   "dprint check",
-  "git diff --check \"$(git hash-object -t tree /dev/null)\"",
-]
-
-[tasks."check:leaks"]
-description = "Scan the working tree for secrets and reject tracked ignored files"
-run = [
-  # Scans skip ignored dirs, so reject tracked ignored files (repo .gitignore only; capture output to keep git errors).
-  'tracked="$(git ls-files -ci --exclude-per-directory=.gitignore)" && test -z "$tracked"',
+  "lychee --offline --include-fragments --no-progress --extensions md .",
+  "arbitre --strict-exit",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
 
-[tasks."check:leaks:full"]
-description = "Scan the complete Git history for secrets (weekly in security.yml; needs a full clone)"
-run = "betterleaks git --config .betterleaks.toml --redact=100 --no-banner"
-
-[tasks."check:leaks:staged"]
-description = "Scan the staged snapshot for secrets"
-shell = "bash -euo pipefail -c"
-run = "git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --config .betterleaks.toml -l warn --redact=100 --no-banner"
-
-[tasks."check:links"]
-description = "Check repository Markdown links and anchors; check:docs owns documentation links"
-# Custom sensor refs are validated by `tests/test_examples.py`.
-shell = "sh -c"
-run = "lychee --offline --include-fragments --no-progress --hidden --extensions md --exclude-path '(^|/)docs/' --exclude '^(issues|workspace):' ."
-
-[tasks."check:lint"]
-description = "Lint Python sources and shipped helpers (Ruff)"
-run = "uv run --locked ruff check"
-
-[tasks."check:schema"]
-description = "Verify every published JSON schema matches its source"
-run = "uv run --locked python scripts/schemas.py"
-
-[tasks."check:shell"]
-description = "Lint the release shell scripts"
-run = "shellcheck -S warning scripts/*.sh"
-
-[tasks."check:tasks"]
-description = "Validate repository task, lockfile, and Git hook definitions"
-run = ["mise tasks validate", "mise lock --check", "lefthook validate"]
-
-[tasks."check:types"]
-description = "Type-check Python sources (ty)"
-run = "uv run --locked ty check"
-
-[tasks."check:typos"]
-description = "Check spelling across documentation and sources (typos)"
-run = "typos"
-
-[tasks.vuln]
-description = "Scan locked Python dependencies for known vulnerabilities (requires network)"
-run = "uv audit --locked"
+[tasks.claims]
+description = "Regenerate living specifications under claims/"
+env.TZ = "UTC"
+run = "go tool go-claims generate -race ./..."
 
 [tasks.clean]
-description = "Remove generated build, test, and documentation output"
-run = "rm -rf dist site .cache .coverage .coverage.* htmlcov .pytest_cache .ruff_cache .ty_cache"
+description = "Remove build artifacts and temporary coverage files"
+run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.format]
-description = "Format Python, JSON, Markdown, TOML, and YAML"
-depends = ["format:dprint", "format:python"]
-
-[tasks."format:dprint"]
-description = "Format JSON, Markdown, TOML, and YAML, or only the given files"
-run = "dprint fmt --allow-no-files"
-
-[tasks."format:python"]
-description = "Sort imports and format Python sources, or only the given files"
-shell = "sh -c"
-usage = 'arg "[files]..." default="."'
-run = '''
-set -eu
-eval "set -- ${usage_files:-}"
-uv run --locked ruff check --select=I --fix --force-exclude -- "$@"
-uv run --locked ruff format --force-exclude -- "$@"
-'''
-
-[tasks."generate:schema"]
-description = "Generate and format all published JSON schemas"
+description = "Format Go sources, docs, and config files"
 run = [
-  "uv run --locked python scripts/schemas.py --write",
-  "dprint fmt docs/*.schema.json",
+  "golangci-lint fmt",
+  "dprint fmt --allow-no-files",
 ]
 
 [tasks.install]
-description = "Sync locked dependencies and install Git hooks"
-run = ["UV_MALWARE_CHECK=1 uv sync --locked", "lefthook install"]
-
-[tasks."serve:docs"]
-description = "Serve the documentation site locally with live reload"
-run = "uv run --locked zensical serve"
+description = "Download Go modules and install Git hooks"
+run = ["go mod download", "lefthook install"]
 
 [tasks.test]
-description = "Run offline unit tests isolated from acceptance specs with branch coverage"
-# Tests pin UTC themselves; the variable also covers Python builds without time.tzset.
+description = "Run offline tests, verify claims/ drift, and enforce merged coverage floors"
 env.TZ = "UTC"
-# Cap workers at 8 to avoid cold-interpreter thrashing on shared hosts.
-run = "uv run --locked pytest -q --ignore=tests/acceptance --numprocesses=auto --maxprocesses=8 --cov --cov-report=term-missing:skip-covered"
+run = "go tool go-claims cover -exclude /cmd/bf-bench -blackbox-env BF_TEST_GOCOVERDIR -check-claims -gotestsum"
 
-[tasks."test:acceptance"]
-description = "Run implemented offline black-box acceptance specs"
-env.TZ = "UTC"
-run = 'uv run --locked pytest -q --numprocesses=auto --maxprocesses=8 -m "not wip" tests/acceptance'
+[tasks.upgrade]
+description = "Upgrade Go deps, Go tools, mise pins, GitHub Actions SHAs, and dprint plugins"
+run = [
+  "go get -u ./...",
+  "go get -u tool",
+  "go mod tidy",
+  "dot tool mise upgrade",
+  "arbitre update --apply",
+  "dprint config update --minimum-dependency-age P2D --yes",
+]
 
-[tasks."report:acceptance"]
-description = "Run acceptance specs, sanitize, scan with betterleaks, and export Markdown"
+[tasks.vuln]
+description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
+run = "go run golang.org/x/vuln/cmd/govulncheck@{{vars.govulncheck_version}} ./..."
+
+[tasks.watch]
+description = "Re-run the test suite on file changes"
 env.TZ = "UTC"
-run = "uv run --locked python tests/acceptance/report_acceptance.py"
+run = "gotestsum --watch --format pkgname --format-hide-empty-pkg -- -race ./..."

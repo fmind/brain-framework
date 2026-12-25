@@ -1,0 +1,309 @@
+{
+  "counts": {
+    "broken": 0,
+    "implemented": 14,
+    "skipped": 0,
+    "todo": 0,
+    "total": 14
+  },
+  "formats": [
+    "json",
+    "markdown"
+  ],
+  "modules": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/cli.json",
+      "markdown": "cli.md",
+      "slug": "cli",
+      "summary": "Plain text default output, global --json structured envelopes, command-scoped --jsonl and --raw, flag interleaving, color precedence, she...",
+      "title": "CLI"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/config.json",
+      "markdown": "config.md",
+      "slug": "config",
+      "summary": "Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.",
+      "title": "Configuration"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/loops.json",
+      "markdown": "loops.md",
+      "slug": "loops",
+      "summary": "Nested .bf/state/loops/<name>.json state, isolated execution, exit 10/75 handling, pause/resume/reset/prune, and log filtering.",
+      "title": "Loops & State"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/notes.json",
+      "markdown": "notes.md",
+      "slug": "notes",
+      "summary": "Incremental Markdown compilation into memories/_notes.jsonl, reserved frontmatter guards, anchors, and schema checks.",
+      "title": "Notes Compilation"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/records.json",
+      "markdown": "records.md",
+      "slug": "records",
+      "summary": "Upsert/snapshot ingestion, removal guards, forgotten tombstones, and duplicate rejection.",
+      "title": "Records & Ingest"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/refs.json",
+      "markdown": "refs.md",
+      "slug": "refs",
+      "summary": "Bidirectional link queries (--links-to and --links-from), anchor validation, and link-ID readouts.",
+      "title": "Links & References"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/retrieval.json",
+      "markdown": "retrieval.md",
+      "slug": "retrieval",
+      "summary": "FTS5 BM25 search with diacritic folding and section anchors, strict --budget batch read, live view isolation, and scrubbed view export.",
+      "title": "Retrieval & Views"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/review.json",
+      "markdown": "review.md",
+      "slug": "review",
+      "summary": "Note staleness detection, due task reporting, and terminal status exclusion.",
+      "title": "Review & Staleness"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/storage.json",
+      "markdown": "storage.md",
+      "slug": "storage",
+      "summary": "Confinement via os.Root, symlink rejection, private 0700/0600 permissions, and read-only SQLite sidecar/WAL safety.",
+      "title": "Storage & Trust Boundaries"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "json": "json/watch.json",
+      "markdown": "watch.md",
+      "slug": "watch",
+      "summary": "Event bus emission, dedupe, default hiding of notes.built, and clean SIGTERM shutdown of headless bf watch.",
+      "title": "Watch & Events"
+    }
+  ],
+  "open_items": [],
+  "schema_version": 1,
+  "tags": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "cli"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "config"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "contract"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "events"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "examples"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "loops"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "notes"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "records"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "refs"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "regression"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "retrieval"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "review"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 6,
+        "skipped": 0,
+        "todo": 0,
+        "total": 6
+      },
+      "tag": "security"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "storage"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "watch"
+    }
+  ]
+}

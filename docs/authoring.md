@@ -1,11 +1,6 @@
----
-icon: lucide/file-pen-line
-description: Organize notes in concepts, projects, and actions, add frontmatter and freshness timers, link evidence with anchors, and validate with bf build and bf check.
----
-
 # Authoring
 
-Notes are plain Markdown files you can write in any editor and version in Git. Brain Framework adds three light conventions on top: YAML frontmatter for metadata, optional heading anchors for surgical reads, and links that tie decisions back to evidence.
+Notes are plain Markdown files you can write in any editor and version in Git. Brain Framework adds three light conventions on top: YAML 1.2 frontmatter for metadata, optional heading anchors for surgical reads, and links that tie decisions back to evidence.
 
 ## Organizing notes
 
@@ -21,15 +16,13 @@ Notes live in three fixed folders:
 
 Start with a flat file (`projects/launch.md`). When a note needs attachments, drafts, datasets, or helper scripts beside it, turn it into a folder bundle (`actions/launch-checklist/index.md`).
 
-`bf build` compiles only `index.md` and leaves every sibling file and subdirectory untouched. Inside action subdirectories (`actions/*/**/{inputs,outputs}`), `inputs/` and `outputs/` folders are also skipped even without an `index.md` so pruning a completed action note never compiles private artifacts left on disk.
+`bf build` compiles only `index.md` and leaves every sibling file and subdirectory untouched. Inside action subdirectories (`actions/*/**/{inputs,outputs}`), `inputs/` and `outputs/` folders are skipped even without an `index.md` so pruning a completed action note never compiles private artifacts left on disk.
 
-!!! tip "Keep dates out of filenames"
-
-    Use clean semantic slugs (`actions/launch-review.md`) and put dates in frontmatter (`created: 2026-11-15`). Your links stay intact if work gets rescheduled.
+> **Keep dates out of filenames**: Use clean semantic slugs (`actions/launch-review.md`) and put dates in frontmatter (`created: 2026-11-15`). Your links stay intact if work gets rescheduled.
 
 ## Frontmatter and freshness
 
-Start every note with a YAML frontmatter block:
+Start every note with a YAML 1.2 frontmatter block (anchors and aliases are rejected; `on`, `off`, and `no` remain strings):
 
 ```markdown
 ---
@@ -39,14 +32,6 @@ created: 2026-11-10
 updated: 2026-11-15
 stale_after: 90d
 tags: [agents, protocols]
-license: CC-BY-4.0
-resource: /evals/smoke.py
-generated:
-  by: agent/drafter
-  at: 2026-11-15T09:00:00Z
-verified:
-  - by: human:alice
-    at: 2026-11-15T10:00:00Z
 links:
   - { to: /concepts/welcome.md#conventions, rel: follows }
 description: Open standards governing agent protocols and tool integrations.
@@ -55,18 +40,15 @@ description: Open standards governing agent protocols and tool integrations.
 # Agentic AI Foundation
 ```
 
-- **Freshness tracking**: `updated` (falling back to `generated.at`, then `created`) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence or a `sources[].last_modified` entry has a newer timestamp. Incoming `entity:`/`aliases:` matching is opt-in: set `review_aliases: true` only on notes that should flag `newer_evidence` from incoming alias mentions.
-- **OKF v0.3 provenance and trust (`resource`, `sources`, `generated`, `verified`, `license`)**: `resource` registers a one-way outgoing `rel=resource` edge (checked by `bf check`, ignored incoming in `bf review`). `sources` entries (`{id?, resource?, title?, author?, last_modified?}`) register `rel=cites` edges for every `resource` and trigger `newer_evidence` when `last_modified` is newer than the note. `generated` and `verified` derive deterministic OKF trust tiers (`human-reviewed`, `machine-confirmed`, or `unverified` whenever an edit post-dates prior verification), surfaced across `--meta`, `--outline`, and `-f text`.
-- **Deprecation forwarding (`superseded_by`)**: When retiring or moving a note, keep the file with `status: deprecated` and set `superseded_by` to the replacement note path (relative, leading `/` bundle-root, or sibling brain path). `bf build` normalizes it and registers a `rel=superseded-by` link, `bf check` validates the target (warning if `status` is not `deprecated`), and `bf query`/`bf read` surface the forwarding target without cascading `bf review` staleness onto the replacement.
-- **Custom metadata**: Any extra frontmatter fields you add (including OKF `x-*` extensions) pass straight into the compiled JSONL record and `bf read --meta` so you can filter or query them with `jq` and DuckDB.
+- **Freshness tracking**: `updated` (falling back to `created`) and optional `stale_after` (a duration like `14d` or `90d`, or an ISO date) drive `bf review`. A note becomes stale when a review window expires or when linked evidence has a newer timestamp. Incoming `entity:`/`aliases:` matching is opt-in via `review_aliases: true`.
+- **Deprecation forwarding (`superseded_by`)**: Keep retired notes with `status: deprecated` and set `superseded_by` to the replacement note path. `bf build` registers a `rel=superseded-by` link, `bf check` validates the target, and `bf query`/`bf read` surface the forwarding target without cascading `bf review` staleness onto the replacement.
+- **Custom metadata**: Extra frontmatter fields pass straight into the compiled JSONL record and `bf read --meta` (and `meta` under `bf read --json`).
 
-!!! note "Reserved computed keys"
-
-    Keys generated by `bf build` (`id`, `ref`, `source`, `kind`, `text`, `headings`, `tasks`, `sha256`, `ingested_at`) are rejected in frontmatter.
+> **Reserved computed keys**: Keys generated by `bf build` (`id`, `ref`, `source`, `kind`, `text`, `headings`, `tasks`, `sha256`, `ingested_at`) are rejected in frontmatter.
 
 ## Section anchors and checklists
 
-Prefer natural heading slugs (`## Model Context Protocol` -> `#model-context-protocol`) so Markdown renders cleanly on GitHub, VS Code, Obsidian, and OKF viewers. Add explicit `{#id}` (and optional space-separated attributes like `{#mcp owner=platform}`) only when a long or translated title needs a stable alias or metadata. Standard Markdown checklists feed the open task count in `bf review`.
+Prefer natural heading slugs (`## Model Context Protocol` -> `#model-context-protocol`) so Markdown renders cleanly on GitHub, VS Code, Obsidian, and other viewers. Add explicit `{#id}` (and optional space-separated attributes like `{#mcp owner=platform}`) when a heading needs a stable alias or metadata. Standard Markdown checklists feed the open task count and `--due` filter in `bf review`.
 
 <!-- dprint-ignore-start -->
 ```markdown
@@ -74,15 +56,15 @@ Prefer natural heading slugs (`## Model Context Protocol` -> `#model-context-pro
 
 Standard wire protocol for tools and context. See [Welcome](welcome.md#conventions).
 
-- [ ] Audit server permissions.
+- [ ] Audit server permissions. {: due=2026-12-01}
 ```
 <!-- dprint-ignore-end -->
 
-Separate anchor attributes with spaces (`{#mcp owner=platform}`), not `?`. When a section grows past ~100 lines or ~8 KiB (such as a dense table or long activity log), subdivide it with `###` subheadings or archive superseded entries so `bf read --outline`, `--shallow`, and `#anchor` reads stay sharp and token-efficient.
+Separate anchor attributes with spaces (`{#mcp owner=platform}`), not `?`. When a section grows past ~100 lines or ~8 KiB, subdivide it with `###` subheadings so `bf read --outline`, `--shallow`, and `#anchor` reads stay sharp and token-efficient.
 
 ## Connecting notes, records, and brains {#connect-notes-and-records}
 
-Authored notes and ingested records share one portable, OKF v0.3-compatible link model without `bf://` URIs, inline `{rel=...}`, or `?rel=...` query strings:
+Authored notes and ingested records share one portable link model:
 
 | Target                     | Example in Markdown prose                       | Notes                                                                                                         |
 | :------------------------- | :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
@@ -90,37 +72,33 @@ Authored notes and ingested records share one portable, OKF v0.3-compatible link
 | Source record              | `[Issue 7](github-issues:7)`                    | Uses `<source>:<id>` from `memories/` (never `bf:///`)                                                        |
 | Tracked file in this brain | `[AGENTS](../AGENTS.md)` or `/bf.yaml` (FM)     | Non-private files outside `logs/`, `memories/`, and private dotfiles                                          |
 | Sibling brain              | `../../team-brain/concepts/policy.md#retention` | Relative path inside a sibling root declared under `brains:` in `bf.yaml` (CLI also accepts `team-brain/...`) |
-| External URL               | `[CommonMark](https://commonmark.org)`          | Supports `https://`, `http://`, `mailto:`, `urn:`                                                             |
-
-Keep frontmatter lean so `bf read --meta` stays compact:
+| External URL               | `[CommonMark](https://commonmark.org)`          | Supports `https://`, `http://`, `mailto:`, and `urn:`                                                         |
 
 - **In Markdown prose**: write pure CommonMark links (`[Label](../concepts/note.md#anchor)`, `[Issue 7](github-issues:7)`). Unmarked prose links to notes and URLs default to lateral `rel=related-to`, while `<source>:<id>` record links act as evidence links. Do not append `{rel=...}` or `?rel=...`, and do not use leading `/` or unprefixed `concepts/...` shortcuts in prose.
-- **In YAML frontmatter `links:`**: reserve `links:` for structural or typed note edges using `{to: /concepts/welcome.md#conventions, rel: follows}` (or `{to, meta}` objects, or bare target strings) without `?rel=...`.
-- **In sensor JSON records**: emit `{to, rel}` or `{to, meta}` objects inside `links`.
+- **In YAML frontmatter `links:`**: reserve `links:` for structural or typed note edges using `{to: /concepts/welcome.md#conventions, rel: follows}` (or `{to, meta}` objects, or bare target strings).
+- **In sensor JSON records**: emit `{to, rel}` or `{to, meta}` objects inside `links`; `bf ingest` auto-infers `kind` and normalizes `{to, rel}` into `meta.rel`.
 
-Relationship metadata also controls `bf review` staleness tracking:
+Relationship metadata controls `bf review` staleness tracking:
 
-- **Evidence links (`rel=cites`, `rel=evidence`, `rel=follows`, `sources[].resource`, unmarked frontmatter `links:`, or memory `<source>:<id>` links)**: `bf review` flags `newer_evidence` in both directions whenever a linked note or record has a newer timestamp.
-- **Structural links (`rel=owner`, `rel=part-of`, `rel=depends-on`, `rel=resource`, `rel=superseded-by`)**: one-way (outgoing only) in `bf review`. Updating an upstream dependency, parent umbrella, owner, or resource can flag the referencing note, while incoming structural edges from newer child, owned, dependent, or deprecated notes do not mark the referenced target hub stale. `bf query --links-to` and `bf check` still index and validate them.
-- **Cross-navigation (`rel=related-to`, or unmarked inline prose links to notes/URLs)**: unmarked inline prose links to notes and URLs default to `rel=related-to` at build time; `bf query --links-to` and `bf check` still index and validate them, while `bf review` skips them in both directions so routine navigation links do not cascade `newer_evidence` staleness.
+- **Evidence links (`rel=cites`, `rel=evidence`, `rel=follows`, unmarked frontmatter `links:`, or memory `<source>:<id>` links)**: `bf review` flags `newer_evidence` in both directions whenever a linked note or record has a newer timestamp.
+- **Structural links (`rel=owner`, `rel=part-of`, `rel=depends-on`, `rel=resource`, `rel=superseded-by`)**: one-way (outgoing only) in `bf review`. `bf query --links-to`, `bf query --links-from`, and `bf check` still index and validate them.
+- **Cross-navigation (`rel=related-to`, or unmarked inline prose links to notes/URLs)**: skipped by `bf review` in both directions while staying indexed for `bf query --links-to`, `--links-from`, and `bf check`.
 
 ## Optional domain schemas
 
-Every note and ingested record is always validated against the built-in `record` schema (`bf schema record`).
-
-`bf init` also scaffolds starter schemas in `schemas/` (`concepts.json`, `projects.json`, `actions.json`) to keep `status` values consistent across your notes. Add a `schemas/<source>.json` file for a memory source only when you want extra domain validation beyond the core schema.
+Every note and ingested record is validated against the built-in `record` schema (`bf schema record`). `bf init` scaffolds starter schemas in `schemas/` (`concepts.json`, `projects.json`, `actions.json`). Add `schemas/<source>.json` for a memory source only when you want extra domain validation beyond the core schema.
 
 ## Build and verify
 
-After editing notes, run `bf build` to compile changed files incrementally and refresh the search cache, then verify read-only with `bf check`:
+After editing notes, run `bf build` to compile changed files incrementally and refresh the SQLite v7 search cache (including exact byte spans for `level >= 2` sections), then verify read-only with `bf check`:
 
 ```bash
 bf build
-bf check --only notes --format text
+bf check --only notes
 ```
 
 - `--only notes`: fast feedback while writing (skips scanning historical memory JSONL files); use `--only config|loops|memories` for other scopes.
-- `--citations`, `--max-section-lines`, `--max-section-bytes`: optional inline citation and leaf-section size warnings (or configure them under `check:` in `bf.yaml`).
-- `--strict`: fail on warnings as well as errors (recommended in CI).
+- `--citations`, `--max-section-lines`, `--max-section-bytes`: optional inline citation and leaf-section size warnings (or configure under `check:` in `bf.yaml`).
+- `--strict`: fail on warnings as well as errors (advisories stay non-fatal; recommended in CI).
 
 Next, search and read your notes in [Retrieval](retrieval.md), or see [Authoring contracts](reference.md#authoring-rules) for YAML 1.2 details and link confinement rules.

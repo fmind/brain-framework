@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "brain-framework",
+  "version": "41.0.0",
+  "description": "Build a plain-file second brain for humans and AI coding agents.",
+  "author": {
+    "name": "Médéric Hurier",
+    "email": "github@fmind.dev",
+    "url": "https://www.fmind.dev/"
+  },
+  "homepage": "https://github.com/fmind/brain-framework",
+  "repository": "https://github.com/fmind/brain-framework",
+  "license": "MIT",
+  "keywords": [
+    "second-brain",
+    "knowledge-base",
+    "markdown",
+    "jsonl",
+    "fts5",
+    "agent-skills",
+    "cli",
+    "go"
+  ]
+}

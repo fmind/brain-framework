@@ -1,16 +1,11 @@
----
-icon: lucide/house
-description: Turn a plain Git folder into a living second brain for humans and AI coding agents, with offline search, staleness checks, and continuous loops for always-on agents.
----
-
 # Overview
 
 **Brain Framework (`bf`)** turns one plain Git folder into a living second brain that you own forever. Combine plain Markdown memory that humans and coding agents can search offline with continuous loops that keep sensors, listeners, and always-on agents running around the clock.
 
-It stays intentionally lean: plain Markdown, YAML, and JSONL with three Python dependencies, zero built-in LLMs, and zero lock-in.
+It ships as one static Go binary (`CGO_ENABLED=0`) on Linux and macOS with plain Markdown, YAML 1.2, and JSONL, zero built-in LLMs, zero external databases, and zero lock-in.
 
 ```bash
-uv tool install brain-framework
+brew install fmind/tap/bf
 bf init ~/brain
 ```
 
@@ -31,13 +26,13 @@ Follow [Getting started](getting-started.md) to link a decision to evidence and 
 
 A brain keeps perception, memory, and action together inside one portable directory:
 
-- **Perceive**: Small scripts in `sensors/` collect records from your tools into flat JSONL files, while continuous daemons listen to live channels such as chat or webhooks.
-- **Remember**: Humans and agents curate Markdown notes linked to raw evidence. A read-only, disposable search cache answers queries offline in milliseconds and flags decisions whenever cited evidence changes.
+- **Perceive**: Small executable scripts in `sensors/` collect records from your tools into flat JSONL files, while continuous daemons listen to live channels such as chat or webhooks.
+- **Remember**: Humans and agents curate Markdown notes linked to raw evidence. A read-only, disposable SQLite FTS5 cache answers queries offline in milliseconds and flags decisions whenever cited evidence changes.
 - **Act and learn**: Routines, event-driven agents, and interactive coding harnesses read that context, act through your existing CLIs or APIs, and write outcomes back to the brain.
 
 ## The 3x3 layout {#the-3x3-layout}
 
-Everything centers on one `bf.yaml` file beside three note folders and three automation folders:
+Everything centers on one `bf.yaml` (`version: 24`) file beside three note folders and three automation folders:
 
 ```text
 my-brain/
@@ -59,7 +54,7 @@ Memory and loops share the same folder and `bf.yaml`, and either side works on i
 | Pillar               | Goal                                                                       | Commands                                                                               |
 | :------------------- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
 | **Memory**           | Write Markdown notes, verify links, search offline, and flag stale facts   | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema`                |
-| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `emit`, `events`, `logs`, `pause`, `resume`, `state`, `view` |
+| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `pause`, `resume`, `emit`, `events`, `logs`, `state`, `view` |
 
 ## How it compares
 

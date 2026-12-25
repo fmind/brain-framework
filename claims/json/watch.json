@@ -1,0 +1,50 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Emit duplicate event and confirm dedupe plus internal event hiding"
+            },
+            {
+              "status": "passed",
+              "title": "Start headless bf watch --jsonl and stop via SIGTERM"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "WATCH-EVENTS-SIGTERM",
+      "id_explicit": true,
+      "qualname": "TestClaimWatchEventsAndCleanShutdown",
+      "section": null,
+      "source": {
+        "path": "claim_watch_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf emit persists monotonic deduplicated events, bf events hides notes.built unless requested, and headless bf watch emits JSONL telemetry and exits cleanly on SIGTERM.",
+      "tags": [
+        "events",
+        "watch"
+      ],
+      "title": "bf emit deduplicates events, hides notes.built by default, and bf watch exits 143 on SIGTERM"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "Event bus emission, dedupe, default hiding of notes.built, and clean SIGTERM shutdown of headless bf watch.",
+  "schema_version": 1,
+  "slug": "watch",
+  "title": "Watch & Events"
+}

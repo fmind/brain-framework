@@ -1,17 +1,12 @@
-# https://git-scm.com/docs/gitignore
-.DS_Store
-/.agents/tmp/
-/.cache/
-/.claude/
-/.coverage
-/.coverage.*
-/.env
-/.env.*
-/.pytest_cache/
-/.ruff_cache/
-/.ty_cache/
-/.venv/
-/dist/
-/htmlcov/
-/site/
-__pycache__/
+# Docs: https://git-scm.com/docs/gitignore
+
+*.prof
+*.test
+.bf/
+.cache/
+.env*
+!.env.example
+bin/
+coverage.out
+dist/
+tmp/

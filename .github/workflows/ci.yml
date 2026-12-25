@@ -1,9 +1,11 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # CD runs this gate on the tagged commit before creating a GitHub release
   workflow_dispatch:
 permissions: {}
 defaults:
@@ -11,77 +13,49 @@ defaults:
     shell: bash
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 env:
+  GOTOOLCHAIN: local
   MISE_LOCKED: "1"
-  UV_LOCKED: "1"
 jobs:
-  check:
-    name: Static, security, and docs checks
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
+  ci:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     permissions:
       contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install locked toolchain
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          min_version: "2026.12.12"
-          minimum_release_age: 2d
-          install_args: --locked
-          cache: true
-          cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
-      - name: Sync locked Python dependencies
-        env:
-          UV_MALWARE_CHECK: "1"
-        run: uv sync --locked
-      - name: Run shared checks
-        run: mise run check
-      - name: Verify clean checkout
-        run: git status --short && test -z "$(git status --porcelain)"
-  verify:
-    name: Test and build (${{ matrix.target }})
-    needs: check
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: linux-x64
-            runner: ubuntu-26.04
-          - target: linux-arm64
-            runner: ubuntu-26.04-arm
-          - target: macos-arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
+          - name: Validate repository
+            os: ubuntu-26.04
+            install_args: --locked
+            full: true
+          - name: Test on macOS
+            os: macos-15
+            install_args: --locked -- go gotestsum
+            full: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install locked toolchain
+      - name: Install toolchain
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
-          install_args: --locked
+          install_args: ${{ matrix.install_args }}
           cache: true
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
-      - name: Sync locked Python dependencies
-        env:
-          UV_MALWARE_CHECK: "1"
-        run: uv sync --locked
-      - name: Run unit tests
+      - name: Download Go modules
+        run: go mod download
+      - name: Run canonical gate
+        if: ${{ matrix.full }}
+        run: mise run all
+      - name: Run offline test suite
+        if: ${{ !matrix.full }}
         run: mise run test
-      - name: Run acceptance specs
-        run: mise run test:acceptance
-      - name: Build and smoke-test distributions
-        run: mise run build
-      - name: Verify clean checkout
-        run: git status --short && test -z "$(git status --porcelain)"
+      - name: Verify no changes
+        run: git status --short && [ -z "$(git status --porcelain)" ]

@@ -1,0 +1,116 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Docs: https://goreleaser.com/customization/
+version: 2
+project_name: bf
+before:
+  hooks:
+    - sh -c 'set -e; rm -rf tmp/completions; mkdir -p tmp/completions; for sh in bash zsh fish; do go run ./cmd/bf completion "$sh" > "tmp/completions/bf.$sh"; done'
+builds:
+  - main: ./cmd/bf
+    binary: bf
+    env:
+      - CGO_ENABLED=0
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+archives:
+  - formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: root
+      mode: 0o755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE*
+        info:
+          owner: root
+          group: root
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: README*
+        info:
+          owner: root
+          group: root
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+checksum:
+  name_template: checksums.txt
+nfpms:
+  - package_name: bf
+    file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - apk
+      - archlinux
+      - deb
+      - rpm
+    maintainer: "Médéric Hurier (Fmind) <github@fmind.dev>"
+    homepage: "https://github.com/fmind/brain-framework"
+    description: "Turn a regular Git folder into a living second brain that you own forever"
+    license: MIT
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: tmp/completions/bf.bash
+        dst: /usr/share/bash-completion/completions/bf
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/bf.zsh
+        dst: /usr/share/zsh/vendor-completions/_bf
+        packager: deb
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/bf.zsh
+        dst: /usr/share/zsh/site-functions/_bf
+        packager: rpm
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/bf.zsh
+        dst: /usr/share/zsh/site-functions/_bf
+        packager: apk
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/bf.zsh
+        dst: /usr/share/zsh/site-functions/_bf
+        packager: archlinux
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/bf.fish
+        dst: /usr/share/fish/vendor_completions.d/bf.fish
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^style:"
+      - "^test:"
+release:
+  prerelease: auto
+  replace_existing_draft: true
+homebrew_casks:
+  - name: bf
+    binaries:
+      - bf
+    repository:
+      owner: fmind
+      name: homebrew-tap
+    directory: Casks
+    homepage: "https://github.com/fmind/brain-framework"
+    description: "Turn a regular Git folder into a living second brain that you own forever"
+    license: MIT
+    skip_upload: true

@@ -1,7 +1,6 @@
-# https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#automatic-filtering
-# Editor search (ripgrep, fd) skips generated and duplicated text; Git tracking is unchanged.
-# Ruff, ty and lychee read this file too: never list Python sources or Markdown with local links, or a gate skips them.
-/mise.lock
-/uv.lock
-# The last major release's docs/*.schema.json, compared by tests/test_contract.py; the published copies stay searchable.
-/tests/contract/
+# Docs: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#automatic-filtering
+
+# Low-value search targets for editor search (ripgrep/fd).
+*.lock
+*.min.*
+go.sum

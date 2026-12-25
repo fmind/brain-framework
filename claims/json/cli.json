@@ -1,0 +1,96 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify NO_COLOR suppresses ANSI escapes"
+            },
+            {
+              "status": "passed",
+              "title": "Verify --no-color overrides --color=always"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CLI-COLOR",
+      "id_explicit": true,
+      "qualname": "TestClaimCLIColorControl",
+      "section": null,
+      "source": {
+        "path": "claim_cli_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf honors --no-color, --color=never, and NO_COLOR while permitting explicit --color=always when requested.",
+      "tags": [
+        "cli"
+      ],
+      "title": "Color flags and NO_COLOR disable ANSI escapes reliably"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify plain text default and compact --json envelope on bf status"
+            },
+            {
+              "status": "passed",
+              "title": "Verify pre-report usage error uses stderr JSON envelope under --json and empty stdout"
+            },
+            {
+              "status": "passed",
+              "title": "Verify default text-mode error emits single sanitized bf: line to stderr"
+            },
+            {
+              "status": "passed",
+              "title": "Verify cut v40 commands timers and intent are absent"
+            },
+            {
+              "status": "passed",
+              "title": "Verify version, help, completion, and schema commands"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CLI-ENVELOPE",
+      "id_explicit": true,
+      "qualname": "TestClaimCLIDefaultsAndErrors",
+      "section": null,
+      "source": {
+        "path": "claim_cli_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf defaults to plain text output for humans and agents; --json emits compact JSON when piped (pretty on TTY). Usage and runtime errors leave stdout empty and emit {\"error_code\",\"message\"} to stderr under --json or a single sanitized bf: line with optional hint: otherwise.",
+      "tags": [
+        "cli",
+        "contract"
+      ],
+      "title": "Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Plain text default output, global --json structured envelopes, command-scoped --jsonl and --raw, flag interleaving, color precedence, shell completion, and removed v40 commands.",
+  "schema_version": 1,
+  "slug": "cli",
+  "title": "CLI"
+}

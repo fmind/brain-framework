@@ -1,0 +1,96 @@
+package runtime_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/cronexpr"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
+	t.Parallel()
+	for _, expr := range []string{"@hourly", "@daily", "*/15 9-17 * jan-dec mon-fri", "0 0 1,15 * *"} {
+		if _, err := cronexpr.Parse(expr); err != nil {
+			t.Fatalf("cronexpr.Parse(%q): %v", expr, err)
+		}
+	}
+	if _, err := cronexpr.Parse("bad cron"); err == nil {
+		t.Fatal("expected bad cron error")
+	}
+
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	lp := config.LoopSpec{
+		Name:    "sync",
+		Enabled: true,
+		Mode:    "cycle",
+		Window:  config.WindowSpec{Backfill: 24 * time.Hour, Overlap: time.Hour},
+		Schedules: []config.ScheduleTrigger{
+			{Raw: "10m", Every: 10 * time.Minute},
+		},
+	}
+	st := &state.LoopState{Name: "sync", LastSuccess: now.Add(-2 * time.Hour).Format(time.RFC3339), ScheduleLast: map[string]string{"10m": now.Add(-time.Hour).Format(time.RFC3339)}}
+	if !runtime.IsScheduleOverdue(lp, st, now, time.UTC) {
+		t.Fatal("expected schedule overdue")
+	}
+	if due := runtime.DueSchedules(lp, st, now, time.UTC); len(due) != 1 {
+		t.Fatalf("expected 1 due schedule, got %+v", due)
+	}
+	if start, end := runtime.ComputeWindow(lp, &lp.Schedules[0], st, now); start == "" || end == "" {
+		t.Fatalf("ComputeWindow: %q %q", start, end)
+	}
+	if runtime.BackoffRemaining(now.Add(-5*time.Second).Format(time.RFC3339), 2, runtime.BackoffCap(lp), now) <= 0 {
+		t.Fatal("expected active backoff")
+	}
+	if runtime.JitteredBackoff(time.Second) <= 0 {
+		t.Fatal("expected positive jittered backoff")
+	}
+	defLP := config.LoopSpec{Name: "ev", Mode: "cycle", Enabled: true}
+	defSt := &state.LoopState{Status: "deferred", DeferredSince: now.Add(-25 * time.Hour).Format(time.RFC3339)}
+	if !runtime.IsDeferredOverdue(defLP, defSt, now) {
+		t.Fatal("expected deferred overdue")
+	}
+
+	// DaemonSupervisor starts, streams emitted event, and stops cleanly.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "dbrain", "Daemon test.", "41.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "daemon.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{\"id\":\"d1\"}'\nsleep 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := "version: 24\nname: dbrain\ntimezone: UTC\nloops:\n  dem:\n    enabled: true\n    mode: daemon\n    emit: dem.tick\n    run: [\"" + script + "\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := state.NewEventBus(store)
+	sup := runtime.NewDaemonSupervisor(store, bus, nil)
+	sup.Reconcile(ctx, cfg, time.Now().UTC())
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && state.LatestEventSeq(store) == 0 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	sup.StopAll()
+	if state.LatestEventSeq(store) < 1 {
+		t.Fatal("expected daemon to emit at least 1 event")
+	}
+}

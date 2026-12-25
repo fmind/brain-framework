@@ -1,0 +1,78 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "EXAMPLE-BRAIN",
+      "id_explicit": true,
+      "qualname": "TestExampleBrainEndToEnd",
+      "section": null,
+      "source": {
+        "path": "claim_examples_test.go"
+      },
+      "status": "implemented",
+      "summary": "Copying examples/brain to a temp directory and running the compiled Go bf binary succeeds across build, check, review, query, read, and loop execution.",
+      "tags": [
+        "examples"
+      ],
+      "title": "Bundled examples/brain builds, passes checks, runs loops, and answers retrieval queries"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Initial build compiles arch.md and reuses welcome.md"
+            },
+            {
+              "status": "passed",
+              "title": "Second build reuses both notes without recompiling"
+            },
+            {
+              "status": "passed",
+              "title": "Reserved frontmatter key fails bf build report with exit 1"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "NOTE-BUILD",
+      "id_explicit": true,
+      "qualname": "TestClaimNotesIncrementalBuildAndGuards",
+      "section": null,
+      "source": {
+        "path": "claim_notes_test.go"
+      },
+      "status": "implemented",
+      "summary": "Unchanged notes reuse compiled JSONL lines across builds, while reserved frontmatter keys like ref or sha256 fail build with exit 1.",
+      "tags": [
+        "notes"
+      ],
+      "title": "bf build compiles notes incrementally and rejects reserved frontmatter keys"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Incremental Markdown compilation into memories/_notes.jsonl, reserved frontmatter guards, anchors, and schema checks.",
+  "schema_version": 1,
+  "slug": "notes",
+  "title": "Notes Compilation"
+}

@@ -1,15 +1,10 @@
----
-icon: lucide/repeat
-description: Write small sensor scripts, trigger routines and always-on agents from schedules, events, or daemons, and coordinate concurrency pools in bf.yaml.
----
-
 # Loops
 
-Declare plain shell or Python scripts as **loops** in `bf.yaml` to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop secret allowlists and zero built-in LLMs.
+Declare plain executable scripts as **loops** in `bf.yaml` (`version: 24`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop secret allowlists and zero built-in LLMs.
 
 ## 1. Write your first sensor {#ingest-sensor-records}
 
-A sensor is any script that prints JSON Lines records to `stdout` and logs to `stderr`. Here is a minimal sensor in `sensors/github-issues.py`:
+A sensor is any executable script that prints JSON Lines records to `stdout` and logs to `stderr`. Here is a minimal sensor in `sensors/github-issues.py`:
 
 ```python
 #!/usr/bin/env python3
@@ -22,7 +17,6 @@ repo = sys.argv[1]
 since = os.environ["BF_START"]  # Window start managed automatically by bf
 token = os.environ["GH_TOKEN"]  # Forwarded only because env_from allows it
 
-# Fetch from your CLI or API, then write one JSON record per line to stdout:
 record = {
     "id": "42",
     "title": "Add pricing table to product page",
@@ -37,8 +31,8 @@ print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sy
 Declare the sensor in `bf.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://fmind.github.io/brain-framework/bf.schema.json
-version: 23
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json
+version: 24
 name: my-brain
 loops:
   github-issues:
@@ -52,22 +46,17 @@ loops:
 Preview, run once, and inspect health from the CLI (export `GH_TOKEN` or place it in a `0600` `.env` file first):
 
 ```bash
-# Preview the resolved command, allowed env vars, and time window safely
 bf run github-issues --dry-run
-
-# Run once now and verify health
 bf run github-issues
-bf status --format text
+bf status
 ```
 
-!!! tip "Standard UNIX streams"
+> **Standard UNIX streams**: Matched events arrive on `stdin`, JSONL records (`ingest:`) or events (`emit:`) go to `stdout`, and bounded `stderr` output is redacted and saved to `logs/<loop>.jsonl`.
 
-    Every loop uses the same contract: matched events arrive on `stdin`, JSONL records (`ingest:`) or events (`emit:`) go to `stdout`, and `stderr` is redacted and saved to `logs/<loop>.jsonl`.
-
-- **Ingestion modes (`ingest:`)**: `upsert` preserves existing line order (with atomic replacement and an O(delta) append-only SQLite sync fast path when no existing offsets shift) and merges by `id` into `memories/<loop>.jsonl`; `snapshot` replaces the source set (guarded by `--allow-removal` and `.forgotten`). Object form `ingest: {mode, schema, search}` binds a shared schema or sets `search: exclude`. For `bf ingest`-only memory sources without a loop, declare them under top-level `sources:` (`{description?, schema?, search?}`). Sensors can signal partial runs with a trailing `{"incomplete": true | {"missed": N}}` line to hold watermarks (see [Reference](reference.md#loop-environment-placeholders-and-event-predicates)).
+- **Ingestion modes (`ingest:`)**: `upsert` preserves existing line order with atomic replacement and incremental cache sync; `snapshot` replaces the source set (guarded by `--allow-removal` and `.forgotten`). Object form `ingest: {mode, schema, search}` binds a shared schema or sets `search: exclude`. For `bf ingest`-only memory sources without a loop, declare them under top-level `sources:` (`{description?, schema?, search?}`).
 - **Time windows (`window:`)**: `bf` passes `BF_START` and `BF_END` on every cycle. `window.backfill` (default `1d`) sets the first-run lookback, and `window.overlap` (default `0s`) rewinds later runs slightly to catch late-arriving edits.
 
-A complete runnable offline brain with sensors, routines, event-triggered agents, and schemas lives in [examples/brain/](https://github.com/fmind/brain-framework/tree/main/examples/brain).
+A complete runnable offline brain lives in [examples/brain/](../examples/brain/README.md).
 
 ## 2. Choose how loops trigger
 
@@ -85,8 +74,6 @@ Every loop runs in either `mode: cycle` (default; manual, scheduled, or event-tr
 
 ## 3. React to events and run always-on agents
 
-Combine small, focused loops in `bf.yaml` as your needs grow.
-
 ### React to newly ingested records
 
 ```yaml
@@ -101,15 +88,13 @@ loops:
 
 ### Combine a live daemon with an always-on agent
 
-Passive `mode: daemon` listeners stay running cheaply in plain code, while agents wake on a schedule or matching event, run your preferred coding harness, and write outcomes back to the brain. Combine both in `bf.yaml` so the same agent runs scheduled checks and replies immediately when live messages or custom events arrive:
-
 ```yaml
 concurrency:
   default: 4
   interactive: 2
 loops:
   chat:
-    description: Stream incoming chat messages as events.
+    description: Stream incoming messages as events.
     mode: daemon
     run: [python3, routines/chat.py, listen]
     emit: loop.message
@@ -134,15 +119,13 @@ loops:
     emit: loop.event
 ```
 
-## 4. Coordinate pools and supporting files
+## 4. Coordinate pools, groups, and exit codes
 
-- **Taxonomy, groups, gates & views**: Top-level `groups.<name>:` defines reusable loop defaults (`pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `gate`, `gate_timeout`, `network`, `home`) inherited by loops declaring `group: <name>` (per-loop values override; cycle loops opt out of group `ingest:` with `ingest: false` or group `gate:` with `gate: false`; daemons inherit `view`, `env`, `env_from`, and `home` only). `group:` also filters `bf status --loops --group <name>` and `bf run --group <name> [--due|--failed]`. Optional `gate:` runs a lightweight pre-check (timeout `gate_timeout:`, default `60s`) before `run:`: exit `10` skips silently, exit `75` defers, and exit `0` pipes stdout (or original stdin) to `run:`. Event runs triggered by `records.ingested` also receive bounded `BF_CHANGED_REFS`. Optional `home: isolated` confines `HOME`/`XDG_*` to a private `0700` `.bf/state/<loop>/home/`. Optional `view:` binds `BF_VIEW` fail-closed inside the child process to a read-only allowlist declared under `views:` without `exclude_attrs` (views may opt in specific intent kinds via `allow_intents:`). `bf view export <VIEW> <DEST>` materializes a standalone, scrubbed, indexed projection (`views.<name>.exclude_attrs`) for file-reading sandboxes.
-- **Timers, intents & network grace**: Schedule one-shot events via `bf emit --at ISO | --in DUR [--id ID]` (manage with `bf timers list|cancel`). Queue approval-gated actions with `bf intent propose|list|show|approve|reject|prune` (SHA-256-sealed payloads with optional `--sha256` prefix check and `--at`/`--in` scheduled `intent.approved`). Mark loops or groups `network: true` and configure top-level `watch: {wake_settle, network_probe}` so `bf watch` holds network loops while offline, preserves wake retries, emits `watch.network` transitions, and resumes automatically on reconnect.
-- **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (exposed via `BF_SCHEDULE`); event triggers accept optional `cooldown:` (minimum wait after a successful event run before firing again, never triggered by `exit 10` skips). Exit `10` marks a cycle run `skipped` (increments `skips`, advances cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off silently without incrementing `failures`/`consecutive_failures`, dead-lettering events, or emitting `loop.failed`; `bf run --due` exits `0`). Staying `deferred` beyond its overdue window (`max(3*every, every+1h)` or cron delay on scheduled loops, `24h` on event-only loops, `6h` on daemons) surfaces `overdue` in `bf status` as `deferred overdue`.
-
-- **Zero hidden magic**: You can omit `run:` only for zero-argument scripts at `<dir>/<name>` (or `.sh`/`.py`) under `sensors/`, `routines/`, or `agents/`. Always declare `ingest:` explicitly on loops (or their `groups.<name>:`) that write records to `memories/`.
-- **Concurrency pools**: Map `concurrency:` to plain integer worker caps (`1..32`, e.g. `{default: 4, agents: 2}`) and assign slow or shared-credential loops with `pool:` so long runs never starve quick sensors. Put shared `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, and `env_from` defaults under `groups.<name>:`. Event triggers always dispatch ahead of schedules.
-- **Offline recovery**: `bf watch` backs off failing scheduled loops (`1m..6h`), event triggers (`10s..60s`), and daemons (`1s..5m`), and sweeps failed scheduled loops and daemons automatically after recovery, wake jumps, or `SIGUSR1` (see [Operations](operations.md)).
-- **Supporting folders**: Keep reusable API clients in `clients/` and prompt templates in `prompts/`.
+- **Groups (`groups.<name>:`)**: Define reusable loop defaults (`run`, `debounce`, `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `network`, `home`) inherited by loops declaring `group: <name>`. Per-loop values override; cycle loops opt out of group `ingest:` with `ingest: false`. Daemons inherit `run`, `view`, `env`, `env_from`, and `home` only.
+- **Explicit script discovery**: When `run:` is omitted on both loop and group, `bf` discovers zero-argument scripts under `sensors/`, `routines/`, or `agents/` (`<dir>/<name>{,.sh,.py}`) and requires both `+x` permissions and a `#!` shebang.
+- **Network grace & wake settle**: Mark loops or groups `network: true` and configure top-level `watch: {wake_settle}` so `bf watch` holds network loops while offline using its built-in TCP dial probe and resumes automatically on reconnect.
+- **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (`BF_SCHEDULE`); event triggers accept optional `cooldown:`. Exit `10` marks a cycle run `skipped` (advancing cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off without incrementing failures or dead-lettering events).
+- **Concurrency pools**: Map `concurrency:` to integer worker caps (`1..32`, e.g. `{default: 4, agents: 2}`) and assign loops with `pool:`. Event triggers always dispatch ahead of schedules (including under `bf run --due`).
+- **Per-loop private state**: Loops receive `BF_STATE` pointing to `.bf/state/<loop>/` (and `home/` when `home: isolated`) to store checkpoints or helper files directly.
 
 Next, run loops continuously in [Operations](operations.md), review trust boundaries in [Security](security.md), or look up exact `BF_*` variables and predicate operators in [Reference](reference.md#loop-environment-placeholders-and-event-predicates).

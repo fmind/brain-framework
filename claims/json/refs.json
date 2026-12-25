@@ -1,0 +1,54 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify --links-to finds citing note and --links-from finds target record"
+            },
+            {
+              "status": "passed",
+              "title": "Verify --links resolves 1-based link IDs"
+            },
+            {
+              "status": "passed",
+              "title": "Verify broken anchor fails bf check"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "REF-BIDIRECTIONAL",
+      "id_explicit": true,
+      "qualname": "TestClaimRefsBidirectionalAndCheck",
+      "section": null,
+      "source": {
+        "path": "claim_refs_test.go"
+      },
+      "status": "implemented",
+      "summary": "Links between notes and memory records resolve symmetrically via --links-to and --links-from; broken anchors fail bf check.",
+      "tags": [
+        "refs",
+        "retrieval"
+      ],
+      "title": "bf query supports --links-to and --links-from and bf check catches broken anchors"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "Bidirectional link queries (--links-to and --links-from), anchor validation, and link-ID readouts.",
+  "schema_version": 1,
+  "slug": "refs",
+  "title": "Links & References"
+}

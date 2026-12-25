@@ -1,0 +1,53 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Initial upsert inserts 12 records"
+            },
+            {
+              "status": "passed",
+              "title": "Snapshot removing >50% refuses without --allow-removal"
+            },
+            {
+              "status": "passed",
+              "title": "Pure-append fast path does not bypass .forgotten tombstones"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "REC-INGEST",
+      "id_explicit": true,
+      "qualname": "TestClaimRecordsIngestSnapshotAndForgotten",
+      "section": null,
+      "source": {
+        "path": "claim_records_test.go"
+      },
+      "status": "implemented",
+      "summary": "Upsert adds/updates idempotently, snapshot refuses large removals without --allow-removal, and .forgotten tombstones block re-ingestion.",
+      "tags": [
+        "records"
+      ],
+      "title": "bf ingest enforces snapshot removal guards and forgotten tombstones"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "Upsert/snapshot ingestion, removal guards, forgotten tombstones, and duplicate rejection.",
+  "schema_version": 1,
+  "slug": "records",
+  "title": "Records & Ingest"
+}

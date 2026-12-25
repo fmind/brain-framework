@@ -1,0 +1,94 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Inject -wal sidecar and confirm query falls back to scan with warning"
+            },
+            {
+              "status": "passed",
+              "title": "Plant symlink inside concepts/ and verify bf build fails closed"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "STOR-CONFINEMENT",
+      "id_explicit": true,
+      "qualname": "TestClaimStorageSymlinkAndSidecarRejection",
+      "section": null,
+      "source": {
+        "path": "claim_storage_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf refuses symlinks inside managed note folders during build/check and falls back safely off SQLite when a -wal sidecar appears.",
+      "tags": [
+        "security",
+        "storage"
+      ],
+      "title": "Symlinks inside note folders and SQLite WAL sidecars fail closed"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify concepts/index.md compiled and table cells stay separated in FTS5"
+            },
+            {
+              "status": "passed",
+              "title": "Verify view export drops private section below ../ link"
+            },
+            {
+              "status": "passed",
+              "title": "Verify bf logs -n 2 returns at most 2 entries"
+            },
+            {
+              "status": "passed",
+              "title": "Verify legacy v40 loop state fails closed on run and check"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "STOR-V41-REGRESSIONS",
+      "id_explicit": true,
+      "qualname": "TestClaimV41SafetyAndParityRegressions",
+      "section": null,
+      "source": {
+        "path": "claim_storage_test.go"
+      },
+      "status": "implemented",
+      "summary": "Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, logs -n respects its bound, and legacy v40 state fails closed.",
+      "tags": [
+        "regression",
+        "security",
+        "storage"
+      ],
+      "title": "View export scrubbing, table search, citations, logs -n, and legacy state guard"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Confinement via os.Root, symlink rejection, private 0700/0600 permissions, and read-only SQLite sidecar/WAL safety.",
+  "schema_version": 1,
+  "slug": "storage",
+  "title": "Storage & Trust Boundaries"
+}

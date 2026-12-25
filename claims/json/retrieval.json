@@ -1,0 +1,58 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Diacritic-folded FTS5 search hits section anchor"
+            },
+            {
+              "status": "passed",
+              "title": "View with search: exclude uses scan fallback and blocks live exclude_attrs"
+            },
+            {
+              "status": "passed",
+              "title": "Batch read --budget strictly caps total stdout bytes"
+            },
+            {
+              "status": "passed",
+              "title": "View export scrubs private notes/sections and omits search: exclude"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RET-SEARCH-BUDGET",
+      "id_explicit": true,
+      "qualname": "TestClaimRetrievalFTSViewsAndBudget",
+      "section": null,
+      "source": {
+        "path": "claim_retrieval_test.go"
+      },
+      "status": "implemented",
+      "summary": "FTS5 search folds Latin diacritics, attributes section anchors, isolates --view scopes, and caps batch text output strictly at --budget bytes.",
+      "tags": [
+        "retrieval",
+        "security"
+      ],
+      "title": "bf query folds diacritics with section anchors and bf read --budget never overflows"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "FTS5 BM25 search with diacritic folding and section anchors, strict --budget batch read, live view isolation, and scrubbed view export.",
+  "schema_version": 1,
+  "slug": "retrieval",
+  "title": "Retrieval & Views"
+}

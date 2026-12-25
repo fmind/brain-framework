@@ -1,0 +1,224 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "watchtest", "Watch tests", "41.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := `version: 24
+name: watchtest
+timezone: UTC
+watch:
+  wake_settle: 2s
+loops:
+  disabled-lp:
+    enabled: false
+    run: ["/bin/true"]
+  daemon-lp:
+    enabled: true
+    mode: daemon
+    run: ["/bin/true"]
+  net-lp:
+    enabled: true
+    network: true
+    run: ["/bin/true"]
+    when:
+      - every: 1m
+  sched-lp:
+    enabled: true
+    run: ["/bin/true"]
+    when:
+      - every: 1m
+  ev-lp:
+    enabled: true
+    run: ["/bin/true"]
+    when:
+      - event:
+          kind: note.updated
+`
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fsw.Close() }()
+
+	var snaps []WatchSnapshot
+	var snapMu sync.Mutex
+	eng := &watcherEngine{
+		store:    store,
+		version:  "41.0.0",
+		bus:      state.NewEventBus(store),
+		netProbe: func(context.Context) bool { return false },
+		onSnap: func(s WatchSnapshot) {
+			snapMu.Lock()
+			snaps = append(snaps, s)
+			snapMu.Unlock()
+		},
+		cfg:         cfg,
+		pools:       makePools(cfg),
+		active:      map[string]bool{},
+		pending:     map[string]*PendingEventState{},
+		loopStates:  map[string]*state.LoopState{},
+		runHistory:  map[string][]time.Time{},
+		online:      true,
+		runNowCh:    make(chan string, 4),
+		fsWatcher:   fsw,
+		watchedDirs: map[string]bool{},
+	}
+	eng.daemons = NewDaemonSupervisor(store, eng.bus, nil)
+	defer func() {
+		cancel()
+		eng.daemons.StopAll()
+	}()
+
+	if sigExitCode(syscall.SIGINT) != model.ExitSIGINT || sigExitCode(syscall.SIGTERM) != model.ExitSIGTERM {
+		t.Fatal("sigExitCode mismatch")
+	}
+
+	// checkOnline runs async via netProbe hook and caches offline result.
+	base := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	eng.checkOnline(ctx, base)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		eng.mu.Lock()
+		off := !eng.online && !eng.probeInFlight
+		eng.mu.Unlock()
+		if off {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if eng.checkOnline(ctx, base.Add(time.Second)) {
+		t.Fatal("expected cached offline status")
+	}
+	if !hasCorpusChange(map[string]any{"added": int64(2)}) {
+		t.Fatal("hasCorpusChange missed int64")
+	}
+	// Verify stderr truncation redacts secret spanning 16 KiB boundary and PEM split across chunk boundary.
+	secret := "MYLONGSECRET_" + "9876543210ABCDEF"
+	oversized := strings.Repeat("a", MaxStderrLineBytes-10) + secret + "trailing\n"
+	tail := drainStderr(strings.NewReader(oversized), store, "ev-lp", "r-trunc", []string{secret})
+	if strings.Contains(tail, "MYLONGSECRET") {
+		t.Fatalf("truncated stderr leaked secret prefix: %q", tail)
+	}
+	pemSplit := strings.Repeat("b", MaxStderrLineBytes-15) + "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----\n"
+	pemTail := drainStderr(strings.NewReader(pemSplit), store, "ev-lp", "r-pem", nil)
+	if strings.Contains(pemTail, "MIIEvQIBADAN") {
+		t.Fatalf("split PEM header leaked key body: %q", pemTail)
+	}
+	if !scalarsEqual(int64(3), float64(3)) || !scalarsEqual("x", "x") || !scalarsEqual(true, true) || scalarsEqual("a", 1) {
+		t.Fatal("scalarsEqual mismatch")
+	}
+	ev := state.Event{Kind: "test.ev", Data: map[string]any{"nested": map[string]any{"tag": "urgent", "count": int64(2)}}}
+	if v, ok := lookupDotPath(ev, "data.nested.tag"); !ok || v != "urgent" {
+		t.Fatalf("lookupDotPath mismatch: %v %v", v, ok)
+	}
+	if _, ok := lookupDotPath(ev, "data.nested.missing.deep"); ok {
+		t.Fatal("expected missing dot path false")
+	}
+
+	// allowRunaway caps rapid loop executions.
+	for range runawayMaxRuns {
+		if !eng.allowRunaway("sched-lp", base) {
+			t.Fatal("unexpected early runaway rejection")
+		}
+	}
+	if eng.allowRunaway("sched-lp", base.Add(time.Second)) {
+		t.Fatal("expected runaway cap rejection")
+	}
+
+	// Reset history and pause sched-lp; dispatchDue should skip disabled, daemon, paused, and offline loops.
+	eng.runHistory = map[string][]time.Time{}
+	if err := state.PauseLoops(store, []string{"sched-lp"}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	eng.dispatchDue(ctx, &wg, base)
+	wg.Wait()
+
+	// Wake-jump onTick sets wakeHoldUntil and records a snapshot.
+	lastWall := base.Add(-10 * time.Minute)
+	eng.onTick(ctx, &wg, lastWall, base)
+	wg.Wait()
+	eng.mu.Lock()
+	held := !eng.wakeHoldUntil.IsZero() && eng.recentNotice == "wake detected; settling"
+	eng.mu.Unlock()
+	if !held {
+		t.Fatal("expected wakeHoldUntil and notice on wall jump")
+	}
+
+	// Queue pending event and dispatch once hold expires.
+	eng.mu.Lock()
+	eng.wakeHoldUntil = time.Time{}
+	ps := &PendingEventState{}
+	ps.Enqueue(state.Event{Seq: 1, Kind: "note.updated", Time: base.Format(time.RFC3339)}, config.EventTrigger{Kind: "note.updated", Debounce: 2 * time.Second}, base)
+	eng.pending["ev-lp"] = ps
+	eng.mu.Unlock()
+	eng.dispatchDue(ctx, &wg, base.Add(10*time.Second))
+	wg.Wait()
+
+	// Resume sched-lp and run stat sweep + schedule dispatch.
+	if err := state.ResumeLoops(store, []string{"sched-lp"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.handleStatSweep(ctx, base.Add(20*time.Second))
+	eng.dispatchDue(ctx, &wg, base.Add(2*time.Minute))
+	wg.Wait()
+
+	snapMu.Lock()
+	gotSnaps := len(snaps)
+	snapMu.Unlock()
+	if gotSnaps == 0 {
+		t.Fatal("expected at least one snapshot from onTick")
+	}
+
+	// Verify recordEventGaps sets PendingEventsMissed and requeueEvents delays retry cleanly.
+	if _, err := state.UpdateLoopState(store, "ev-lp", nil, func(s *state.LoopState) { s.EventSeq = 2 }); err != nil {
+		t.Fatal(err)
+	}
+	eng.invalidateState("ev-lp")
+	eng.recordEventGaps(cfg, 6)
+	stGap, err := state.LoadLoopState(store, "ev-lp", -1, false)
+	if err != nil || stGap.PendingEventsMissed != 3 || stGap.EventSeq != 5 {
+		t.Fatalf("recordEventGaps mismatch: %+v err=%v", stGap, err)
+	}
+	eng.requeueEvents("ev-lp", []state.Event{{Seq: 7, Kind: "note.updated"}}, base, 15*time.Second)
+	psAfter := eng.pendingFor("ev-lp")
+	if len(psAfter.Events) != 1 || psAfter.DueAt.Sub(base) != 15*time.Second {
+		t.Fatalf("requeueEvents mismatch: %+v", psAfter)
+	}
+}

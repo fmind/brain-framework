@@ -1,0 +1,588 @@
+package records
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/markdown"
+	"github.com/fmind/brain-framework/v41/internal/model"
+)
+
+const (
+	exportMarkerFile    = ".bf-view-export.json"
+	exportMarkerVersion = 1
+	maxMarkerBytes      = 65536
+)
+
+// ExportViewOptions configures bf view export <VIEW> <DEST>.
+type ExportViewOptions struct {
+	ViewName string
+	Dest     string
+	Force    bool
+	DryRun   bool
+}
+
+// ExportViewResult is the top-level bf view export JSON envelope.
+type ExportViewResult struct {
+	OK      bool   `json:"ok"`
+	Brain   string `json:"brain"`
+	Root    string `json:"root"`
+	View    string `json:"view"`
+	Dest    string `json:"dest"`
+	Notes   int    `json:"notes"`
+	Sources int    `json:"sources"`
+	Reused  bool   `json:"reused,omitzero"`
+	DryRun  bool   `json:"dry_run,omitzero"`
+}
+
+// ExportView materializes a declared view allowlist as a standalone, scrubbed,
+// indexed brain (version 24, omitting search: exclude on view-allowlisted sources),
+// locking .bf/locks/view-<viewName>.lock before validation or reuse checks.
+func ExportView(ctx context.Context, store *fsx.Store, cfg *config.Config, version string, opts ExportViewOptions) (ExportViewResult, error) {
+	viewName := strings.TrimSpace(opts.ViewName)
+	view, ok := cfg.Views[viewName]
+	if !ok {
+		return ExportViewResult{}, model.NewUsageError(fmt.Sprintf("unknown view %q in bf.yaml", viewName))
+	}
+	destAbs, err := resolveExportDest(store, opts.Dest)
+	if err != nil {
+		return ExportViewResult{}, err
+	}
+	if !opts.DryRun {
+		lockRel := ".bf/locks/export-" + model.DigestHex([]byte(destAbs))[:16] + ".lock"
+		lk, err := fsx.AcquireLock(store.Root(), lockRel, 30*time.Second)
+		if err != nil {
+			return ExportViewResult{}, err
+		}
+		defer func() { _ = lk.Release() }()
+	}
+	notePaths, err := collectViewNotes(store, view)
+	if err != nil {
+		return ExportViewResult{}, err
+	}
+	srcNames, err := collectViewSources(store, view)
+	if err != nil {
+		return ExportViewResult{}, err
+	}
+	fp, err := exportFingerprint(store, cfg, version, view, notePaths, srcNames)
+	if err != nil {
+		return ExportViewResult{}, err
+	}
+	reused := !opts.Force && isExportReusable(destAbs, fp)
+
+	if opts.DryRun || reused {
+		notesN, err := countExportableNotes(store, notePaths, view.ExcludeAttrs)
+		if err != nil {
+			return ExportViewResult{}, err
+		}
+		return ExportViewResult{
+			OK:      true,
+			Brain:   cfg.Name,
+			Root:    store.RootPath(),
+			View:    view.Name,
+			Dest:    destAbs,
+			Notes:   notesN,
+			Sources: len(srcNames),
+			Reused:  reused,
+			DryRun:  opts.DryRun,
+		}, nil
+	}
+
+	exportedNotes, err := buildAndSwapExport(ctx, store, cfg, version, view, destAbs, notePaths, srcNames, fp)
+	if err != nil {
+		return ExportViewResult{}, err
+	}
+	return ExportViewResult{
+		OK:      true,
+		Brain:   cfg.Name,
+		Root:    store.RootPath(),
+		View:    view.Name,
+		Dest:    destAbs,
+		Notes:   exportedNotes,
+		Sources: len(srcNames),
+		Reused:  false,
+		DryRun:  false,
+	}, nil
+}
+
+func resolveExportDest(store *fsx.Store, rawDest string) (string, error) {
+	cleaned := strings.TrimSpace(rawDest)
+	if cleaned == "" {
+		return "", model.NewUsageError("DEST must be nonempty")
+	}
+	expanded, err := config.ExpandHome(cleaned)
+	if err != nil {
+		return "", err
+	}
+	for seg := range strings.SplitSeq(filepath.ToSlash(expanded), "/") {
+		if seg == ".." {
+			return "", model.NewUsageError("DEST must not contain '..' segments")
+		}
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", err
+	}
+	abs = fsx.CanonicalizeOSPrefix(abs)
+	if err := fsx.RejectSymlinkAncestors(abs); err != nil {
+		return "", model.NewUsageError(abs + ": " + err.Error())
+	}
+	srcRoot, err := filepath.EvalSymlinks(store.RootPath())
+	if err != nil {
+		srcRoot = store.RootPath()
+	}
+	destClean := filepath.Clean(abs)
+	if destClean == srcRoot || isSubpath(destClean, srcRoot) {
+		return "", model.NewUsageError("DEST must not equal or enclose the source brain root")
+	}
+	if isSubpath(srcRoot, destClean) {
+		cacheRoot := filepath.Join(srcRoot, ".bf", "cache")
+		if destClean == cacheRoot || !isSubpath(cacheRoot, destClean) {
+			return "", model.NewUsageError("DEST inside source brain must live under .bf/cache/")
+		}
+	}
+	if err := validateExistingExportDir(destClean); err != nil {
+		return "", err
+	}
+	return destClean, nil
+}
+
+func validateExistingExportDir(destAbs string) error {
+	info, err := os.Lstat(destAbs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return model.NewUsageError(destAbs + ": destination must be a real directory")
+	}
+	if err := fsx.CheckOwnerInfo(info, destAbs); err != nil {
+		return model.NewUsageError(destAbs + ": destination directory is not owned by current user")
+	}
+	entries, err := os.ReadDir(destAbs)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	st, err := fsx.OpenStore(destAbs)
+	if err != nil {
+		return model.NewUsageError(destAbs + ": refusing to overwrite non-empty directory without valid " + exportMarkerFile)
+	}
+	defer func() { _ = st.Close() }()
+	raw, err := fsx.ReadRegular(st.Root(), exportMarkerFile, maxMarkerBytes, true)
+	if err != nil {
+		return model.NewUsageError(destAbs + ": refusing to overwrite non-empty directory without valid " + exportMarkerFile)
+	}
+	meta, err := model.DecodeJSONObjectStrict(raw, exportMarkerFile, false)
+	if err != nil {
+		return model.NewUsageError(destAbs + ": invalid " + exportMarkerFile)
+	}
+	ver, ok := meta["bf_view_export"].(int64)
+	if !ok || ver != exportMarkerVersion {
+		return model.NewUsageError(destAbs + ": invalid " + exportMarkerFile)
+	}
+	return nil
+}
+
+func isSubpath(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func collectViewNotes(store *fsx.Store, view config.ViewSpec) ([]string, error) {
+	if len(view.Notes) == 0 {
+		return nil, nil
+	}
+	notes, err := markdown.AuthoredNotes(store)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ref := range notes {
+		if view.AllowsNote(ref) {
+			out = append(out, ref)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func collectViewSources(store *fsx.Store, view config.ViewSpec) ([]string, error) {
+	var out []string
+	for _, src := range view.Sources {
+		ok, err := fsx.ExistsRegular(store.Root(), "memories/"+src+".jsonl")
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, src)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func countExportableNotes(store *fsx.Store, notePaths []string, excludeAttrs map[string][]string) (int, error) {
+	if len(excludeAttrs) == 0 {
+		return len(notePaths), nil
+	}
+	count := 0
+	for _, ref := range notePaths {
+		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if err != nil {
+			return 0, err
+		}
+		fm, _, _, err := markdown.SplitFrontmatter(raw, ref, true)
+		if err != nil {
+			return 0, err
+		}
+		if !markdown.FrontmatterMatchesAttrs(fm, excludeAttrs) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func exportFingerprint(store *fsx.Store, cfg *config.Config, version string, view config.ViewSpec, notePaths, srcNames []string) (string, error) {
+	h := sha256.New()
+	write := func(parts ...string) {
+		for _, p := range parts {
+			_, _ = io.WriteString(h, p)
+			_, _ = h.Write([]byte{0})
+		}
+		_, _ = h.Write([]byte{'\n'})
+	}
+	write("v", version, "brain", cfg.Name, "tz", cfg.Timezone, "view", view.Name, "desc", view.Description)
+	eaKeys := make([]string, 0, len(view.ExcludeAttrs))
+	for k := range view.ExcludeAttrs {
+		eaKeys = append(eaKeys, k)
+	}
+	slices.Sort(eaKeys)
+	for _, k := range eaKeys {
+		vals := slices.Clone(view.ExcludeAttrs[k])
+		slices.Sort(vals)
+		write("ea", k, strings.Join(vals, ","))
+	}
+	for _, dir := range model.DefaultNoteDirs {
+		if raw, err := fsx.ReadRegular(store.Root(), "schemas/"+dir+".json", model.MaxSchema, false); err == nil {
+			write("nsch", dir, model.DigestHex(raw))
+		} else if !fsx.IsNotExist(err) {
+			return "", err
+		}
+	}
+	for _, ref := range notePaths {
+		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if err != nil {
+			return "", err
+		}
+		write("n", ref, model.DigestHex(raw))
+	}
+	for _, src := range srcNames {
+		rel := "memories/" + src + ".jsonl"
+		info, err := store.Root().Lstat(rel)
+		if err != nil {
+			return "", err
+		}
+		mt, sz, ino := fsx.FileStat(info)
+		srcDesc := ""
+		if spec, ok := cfg.Sources[src]; ok {
+			srcDesc = spec.Description
+		}
+		write("s", src, srcDesc, strconv.FormatInt(mt, 10), strconv.FormatInt(sz, 10), strconv.FormatUint(ino, 10))
+		effSch := cfg.EffectiveSourceSchema(src)
+		if raw, err := fsx.ReadRegular(store.Root(), "schemas/"+effSch+".json", model.MaxSchema, false); err == nil {
+			write("sch", effSch, model.DigestHex(raw))
+		} else if !fsx.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func isExportReusable(destAbs, fingerprint string) bool {
+	st, err := fsx.OpenStore(destAbs)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = st.Close() }()
+	raw, err := fsx.ReadRegular(st.Root(), exportMarkerFile, maxMarkerBytes, true)
+	if err != nil {
+		return false
+	}
+	meta, err := model.DecodeJSONObjectStrict(raw, exportMarkerFile, false)
+	if err != nil {
+		return false
+	}
+	ver, ok := meta["bf_view_export"].(int64)
+	if !ok || ver != exportMarkerVersion {
+		return false
+	}
+	return model.StringField(meta, "fingerprint") == fingerprint
+}
+
+func clampBrainName(raw string) string {
+	const maxLen = 64
+	if len(raw) <= maxLen {
+		return raw
+	}
+	return strings.TrimRight(raw[:maxLen], "-")
+}
+
+func buildAndSwapExport(
+	ctx context.Context,
+	store *fsx.Store,
+	cfg *config.Config,
+	version string,
+	view config.ViewSpec,
+	destAbs string,
+	notePaths, srcNames []string,
+	fingerprint string,
+) (int, error) {
+	parentDir := filepath.Dir(destAbs)
+	if err := fsx.OpenOrCreatePrivateDir(parentDir); err != nil {
+		return 0, err
+	}
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	stageName := ".bf-export-" + hex.EncodeToString(rnd[:])
+	stageAbs := filepath.Join(parentDir, stageName)
+	if err := os.Mkdir(stageAbs, fsx.DirModePrivate); err != nil {
+		return 0, err
+	}
+	swapped := false
+	defer func() {
+		if !swapped {
+			_ = os.RemoveAll(stageAbs)
+		}
+	}()
+
+	stageStore, err := fsx.OpenStore(stageAbs)
+	if err != nil {
+		return 0, err
+	}
+	exportedNotes, err := writeStagedExport(store, stageStore, cfg, view, notePaths, srcNames)
+	if err != nil {
+		_ = stageStore.Close()
+		return 0, err
+	}
+	stageCfg, err := config.Load(stageStore)
+	if err != nil {
+		_ = stageStore.Close()
+		return 0, err
+	}
+	buildRes, err := BuildNotes(ctx, stageStore, stageCfg, version, false, nil)
+	if err != nil {
+		_ = stageStore.Close()
+		return 0, err
+	}
+	if !buildRes.OK || buildRes.IndexWarning != "" {
+		_ = stageStore.Close()
+		detail := buildRes.IndexWarning
+		if detail == "" {
+			detail = strings.Join(buildRes.Problems, "; ")
+		}
+		return 0, model.NewRuntimeError("export_build_failed", "view export build failed: "+detail, nil)
+	}
+	marker := map[string]any{
+		"bf_view_export": exportMarkerVersion,
+		"source_brain":   cfg.Name,
+		"view":           view.Name,
+		"fingerprint":    fingerprint,
+	}
+	markerRaw, err := model.EncodeJSON(marker)
+	if err != nil {
+		_ = stageStore.Close()
+		return 0, err
+	}
+	if _, err := fsx.WriteAtomic(stageStore.Root(), exportMarkerFile, append(markerRaw, '\n'), fsx.FileModePrivate, true); err != nil {
+		_ = stageStore.Close()
+		return 0, err
+	}
+	if err := stageStore.Close(); err != nil {
+		return 0, err
+	}
+
+	if err := fsx.SwapDirAtomic(parentDir, stageName, filepath.Base(destAbs)); err != nil {
+		return 0, err
+	}
+	swapped = true
+	return exportedNotes, nil
+}
+
+func writeStagedExport(store, stage *fsx.Store, cfg *config.Config, view config.ViewSpec, notePaths, srcNames []string) (int, error) {
+	sourcesOut := map[string]any{}
+	for _, src := range srcNames {
+		entry := map[string]any{}
+		if spec, ok := cfg.Sources[src]; ok && spec.Description != "" {
+			entry["description"] = spec.Description
+		}
+		if effSch := cfg.EffectiveSourceSchema(src); effSch != src {
+			entry["schema"] = effSch
+		}
+		sourcesOut[src] = entry
+	}
+	cfgDoc := map[string]any{
+		"version":  model.FormatVersion,
+		"name":     clampBrainName(cfg.Name + "-" + view.Name),
+		"timezone": cfg.Timezone,
+	}
+	if view.Description != "" {
+		cfgDoc["description"] = view.Description
+	}
+	if len(sourcesOut) > 0 {
+		cfgDoc["sources"] = sourcesOut
+	}
+	if len(view.Notes) > 0 || len(srcNames) > 0 {
+		viewDoc := map[string]any{}
+		if view.Description != "" {
+			viewDoc["description"] = view.Description
+		}
+		if len(view.Notes) > 0 {
+			viewDoc["notes"] = view.Notes
+		}
+		if len(srcNames) > 0 {
+			viewDoc["sources"] = srcNames
+		}
+		cfgDoc["views"] = map[string]any{view.Name: viewDoc}
+	}
+	cfgBytes, err := yaml.Marshal(cfgDoc)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := fsx.WriteAtomic(stage.Root(), "bf.yaml", cfgBytes, fsx.FileModePrivate, true); err != nil {
+		return 0, err
+	}
+
+	if err := copyExportSchemas(store, stage, cfg, srcNames); err != nil {
+		return 0, err
+	}
+	exportedNotes, err := copyAndScrubNotes(store, stage, notePaths, view.ExcludeAttrs)
+	if err != nil {
+		return 0, err
+	}
+	if err := copyExportMemories(store, stage, srcNames, view.ExcludeAttrs); err != nil {
+		return 0, err
+	}
+	return exportedNotes, nil
+}
+
+func copyExportSchemas(store, stage *fsx.Store, cfg *config.Config, srcNames []string) error {
+	stems := map[string]bool{}
+	for _, d := range model.DefaultNoteDirs {
+		stems[d] = true
+	}
+	for _, src := range srcNames {
+		stems[cfg.EffectiveSourceSchema(src)] = true
+	}
+	for stem := range stems {
+		rel := "schemas/" + stem + ".json"
+		raw, err := fsx.ReadRegular(store.Root(), rel, model.MaxSchema, false)
+		if err != nil {
+			if fsx.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if _, err := fsx.WriteAtomic(stage.Root(), rel, raw, fsx.FileModePrivate, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyAndScrubNotes(store, stage *fsx.Store, notePaths []string, excludeAttrs map[string][]string) (int, error) {
+	exported := 0
+	for _, ref := range notePaths {
+		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if err != nil {
+			return 0, err
+		}
+		out := raw
+		if len(excludeAttrs) > 0 {
+			scrubbed, dropNote, err := markdown.ScrubMarkdownByAttrs(raw, excludeAttrs)
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", ref, err)
+			}
+			if dropNote {
+				continue
+			}
+			out = scrubbed
+		}
+		if _, err := fsx.WriteAtomic(stage.Root(), ref, out, fsx.FileModePrivate, true); err != nil {
+			return 0, err
+		}
+		exported++
+	}
+	return exported, nil
+}
+
+func copyExportMemories(store, stage *fsx.Store, srcNames []string, excludeAttrs map[string][]string) error {
+	for _, src := range srcNames {
+		rel := "memories/" + src + ".jsonl"
+		in, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
+		if err != nil {
+			if fsx.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		_, werr := fsx.WriteAtomicStream(stage.Root(), rel, fsx.FileModePrivate, true, true, func(w io.Writer) error {
+			return fsx.ScanJSONLLines(in, model.MaxFile, func(_ int64, line []byte) error {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) == 0 {
+					return nil
+				}
+				rec, err := model.DecodeJSONObjectStrict(trimmed, rel, false)
+				if err != nil {
+					return err
+				}
+				if memoryMatchesExcludeAttrs(rec, excludeAttrs) {
+					return nil
+				}
+				if _, err := w.Write(trimmed); err != nil {
+					return err
+				}
+				_, err = w.Write([]byte{'\n'})
+				return err
+			})
+		})
+		_ = in.Close()
+		if werr != nil {
+			return werr
+		}
+	}
+	return nil
+}
+
+func memoryMatchesExcludeAttrs(rec map[string]any, excludeAttrs map[string][]string) bool {
+	if len(excludeAttrs) == 0 {
+		return false
+	}
+	if attrsMap, ok := rec["attributes"].(map[string]any); ok && markdown.AnyAttrsMatch(attrsMap, excludeAttrs) {
+		return true
+	}
+	return markdown.AnyAttrsMatch(rec, excludeAttrs)
+}

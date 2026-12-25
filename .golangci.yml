@@ -1,0 +1,175 @@
+# yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.jsonschema.json
+# Docs: https://golangci-lint.run/docs/configuration/file/
+version: "2"
+run:
+  tests: true
+  timeout: 10m
+  issues-exit-code: 1
+  relative-path-mode: cfg
+  allow-parallel-runners: true
+formatters:
+  enable:
+    - gci
+    - gofumpt
+    - goimports
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+        balance-calls: true
+linters:
+  default: standard
+  enable:
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - containedctx
+    - contextcheck
+    - dogsled
+    - dupword
+    - durationcheck
+    - embeddedstructfieldcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - exptostd
+    - fatcontext
+    - funcorder
+    - gocheckcompilerdirectives
+    - gochecknoinits
+    - gocognit
+    - gocritic
+    - godoclint
+    - godox
+    - gomoddirectives
+    - goprintffuncname
+    - gosec
+    - iface
+    - interfacebloat
+    - iotamixing
+    - loggercheck
+    - makezero
+    - mirror
+    - misspell
+    - modernize
+    - musttag
+    - nakedret
+    - nestif
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - noctx
+    - nolintlint
+    - nosprintfhostport
+    - paralleltest
+    - perfsprint
+    - prealloc
+    - predeclared
+    - reassign
+    - recvcheck
+    - revive
+    - rowserrcheck
+    - sloglint
+    - spancheck
+    - sqlclosecheck
+    - testableexamples
+    - thelper
+    - tparallel
+    - unconvert
+    - unparam
+    - unqueryvet
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+  exclusions:
+    generated: strict
+    warn-unused: true
+    rules:
+      - path: _test\.go
+        linters:
+          - dupword
+          - gocognit
+          - gosec
+          - nestif
+      - path: (^|/)internal/
+        text: "^(exported|package-comments):"
+        linters:
+          - revive
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    errorlint:
+      errorf: true
+    exhaustive:
+      default-signifies-exhaustive: true
+      ignore-types:
+        - ^reflect\.Kind$
+    gocognit:
+      min-complexity: 25
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+      disabled-checks:
+        - filepathJoin
+        - ifElseChain
+        - hugeParam
+        - rangeValCopy
+    gosec:
+      config:
+        global:
+          # Ignore native #nosec so all suppressions use //nolint:gosec audited by nolintlint.
+          nosec: true
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    misspell:
+      locale: US
+      mode: restricted
+    nakedret:
+      max-func-lines: 0
+    nestif:
+      min-complexity: 5
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-default-rules: true
+      rules:
+        - name: bool-literal-in-expr
+        - name: confusing-results
+        - name: datarace
+        - name: deep-exit
+        - name: defer
+        - name: early-return
+        - name: get-return
+        - name: identical-branches
+        - name: optimize-operands-order
+        - name: redundant-import-alias
+        - name: time-equal
+        - name: use-errors-new
+        - name: useless-break
+    sloglint:
+      context: scope
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

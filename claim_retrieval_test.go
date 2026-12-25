@@ -1,0 +1,103 @@
+package bf_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/fmind/go-claims"
+)
+
+var modRetrieval = claims.Module{
+	Slug:        "retrieval",
+	Title:       "Retrieval & Views",
+	Description: "FTS5 BM25 search with diacritic folding and section anchors, strict --budget batch read, live view isolation, and scrubbed view export.",
+}
+
+func TestClaimRetrievalFTSViewsAndBudget(t *testing.T) {
+	t.Parallel()
+	modRetrieval.Test(t, claims.Spec{
+		ID:          "RET-SEARCH-BUDGET",
+		Title:       "bf query folds diacritics with section anchors and bf read --budget never overflows",
+		Description: "FTS5 search folds Latin diacritics, attributes section anchors, isolates --view scopes, and caps batch text output strictly at --budget bytes.",
+		Tags:        []string{"retrieval", "security"},
+	}, func(c *claims.C) {
+		dir := newClaimBrain(c)
+		writeBrainFile(c, dir, "bf.yaml", `version: 24
+name: specbrain
+timezone: UTC
+sources:
+  inbox:
+    search: exclude
+views:
+  pub:
+    notes: [concepts/pub.md]
+    sources: [inbox]
+  exportable:
+    notes: [concepts/pub.md, concepts/priv.md]
+    sources: [inbox]
+    exclude_attrs:
+      scope: private
+`, 0o600)
+		writeBrainFile(c, dir, "concepts/pub.md", "# Sécurité\n\n## Décision {#sec-dec}\n\nMédéric valide la décision.\n\n## Privé {: scope=private}\n\nHidden detail.\n", 0o644)
+		writeBrainFile(c, dir, "concepts/priv.md", "---\nscope: private\n---\n\n# Secret\n\nDo not export.\n", 0o644)
+		_ = runBF(c, "", `{"id":"m1","title":"Alpha Mail","text":"Urgent alpha mail"}`+"\n", nil, "ingest", "inbox", "--brain", dir)
+		if b := runBF(c, "", "", nil, "build", "--brain", dir); b.code != 0 {
+			c.Fatalf("build failed: %s %s", b.stdout, b.stderr)
+		}
+
+		c.Step("Diacritic-folded FTS5 search hits section anchor", func() {
+			doc := mustJSON(c, runBF(c, "", "", nil, "query", "Mederic decision", "--brain", dir, "--json").stdout)
+			items, _ := doc["items"].([]any)
+			if doc["engine"] != "fts5" || len(items) == 0 {
+				c.Fatalf("unexpected query result: %+v", doc)
+			}
+			top, _ := items[0].(map[string]any)
+			if top["ref"] != "concepts/pub.md" || top["anchor"] != "sec-dec" {
+				c.Fatalf("unexpected top hit: %+v", top)
+			}
+		})
+
+		c.Step("View with search: exclude uses scan fallback and blocks live exclude_attrs", func() {
+			doc := mustJSON(c, runBF(c, "", "", nil, "query", "alpha", "--brain", dir, "--view", "pub", "--json").stdout)
+			if doc["engine"] != "scan" || doc["total"] != float64(1) {
+				c.Fatalf("expected scan hit in view pub: %+v", doc)
+			}
+			bad := runBF(c, "", "", nil, "query", "alpha", "--brain", dir, "--view", "exportable")
+			if bad.code != 2 {
+				c.Fatalf("expected exit 2 on live exclude_attrs view: code=%d out=%q err=%q", bad.code, bad.stdout, bad.stderr)
+			}
+		})
+
+		c.Step("Batch read --budget strictly caps total stdout bytes", func() {
+			res := runBF(c, "", "", nil, "read", "concepts/pub.md", "concepts/welcome.md", "--brain", dir, "--budget", "256")
+			if res.code != 0 || len(res.stdout) > 256 {
+				c.Fatalf("budget overflowed: code=%d len=%d out=%q", res.code, len(res.stdout), res.stdout)
+			}
+		})
+
+		c.Step("View export scrubs private notes/sections and omits search: exclude", func() {
+			dest := filepath.Join(c.TempDir(), "export")
+			exp := runBF(c, "", "", nil, "view", "export", "exportable", dest, "--brain", dir)
+			if exp.code != 0 {
+				c.Fatalf("view export failed: %s %s", exp.stdout, exp.stderr)
+			}
+			if _, err := os.Lstat(filepath.Join(dest, "concepts/priv.md")); !os.IsNotExist(err) {
+				c.Fatal("private note leaked into exported view")
+			}
+			pubRaw, _ := os.ReadFile(filepath.Join(dest, "concepts/pub.md"))
+			if strings.Contains(string(pubRaw), "Hidden detail") {
+				c.Fatalf("private section leaked: %s", pubRaw)
+			}
+			yamlRaw, _ := os.ReadFile(filepath.Join(dest, "bf.yaml"))
+			if strings.Contains(string(yamlRaw), "exclude") {
+				c.Fatalf("exported bf.yaml retained search: exclude: %s", yamlRaw)
+			}
+			st := runBF(c, "", "", nil, "status", "--brain", dir, "--check", "--json")
+			if st.code != 0 {
+				c.Fatalf("status --check failed after view export: code=%d out=%q err=%q", st.code, st.stdout, st.stderr)
+			}
+		})
+	})
+}

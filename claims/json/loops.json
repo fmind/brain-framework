@@ -1,0 +1,54 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run job, skipper (exit 10), and deferrer (exit 75)"
+            },
+            {
+              "status": "passed",
+              "title": "Verify pause, resume, state show, state reset, and state prune"
+            },
+            {
+              "status": "passed",
+              "title": "Verify bf run --due dispatches matching event-triggered loops"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LOOP-LIFECYCLE",
+      "id_explicit": true,
+      "qualname": "TestClaimLoopsExecutionStateAndLogs",
+      "section": null,
+      "source": {
+        "path": "claim_loops_test.go"
+      },
+      "status": "implemented",
+      "summary": "Loops run with per-loop locks and nested state files under .bf/state/loops/<name>.json, redact stderr secrets, and keep skipped/deferred exits out of --errors.",
+      "tags": [
+        "loops",
+        "security"
+      ],
+      "title": "bf run persists nested loop state, redacts secrets, and excludes exit 10/75 from bf logs --errors"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "Nested .bf/state/loops/<name>.json state, isolated execution, exit 10/75 handling, pause/resume/reset/prune, and log filtering.",
+  "schema_version": 1,
+  "slug": "loops",
+  "title": "Loops & State"
+}

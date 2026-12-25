@@ -1,0 +1,532 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/urfave/cli/v3"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/index"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/render"
+	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+func (e *runtimeEnv) cmdRun() *cli.Command {
+	return &cli.Command{
+		Name:      "run",
+		Category:  "Loops",
+		Usage:     "Run one or more cycle loops",
+		ArgsUsage: "[LOOP...] [-- EXTRA_ARGS...]",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "group", Usage: "run all enabled loops in group"},
+			&cli.BoolFlag{Name: "due", Usage: "run enabled loops whose schedule or events are due"},
+			&cli.BoolFlag{Name: "failed", Usage: "retry enabled failed loops"},
+			&cli.BoolFlag{Name: "all", Usage: "run all enabled cycle loops"},
+			&cli.BoolFlag{Name: "dry-run", Usage: "preview selected loops without executing"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := runtime.RunLoops(ctx, store, cfg, runtime.RunOptions{
+				Loops:     cmd.Args().Slice(),
+				Group:     cmd.String("group"),
+				Due:       cmd.Bool("due"),
+				Failed:    cmd.Bool("failed"),
+				All:       cmd.Bool("all"),
+				DryRun:    cmd.Bool("dry-run"),
+				ExtraArgs: e.passthrough,
+				Version:   e.version,
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				err = e.writeJSON(res)
+			} else {
+				err = e.writeText(render.FormatRun(res, e.colorProfile(cmd)))
+			}
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				return exitCodeError{code: model.ExitFail}
+			}
+			return nil
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdWatch() *cli.Command {
+	return &cli.Command{
+		Name:     "watch",
+		Category: "Loops",
+		Usage:    "Continuously supervise notes, events, schedules, and daemons",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "no-tui", Usage: "stream plain text snapshots instead of launching the TUI"},
+			&cli.BoolFlag{Name: "jsonl", Usage: "stream JSONL snapshots"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			return e.runWatchCommand(ctx, cmd)
+		},
+	}
+}
+
+func (e *runtimeEnv) runWatchCommand(ctx context.Context, cmd *cli.Command) error {
+	mode, err := resolveWatchMode(cmd.Bool("json"), cmd.Bool("jsonl"), cmd.Bool("no-tui"), e.isTTY())
+	if err != nil {
+		return err
+	}
+	store, cfg, _, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+
+	if mode == "ansi" {
+		return e.runWatchANSI(ctx, cmd, store, cfg)
+	}
+	code, err := runtime.Watch(ctx, store, cfg, runtime.WatchOptions{
+		Version: e.version,
+		OnSnapshot: func(s runtime.WatchSnapshot) {
+			_ = render.FormatWatchSnapshot(e.stdout, mode, s)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return exitCodeError{code: code}
+	}
+	return nil
+}
+
+func resolveWatchMode(jsonFlag, jsonlFlag, noTUI, isTTY bool) (string, error) {
+	if jsonFlag {
+		return "", model.NewUsageError("bf watch streams snapshots; use --jsonl instead of --json")
+	}
+	if jsonlFlag {
+		return "jsonl", nil
+	}
+	if noTUI || !isTTY {
+		return "text", nil
+	}
+	return "ansi", nil
+}
+
+func (e *runtimeEnv) runWatchANSI(ctx context.Context, cmd *cli.Command, store *fsx.Store, cfg *config.Config) error {
+	prof := e.colorProfile(cmd)
+	code, err := runtime.Watch(ctx, store, cfg, runtime.WatchOptions{
+		Version: e.version,
+		OnSnapshot: func(s runtime.WatchSnapshot) {
+			st, _ := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Now: s.Time, InsideBrain: true})
+			_ = e.writeText("\x1b[H\x1b[2J" + render.FormatWatchANSI(s, st, prof))
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return exitCodeError{code: code}
+	}
+	return nil
+}
+
+func (e *runtimeEnv) cmdPause() *cli.Command {
+	return &cli.Command{
+		Name:      "pause",
+		Category:  "Loops",
+		Usage:     "Pause one or more loops indefinitely or for a duration",
+		ArgsUsage: "[LOOP...]",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "for", Usage: "pause duration (e.g. 2h, 1d)"},
+			&cli.BoolFlag{Name: "all", Usage: "pause all declared loops"},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			targets, err := resolveLoopTargets(cfg, cmd.Args().Slice(), cmd.Bool("all"), "bf pause")
+			if err != nil {
+				return err
+			}
+			var until time.Time
+			if durStr := strings.TrimSpace(cmd.String("for")); durStr != "" {
+				d, derr := model.ParseDuration(durStr, "--for", false)
+				if derr != nil {
+					return model.NewUsageError(derr.Error())
+				}
+				until = time.Now().UTC().Add(d)
+			}
+			if err := state.PauseLoops(store, targets, until); err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				res := map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "paused": targets}
+				if !until.IsZero() {
+					res["paused_until"] = until.Format(time.RFC3339)
+				}
+				return e.writeJSON(res)
+			}
+			return e.writeText("paused: " + strings.Join(targets, ", ") + "\n")
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdResume() *cli.Command {
+	return &cli.Command{
+		Name:      "resume",
+		Category:  "Loops",
+		Usage:     "Resume one or more paused loops",
+		ArgsUsage: "[LOOP...]",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "all", Usage: "resume all declared loops"},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			targets, err := resolveLoopTargets(cfg, cmd.Args().Slice(), cmd.Bool("all"), "bf resume")
+			if err != nil {
+				return err
+			}
+			if err := state.ResumeLoops(store, targets); err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "resumed": targets})
+			}
+			return e.writeText("resumed: " + strings.Join(targets, ", ") + "\n")
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdEmit() *cli.Command {
+	return &cli.Command{
+		Name:      "emit",
+		Category:  "State & Events",
+		Usage:     "Append an event to .bf/state/events.jsonl",
+		ArgsUsage: "KIND",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "source", Value: "bf", Usage: "event source name"},
+			&cli.StringFlag{Name: "data", Usage: "JSON object payload"},
+			&cli.BoolFlag{Name: "dedupe", Value: true, Usage: "deduplicate by (source, kind, data.id)"},
+			&cli.BoolFlag{Name: "dry-run", Usage: "validate and preview event without appending"},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() != 1 {
+				return model.NewUsageError("bf emit requires exactly one KIND argument")
+			}
+			kind := cmd.Args().First()
+			data := map[string]any{}
+			if raw := strings.TrimSpace(cmd.String("data")); raw != "" {
+				obj, err := model.DecodeJSONObjectStrict([]byte(raw), "--data", true)
+				if err != nil {
+					return model.NewUsageError(err.Error())
+				}
+				data = obj
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			bus := state.NewEventBus(store)
+			evs, deduped, err := bus.EmitBatch(cmd.String("source"), []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{
+				Dedupe:         cmd.Bool("dedupe"),
+				DryRun:         cmd.Bool("dry-run"),
+				ReturnExisting: true,
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				res := map[string]any{
+					"ok":      true,
+					"brain":   cfg.Name,
+					"root":    store.RootPath(),
+					"deduped": deduped,
+					"dry_run": cmd.Bool("dry-run"),
+				}
+				if len(evs) > 0 {
+					res["event"] = evs[0]
+				}
+				return e.writeJSON(res)
+			}
+			return e.writeText(fmt.Sprintf("emitted %s (deduped=%v)\n", render.SanitizeLine(kind), deduped))
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdEvents() *cli.Command {
+	return &cli.Command{
+		Name:     "events",
+		Category: "State & Events",
+		Usage:    "Inspect events from .bf/state/events.jsonl",
+		Flags: []cli.Flag{
+			&cli.IntFlag{Name: "since", Usage: "only events with seq > N"},
+			&cli.StringFlag{Name: "kind", Usage: "filter by event kind"},
+			&cli.StringFlag{Name: "source", Usage: "filter by event source"},
+			&cli.StringSliceFlag{Name: "exclude-kind", Usage: "hide specific event kinds"},
+			&cli.BoolFlag{Name: "include-internal", Usage: "include internal notes.built events"},
+			&cli.IntFlag{Name: "limit", Aliases: []string{"n"}, Value: 20, Usage: "maximum events"},
+			&cli.BoolFlag{Name: "all", Usage: "return all matching events"},
+			&cli.BoolFlag{Name: "jsonl", Usage: "stream matching events as JSONL"},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Bool("json") && cmd.Bool("jsonl") {
+				return model.NewUsageError("--json and --jsonl are mutually exclusive")
+			}
+			if err := rejectLimitWithAll(cmd); err != nil {
+				return err
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := state.ListEvents(store, cfg.Name, state.ListEventsOptions{
+				HasSince:        cmd.IsSet("since"),
+				Since:           cmd.Int("since"),
+				Kind:            cmd.String("kind"),
+				Source:          cmd.String("source"),
+				ExcludeKinds:    cmd.StringSlice("exclude-kind"),
+				IncludeInternal: cmd.Bool("include-internal"),
+				Limit:           cmd.Int("limit"),
+				All:             cmd.Bool("all"),
+			})
+			if err != nil {
+				return err
+			}
+			res.Root = store.RootPath()
+			if cmd.Bool("jsonl") {
+				for _, ev := range res.Items {
+					if err := e.writeJSONL(ev); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if cmd.Bool("json") {
+				return e.writeJSON(res)
+			}
+			return e.writeText(render.FormatEvents(res))
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdLogs() *cli.Command {
+	return &cli.Command{
+		Name:      "logs",
+		Category:  "State & Events",
+		Usage:     "Inspect structured loop logs from logs/*.jsonl",
+		ArgsUsage: "[LOOP]",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "errors", Usage: "show only real errors (excludes exit 10/75)"},
+			&cli.StringFlag{Name: "run", Usage: "filter by run ID"},
+			&cli.StringFlag{Name: "since", Usage: "duration or ISO timestamp cutoff"},
+			&cli.IntFlag{Name: "limit", Aliases: []string{"n"}, Value: 20, Usage: "maximum log entries"},
+			&cli.BoolFlag{Name: "all", Usage: "return all matching log entries"},
+			&cli.BoolFlag{Name: "jsonl", Usage: "stream matching log entries as JSONL"},
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Bool("json") && cmd.Bool("jsonl") {
+				return model.NewUsageError("--json and --jsonl are mutually exclusive")
+			}
+			if err := rejectLimitWithAll(cmd); err != nil {
+				return err
+			}
+			if cmd.Args().Len() > 1 {
+				return model.NewUsageError("bf logs accepts at most one LOOP argument")
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{
+				Loop:       cmd.Args().First(),
+				ErrorsOnly: cmd.Bool("errors"),
+				RunID:      cmd.String("run"),
+				Since:      cmd.String("since"),
+				Limit:      cmd.Int("limit"),
+				All:        cmd.Bool("all"),
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("jsonl") {
+				for _, item := range res.Items {
+					if err := e.writeJSONL(item); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if cmd.Bool("json") {
+				return e.writeJSON(res)
+			}
+			return e.writeText(render.FormatLogs(res))
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdState() *cli.Command {
+	return &cli.Command{
+		Name:     "state",
+		Category: "State & Events",
+		Usage:    "Inspect, reset, or prune private loop state",
+		Commands: []*cli.Command{
+			{
+				Name:      "show",
+				Usage:     "Show resolved loop config and state for LOOP",
+				ArgsUsage: "LOOP",
+				Action:    func(_ context.Context, cmd *cli.Command) error { return e.runStateShow(cmd) },
+			},
+			{
+				Name:      "reset",
+				Usage:     "Reset loop state or clear only error counters",
+				ArgsUsage: "[LOOP...]",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "errors", Usage: "clear only errors/backoff/dead-letter counters"},
+					&cli.BoolFlag{Name: "all", Usage: "reset all declared loops"},
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error { return e.runStateReset(cmd) },
+			},
+			{
+				Name:  "prune",
+				Usage: "Remove orphaned loop states, dirs, logs, and unlocked lock files",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "dry-run", Usage: "report orphans without deleting"},
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error { return e.runStatePrune(cmd) },
+			},
+		},
+	}
+}
+
+func (e *runtimeEnv) runStateShow(cmd *cli.Command) error {
+	if cmd.Args().Len() != 1 {
+		return model.NewUsageError("bf state show requires exactly one LOOP argument")
+	}
+	store, cfg, _, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	name := cmd.Args().First()
+	spec, ok := cfg.Loops[name]
+	if !ok {
+		return model.NewUsageError(fmt.Sprintf("unknown loop %q in bf.yaml", name))
+	}
+	st, err := state.LoadLoopState(store, name, -1, false)
+	if err != nil {
+		return err
+	}
+	if cmd.Bool("json") {
+		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "loop": spec, "state": st})
+	}
+	return e.writeText(render.FormatStateShow(spec, st))
+}
+
+func (e *runtimeEnv) runStateReset(cmd *cli.Command) error {
+	store, cfg, _, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	targets, err := resolveLoopTargets(cfg, cmd.Args().Slice(), cmd.Bool("all"), "bf state reset")
+	if err != nil {
+		return err
+	}
+	if err := state.ResetLoops(store, targets, cmd.Bool("errors")); err != nil {
+		return err
+	}
+	if cmd.Bool("json") {
+		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "reset": targets, "errors_only": cmd.Bool("errors")})
+	}
+	mode := "reset"
+	if cmd.Bool("errors") {
+		mode = "cleared errors"
+	}
+	return e.writeText(fmt.Sprintf("%s: %s\n", mode, strings.Join(targets, ", ")))
+}
+
+func (e *runtimeEnv) runStatePrune(cmd *cli.Command) error {
+	store, cfg, _, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	knownLoops := make(map[string]bool, len(cfg.Loops))
+	for n := range cfg.Loops {
+		knownLoops[n] = true
+	}
+	knownSources := make(map[string]bool, len(cfg.Sources))
+	for s := range cfg.Sources {
+		knownSources[s] = true
+	}
+	for n, lp := range cfg.Loops {
+		if lp.Ingest != nil {
+			knownSources[n] = true
+		}
+	}
+	buckets, berr := index.DiscoverBuckets(store, cfg.SearchExcl)
+	if berr != nil {
+		return berr
+	}
+	for _, b := range buckets {
+		if b.Source != "_notes" {
+			knownSources[b.Source] = true
+		}
+	}
+	knownViews := make(map[string]bool, len(cfg.Views))
+	for v := range cfg.Views {
+		knownViews[v] = true
+	}
+	pruned, err := state.PruneOrphans(store, knownLoops, knownSources, knownViews, cmd.Bool("dry-run"))
+	if err != nil {
+		return err
+	}
+	if cmd.Bool("json") {
+		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "dry_run": cmd.Bool("dry-run"), "pruned": pruned})
+	}
+	label := "pruned"
+	if cmd.Bool("dry-run") {
+		label = "would prune"
+	}
+	return e.writeText(fmt.Sprintf("%s: total=%d states=%d dirs=%d locks=%d logs=%d\n",
+		label, pruned.Total(), len(pruned.States), len(pruned.Dirs), len(pruned.Locks), len(pruned.Logs)))
+}
+
+func resolveLoopTargets(cfg *config.Config, args []string, all bool, cmdName string) ([]string, error) {
+	if all && len(args) > 0 {
+		return nil, model.NewUsageError(cmdName + ": --all cannot be combined with loop names")
+	}
+	if all {
+		out := make([]string, 0, len(cfg.Loops))
+		for n := range cfg.Loops {
+			out = append(out, n)
+		}
+		slices.Sort(out)
+		return out, nil
+	}
+	if len(args) == 0 {
+		return nil, model.NewUsageError(cmdName + " requires at least one loop name or --all")
+	}
+	return runtime.ExpandLoopPatterns(cfg, args)
+}

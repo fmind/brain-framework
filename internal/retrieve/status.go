@@ -1,0 +1,446 @@
+package retrieve
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/index"
+	"github.com/fmind/brain-framework/v41/internal/markdown"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+// ReasonOrder defines the canonical attention reason precedence.
+var ReasonOrder = []string{"failed", "crashed", "dead_lettered", "events_missed", "degraded", "overdue"}
+
+// StatusOptions configures bf status.
+type StatusOptions struct {
+	Loops       bool
+	FailedOnly  bool
+	Group       string
+	Pool        string
+	Verbose     bool
+	Check       bool
+	View        *config.ViewSpec
+	InsideBrain bool
+	Now         time.Time
+}
+
+// SourceCount reports indexed/counted record totals for one source.
+type SourceCount struct {
+	Source  string `json:"source"`
+	Records int    `json:"records"`
+}
+
+// LoopStatusRow summarizes one loop for bf status --loops / attention.
+type LoopStatusRow struct {
+	Name                string         `json:"name"`
+	Group               string         `json:"group,omitempty"`
+	Pool                string         `json:"pool,omitempty"`
+	Mode                string         `json:"mode"`
+	Enabled             bool           `json:"enabled"`
+	Paused              bool           `json:"paused,omitzero"`
+	PausedUntil         string         `json:"paused_until,omitempty"`
+	Status              string         `json:"status"`
+	Reasons             []string       `json:"reasons,omitempty"`
+	ConsecutiveFailures int            `json:"consecutive_failures,omitzero"`
+	DeadLettered        int            `json:"dead_lettered,omitzero"`
+	EventsMissed        int            `json:"events_missed,omitzero"`
+	FirstFailedAt       string         `json:"first_failed_at,omitempty"`
+	BackoffUntil        string         `json:"backoff_until,omitempty"`
+	LastStart           string         `json:"last_start,omitempty"`
+	LastEnd             string         `json:"last_end,omitempty"`
+	LastSuccess         string         `json:"last_success,omitempty"`
+	DurationMs          int            `json:"duration_ms,omitzero"`
+	Runs                int            `json:"runs,omitzero"`
+	Error               string         `json:"error,omitempty"`
+	Trigger             string         `json:"trigger,omitempty"`
+	LastRun             map[string]any `json:"last_run,omitempty"`
+}
+
+// StatusResult is the top-level bf status JSON envelope.
+type StatusResult struct {
+	OK           bool            `json:"ok"`
+	Brain        string          `json:"brain"`
+	Root         string          `json:"root"`
+	InsideBrain  bool            `json:"inside_brain,omitzero"`
+	WatchRunning bool            `json:"watch_running,omitzero"`
+	View         string          `json:"view,omitempty"`
+	Notes        int             `json:"notes"`
+	Records      int             `json:"records"`
+	Sources      []SourceCount   `json:"sources"`
+	UnbuiltNotes []string        `json:"unbuilt_notes,omitempty"`
+	IndexStale   bool            `json:"index_stale,omitzero"`
+	IndexWarning string          `json:"index_warning,omitempty"`
+	EventsSeq    int             `json:"events_seq,omitzero"`
+	FirstSeq     int             `json:"first_seq,omitzero"`
+	Attention    []LoopStatusRow `json:"attention,omitempty"`
+	Loops        []LoopStatusRow `json:"loops,omitempty"`
+	Orphans      state.OrphanSet `json:"orphans"`
+	Problems     []string        `json:"problems,omitempty"`
+}
+
+// Status computes a strictly read-only summary of brain health, index freshness,
+// watcher liveness, orphans, and loop attention.
+func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts StatusOptions) (StatusResult, error) {
+	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+		return StatusResult{}, err
+	}
+	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Pool != "") {
+		return StatusResult{}, model.NewUsageError("--loops, --failed, and --pool cannot be combined with --view")
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	unbuilt, _ := records.UnbuiltNoteRefs(store)
+	if opts.View != nil {
+		unbuilt = filterUnbuiltForView(unbuilt, opts.View)
+	}
+	rdr := index.OpenReader(ctx, store)
+	defer func() { _ = rdr.Close() }()
+	fresh, _ := rdr.IsFresh(cfg.SearchExcl, nil)
+	indexStale := !rdr.Available() || !fresh
+
+	notesCount, recCount, srcCounts := countCorpus(ctx, store, cfg, rdr, fresh, opts.View)
+	var firstSeq, latestSeq int
+	watchRunning := false
+	if opts.View == nil {
+		firstSeq, latestSeq = state.EventBounds(store)
+		watchRunning, _ = fsx.IsLockHeld(store.Root(), runtime.WatchLockRel)
+	}
+
+	res := StatusResult{
+		OK:           true,
+		Brain:        cfg.Name,
+		Root:         store.RootPath(),
+		InsideBrain:  opts.InsideBrain,
+		WatchRunning: watchRunning,
+		Notes:        notesCount,
+		Records:      recCount,
+		Sources:      srcCounts,
+		UnbuiltNotes: unbuilt,
+		IndexStale:   indexStale,
+		IndexWarning: rdr.Warning(),
+		EventsSeq:    latestSeq,
+		FirstSeq:     firstSeq,
+	}
+	if opts.View != nil {
+		res.View = opts.View.Name
+	}
+
+	if opts.View == nil {
+		knownLoops := make(map[string]bool, len(cfg.Loops))
+		for name := range cfg.Loops {
+			knownLoops[name] = true
+		}
+		knownViews := make(map[string]bool, len(cfg.Views))
+		for name := range cfg.Views {
+			knownViews[name] = true
+		}
+		knownSources := knownMemorySources(store, cfg, nil)
+		res.Orphans = state.ListOrphans(store, knownLoops, knownSources, knownViews)
+
+		attention, loops, probs := inspectLoops(store, cfg, opts, firstSeq, now)
+		legacyStates, legacyLock := state.DetectLegacyV40Artifacts(store, knownLoops)
+		if legacyLock {
+			probs = append(probs, "legacy v40 bf watch supervisor is holding .bf/watch.lock")
+		}
+		if len(legacyStates) > 0 {
+			probs = append(probs, fmt.Sprintf("unmigrated v40 loop state detected (%d file(s): %s)", len(legacyStates), strings.Join(legacyStates[:min(5, len(legacyStates))], ", ")))
+		}
+		res.Attention = attention
+		if opts.Loops || opts.Verbose || opts.FailedOnly || opts.Pool != "" || opts.Group != "" {
+			res.Loops = loops
+		}
+		res.Problems = probs
+	}
+
+	if opts.Check {
+		res.OK = len(res.Attention) == 0 && len(res.UnbuiltNotes) == 0 && !res.IndexStale &&
+			len(res.Problems) == 0 && res.Orphans.Total() == 0
+	}
+	return res, nil
+}
+
+func countCorpus(ctx context.Context, store *fsx.Store, cfg *config.Config, rdr *index.Reader, fresh bool, view *config.ViewSpec) (notesCount, recCount int, srcCounts []SourceCount) {
+	if view == nil && rdr.Available() && fresh {
+		if counts, err := rdr.SourceCounts(ctx); err == nil {
+			for src, cnt := range counts {
+				if src == "_notes" {
+					notesCount = cnt
+				} else {
+					recCount += cnt
+					srcCounts = append(srcCounts, SourceCount{Source: src, Records: cnt})
+				}
+			}
+			slices.SortFunc(srcCounts, func(a, b SourceCount) int {
+				return strings.Compare(a.Source, b.Source)
+			})
+			return notesCount, recCount, srcCounts
+		}
+	}
+	notesCount = countAuthoredNotesForView(store, view)
+	buckets, err := index.DiscoverBuckets(store, cfg.SearchExcl)
+	if err != nil {
+		return notesCount, recCount, srcCounts
+	}
+	for _, b := range buckets {
+		if b.Source == "_notes" || (view != nil && !view.AllowsSource(b.Source)) {
+			continue
+		}
+		cnt := countJSONLLines(store, b.Rel)
+		recCount += cnt
+		srcCounts = append(srcCounts, SourceCount{Source: b.Source, Records: cnt})
+	}
+	slices.SortFunc(srcCounts, func(a, b SourceCount) int {
+		return strings.Compare(a.Source, b.Source)
+	})
+	return notesCount, recCount, srcCounts
+}
+
+func countAuthoredNotesForView(store *fsx.Store, view *config.ViewSpec) int {
+	notes, err := markdown.AuthoredNotes(store)
+	if err != nil {
+		return 0
+	}
+	if view == nil {
+		return len(notes)
+	}
+	n := 0
+	for _, ref := range notes {
+		if view.AllowsNote(ref) {
+			n++
+		}
+	}
+	return n
+}
+
+func countJSONLLines(store *fsx.Store, rel string) int {
+	f, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	n := 0
+	_ = fsx.ScanJSONLLines(f, model.MaxFile, func(_ int64, line []byte) error {
+		if len(bytes.TrimSpace(line)) > 0 {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+func inspectLoops(store *fsx.Store, cfg *config.Config, opts StatusOptions, firstSeq int, now time.Time) (attention, loops []LoopStatusRow, problems []string) {
+	names := make([]string, 0, len(cfg.Loops))
+	for name, lp := range cfg.Loops {
+		if opts.Group != "" && lp.Group != opts.Group {
+			continue
+		}
+		if opts.Pool != "" && lp.Pool != opts.Pool {
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		lp := cfg.Loops[name]
+		row, prob := inspectOneLoop(store, name, lp, cfg.Location, firstSeq, now)
+		if prob != "" {
+			problems = append(problems, prob)
+		}
+		if len(row.Reasons) > 0 {
+			attention = append(attention, row)
+		}
+		if opts.FailedOnly && len(row.Reasons) == 0 {
+			continue
+		}
+		loops = append(loops, row)
+	}
+	return attention, loops, problems
+}
+
+func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time.Location, firstSeq int, now time.Time) (LoopStatusRow, string) {
+	st, err := state.ReadLoopState(store, name)
+	prob := ""
+	if err != nil {
+		prob = fmt.Sprintf("loop %s state error: %v", name, err)
+		st = &state.LoopState{Name: name, Status: "failed", ConsecutiveFailures: 1, Error: err.Error()}
+	}
+	hasState := st != nil
+	if st == nil {
+		st = state.DefaultLoopState(name, 0)
+	}
+	pausedNow := st.IsPaused(now)
+	crashed := false
+	if st.Status == "running" {
+		if held, _ := fsx.IsLockHeld(store.Root(), state.LoopLockRel(name)); !held {
+			crashed = true
+		}
+	}
+	liveMissed := 0
+	if lp.Enabled && lp.HasEvents() && hasState && firstSeq > 1 && st.EventSeq < firstSeq-1 {
+		liveMissed = (firstSeq - 1) - st.EventSeq
+	}
+	evMissed := 0
+	if lp.HasEvents() {
+		evMissed = st.PendingEventsMissed + liveMissed
+	}
+	degraded, _ := st.LastRun["incomplete"].(bool)
+	overdue := !pausedNow && (runtime.IsScheduleOverdue(lp, st, now, loc) || runtime.IsDeferredOverdue(lp, st, now))
+	var reasons []string
+	if lp.Enabled && !pausedNow {
+		reasons = computeReasons(st.Status, st.ConsecutiveFailures, st.DeadLettered, evMissed, crashed, degraded, overdue)
+	}
+	errMsg := st.Error
+	if errMsg == "" && st.Status == "failed" {
+		errMsg = logErrorFallback(store, name)
+	}
+	backoffUntil := computeBackoffUntil(lp, st, pausedNow, now)
+	row := LoopStatusRow{
+		Name:                name,
+		Group:               lp.Group,
+		Pool:                lp.Pool,
+		Mode:                lp.Mode,
+		Enabled:             lp.Enabled,
+		Paused:              pausedNow,
+		PausedUntil:         st.PausedUntil,
+		Status:              st.Status,
+		Reasons:             reasons,
+		ConsecutiveFailures: st.ConsecutiveFailures,
+		DeadLettered:        st.DeadLettered,
+		EventsMissed:        evMissed,
+		FirstFailedAt:       st.FirstFailedAt,
+		BackoffUntil:        backoffUntil,
+		LastStart:           st.LastStart,
+		LastEnd:             st.LastEnd,
+		LastSuccess:         st.LastSuccess,
+		DurationMs:          st.DurationMs,
+		Runs:                st.Runs,
+		Error:               errMsg,
+		Trigger:             loopTriggerLabel(lp),
+		LastRun:             st.LastRun,
+	}
+	if crashed {
+		row.Status = "crashed"
+		if row.Error == "" {
+			row.Error = "process exited unexpectedly (lock not held)"
+		}
+	}
+	return row, prob
+}
+
+func computeReasons(status string, consec, deadLettered, evMissed int, crashed, degraded, overdue bool) []string {
+	flags := map[string]bool{
+		"failed":        status == "failed" || consec > 0,
+		"crashed":       crashed,
+		"dead_lettered": deadLettered > 0,
+		"events_missed": evMissed > 0,
+		"degraded":      degraded,
+		"overdue":       overdue,
+	}
+	var out []string
+	for _, r := range ReasonOrder {
+		if flags[r] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func computeBackoffUntil(lp config.LoopSpec, st *state.LoopState, pausedNow bool, now time.Time) string {
+	if !lp.Enabled || pausedNow || lp.Mode == "daemon" {
+		return ""
+	}
+	capDur := runtime.BackoffCap(lp)
+	schedRem := runtime.BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, capDur, now)
+	evRem := runtime.BackoffRemaining(st.LastEventEnd, st.EventFailures, capDur, now)
+	rem := max(schedRem, evRem)
+	if rem <= 0 {
+		return ""
+	}
+	return now.Add(rem).UTC().Format(time.RFC3339)
+}
+
+func logErrorFallback(store *fsx.Store, name string) string {
+	f, _, err := fsx.OpenRegularNoFollow(store.Root(), state.LogRel(name), true)
+	if err != nil {
+		return "last run failed"
+	}
+	defer func() { _ = f.Close() }()
+	_, tail, err := fsx.TailBytes(f, 65536)
+	if err != nil {
+		return "last run failed"
+	}
+	lines := bytes.Split(tail, []byte{'\n'})
+	for _, raw := range slices.Backward(lines) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			continue
+		}
+		obj, err := model.DecodeJSONObjectStrict(trimmed, state.LogRel(name), false)
+		if err != nil {
+			break
+		}
+		if s := model.StringField(obj, "error"); s != "" {
+			return model.NewRedactor(nil).Redact(s)
+		}
+		if s := model.StringField(obj, "stderr"); s != "" {
+			return model.NewRedactor(nil).Redact(s)
+		}
+		if ec, ok := obj["exit_code"].(int64); ok && ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred {
+			return fmt.Sprintf("exit code %d", ec)
+		}
+		break
+	}
+	return "last run failed"
+}
+
+func loopTriggerLabel(lp config.LoopSpec) string {
+	if lp.Mode == "daemon" {
+		if lp.Emit != "" {
+			return "daemon (" + lp.Emit + ")"
+		}
+		return "daemon"
+	}
+	var parts []string
+	if len(lp.Schedules) == 1 {
+		sc := lp.Schedules[0]
+		if sc.Every > 0 {
+			parts = append(parts, "every "+sc.Every.String())
+		} else {
+			parts = append(parts, "cron "+sc.Cron)
+		}
+	} else if len(lp.Schedules) > 1 {
+		parts = append(parts, fmt.Sprintf("%d schedules", len(lp.Schedules)))
+	}
+	if len(lp.Events) == 1 {
+		ev := lp.Events[0]
+		lbl := ev.Kind
+		if lbl == "" {
+			lbl = ev.Source
+		}
+		if lbl == "" {
+			lbl = "event"
+		}
+		parts = append(parts, "on "+lbl)
+	} else if len(lp.Events) > 1 {
+		parts = append(parts, fmt.Sprintf("on %d events", len(lp.Events)))
+	}
+	if len(parts) == 0 {
+		return "manual"
+	}
+	return strings.Join(parts, " · ")
+}

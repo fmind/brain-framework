@@ -1,8 +1,39 @@
 {
   "$defs": {
+    "SourceName": {
+      "not": {
+        "enum": [
+          "actions",
+          "agents",
+          "bf",
+          "clients",
+          "concepts",
+          "evals",
+          "http",
+          "https",
+          "logs",
+          "mailto",
+          "memories",
+          "notes",
+          "projects",
+          "prompts",
+          "record",
+          "routines",
+          "schemas",
+          "sensors",
+          "urn"
+        ]
+      },
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "type": "string"
+    },
     "Argv": {
       "description": "Literal argv without a shell (supports {{brain}}, {{loop}}, {{state}}, {{start}}, {{end}}).",
-      "items": { "maxLength": 4096, "minLength": 1, "type": "string" },
+      "items": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
       "maxItems": 64,
       "minItems": 1,
       "title": "Argv",
@@ -28,37 +59,71 @@
         "where": {
           "additionalProperties": {
             "anyOf": [
-              { "type": ["string", "number", "integer", "boolean", "null"] },
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "integer",
+                  "boolean",
+                  "null"
+                ]
+              },
               {
                 "additionalProperties": false,
                 "properties": {
                   "in": {
-                    "items": { "type": ["string", "number", "integer", "boolean", "null"] },
+                    "items": {
+                      "type": [
+                        "string",
+                        "number",
+                        "integer",
+                        "boolean",
+                        "null"
+                      ]
+                    },
                     "maxItems": 64,
                     "minItems": 1,
                     "type": "array"
                   }
                 },
-                "required": ["in"],
+                "required": [
+                  "in"
+                ],
                 "type": "object"
               },
               {
                 "additionalProperties": false,
-                "properties": { "exists": { "type": "boolean" } },
-                "required": ["exists"],
+                "properties": {
+                  "exists": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "exists"
+                ],
                 "type": "object"
               },
               {
                 "additionalProperties": false,
-                "properties": { "prefix": { "maxLength": 512, "minLength": 1, "type": "string" } },
-                "required": ["prefix"],
+                "properties": {
+                  "prefix": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prefix"
+                ],
                 "type": "object"
               }
             ]
           },
           "description": "Declarative dot-path predicates evaluated against the event object.",
           "minProperties": 1,
-          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$" },
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+          },
           "type": "object"
         }
       },
@@ -90,13 +155,22 @@
         },
         "event": {
           "anyOf": [
-            { "maxLength": 128, "minLength": 1, "pattern": "^[a-z][a-z0-9._-]{0,127}$", "type": "string" },
-            { "$ref": "#/$defs/EventMatch" }
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EventMatch"
+            }
           ],
           "description": "Event kind string or matcher object."
         }
       },
-      "required": ["event"],
+      "required": [
+        "event"
+      ],
       "title": "EventTrigger",
       "type": "object"
     },
@@ -112,37 +186,64 @@
           "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
           "type": "string"
         },
-        "description": { "description": "Short description of this loop profile.", "maxLength": 512, "type": "string" },
+        "description": {
+          "description": "Short description of this loop profile.",
+          "maxLength": 512,
+          "type": "string"
+        },
         "env": {
-          "additionalProperties": { "maxLength": 4096, "type": "string" },
+          "additionalProperties": {
+            "maxLength": 4096,
+            "type": "string"
+          },
           "description": "Default environment variables merged under loop env:.",
-          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-          "type": ["object", "null"]
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "env_from": {
           "description": "Default host or .env variable names unioned with loop env_from:.",
-          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
           "maxItems": 128,
           "type": "array",
           "uniqueItems": true
         },
-        "gate": { "$ref": "#/$defs/Argv", "description": "Default pre-run filter command inherited by cycle loops." },
-        "gate_timeout": {
-          "description": "Default pre-run gate timeout (1s..1h, e.g. 60s).",
-          "maxLength": 32,
-          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
-          "type": "string"
-        },
         "home": {
           "description": "Default HOME/XDG isolation profile inherited by loops.",
-          "enum": ["inherit", "isolated"],
+          "enum": [
+            "inherit",
+            "isolated"
+          ],
           "type": "string"
         },
         "ingest": {
-          "anyOf": [{ "enum": ["upsert", "snapshot"], "type": "string" }, { "$ref": "#/$defs/Ingest" }],
+          "anyOf": [
+            {
+              "enum": [
+                "upsert",
+                "snapshot"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Ingest"
+            }
+          ],
           "description": "Default record ingestion setting inherited by cycle loops in this group (override with ingest: false)."
         },
-        "network": { "description": "Default network flag inherited by cycle loops.", "type": "boolean" },
+        "network": {
+          "description": "Default network flag inherited by cycle loops.",
+          "type": "boolean"
+        },
         "pool": {
           "description": "Default concurrency pool name declared under concurrency:.",
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
@@ -159,7 +260,19 @@
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
-        "window": { "$ref": "#/$defs/Window" }
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "run": {
+          "$ref": "#/$defs/Argv",
+          "description": "Default literal argv inherited by loops in this group."
+        },
+        "debounce": {
+          "description": "Default event trailing-edge coalesce window inherited by event triggers of cycle loops (1s..1h).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        }
       },
       "title": "Group",
       "type": "object"
@@ -172,41 +285,23 @@
         "mode": {
           "default": "upsert",
           "description": "Write mode: upsert or snapshot.",
-          "enum": ["upsert", "snapshot"],
+          "enum": [
+            "upsert",
+            "snapshot"
+          ],
           "type": "string"
         },
         "schema": {
-          "description": "Optional schemas/<schema>.json name (for year-partitioned sources).",
-          "not": {
-            "enum": [
-              "actions",
-              "agents",
-              "bf",
-              "clients",
-              "concepts",
-              "evals",
-              "http",
-              "https",
-              "logs",
-              "mailto",
-              "memories",
-              "notes",
-              "projects",
-              "prompts",
-              "record",
-              "routines",
-              "schemas",
-              "sensors",
-              "urn"
-            ]
-          },
-          "pattern": "^[a-z][a-z0-9-]{0,63}$",
-          "type": "string"
+          "$ref": "#/$defs/SourceName",
+          "description": "Optional schemas/<schema>.json name (for year-partitioned sources)."
         },
         "search": {
           "default": "include",
           "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
-          "enum": ["include", "exclude"],
+          "enum": [
+            "include",
+            "exclude"
+          ],
           "type": "string"
         }
       },
@@ -216,13 +311,35 @@
     "Loop": {
       "additionalProperties": false,
       "allOf": [
-        { "if": { "required": ["emit"], "type": "object" }, "then": { "not": { "required": ["ingest"] } } },
         {
-          "if": { "properties": { "mode": { "const": "daemon" } }, "required": ["mode"], "type": "object" },
+          "if": {
+            "required": [
+              "emit"
+            ],
+            "type": "object"
+          },
           "then": {
             "properties": {
-              "gate": false,
-              "gate_timeout": false,
+              "ingest": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "daemon"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
               "ingest": false,
               "network": false,
               "pool": false,
@@ -253,28 +370,30 @@
           "type": "boolean"
         },
         "env": {
-          "additionalProperties": { "maxLength": 4096, "type": "string" },
+          "additionalProperties": {
+            "maxLength": 4096,
+            "type": "string"
+          },
           "description": "Explicit loop environment variable values (empty string unsets inherited keys; blocks linker/interpreter hijack keys).",
-          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-          "type": ["object", "null"]
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "env_from": {
           "description": "Host or .env variable names explicitly allowed into this loop.",
-          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "type": "string" },
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
           "maxItems": 128,
           "type": "array",
           "uniqueItems": true
-        },
-        "gate": {
-          "anyOf": [{ "const": false }, { "$ref": "#/$defs/Argv" }],
-          "description": "Optional pre-run filter command (exit 10 skips run, exit 75 defers, exit 0 passes stdout to run stdin; false opts out of a group default)."
-        },
-        "gate_timeout": {
-          "default": "60s",
-          "description": "Max pre-run gate runtime as explicit duration (1s..1h, e.g. 60s).",
-          "maxLength": 32,
-          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
-          "type": "string"
         },
         "group": {
           "description": "Optional taxonomy label for grouping loops (e.g. sensor, routine, agent).",
@@ -284,21 +403,37 @@
         "home": {
           "default": "inherit",
           "description": "Process HOME/XDG profile: 'inherit' (default) or 'isolated' (.bf/state/<loop>/home/).",
-          "enum": ["inherit", "isolated"],
+          "enum": [
+            "inherit",
+            "isolated"
+          ],
           "type": "string"
         },
         "ingest": {
           "anyOf": [
-            { "const": false },
-            { "enum": ["upsert", "snapshot"], "type": "string" },
-            { "$ref": "#/$defs/Ingest" }
+            {
+              "const": false
+            },
+            {
+              "enum": [
+                "upsert",
+                "snapshot"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Ingest"
+            }
           ],
           "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?}|false to opt out of a group default)."
         },
         "mode": {
           "default": "cycle",
           "description": "Loop execution mode: 'cycle' (run to completion) or 'daemon' (long-running under bf watch).",
-          "enum": ["cycle", "daemon"],
+          "enum": [
+            "cycle",
+            "daemon"
+          ],
           "type": "string"
         },
         "network": {
@@ -311,7 +446,9 @@
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
         },
-        "run": { "$ref": "#/$defs/Argv" },
+        "run": {
+          "$ref": "#/$defs/Argv"
+        },
         "timeout": {
           "default": "5m",
           "description": "Max cycle runtime as explicit duration (1s..24h, e.g. 5m, 15m).",
@@ -328,29 +465,45 @@
           "anyOf": [
             {
               "anyOf": [
-                { "maxLength": 32, "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$", "type": "string" },
+                {
+                  "maxLength": 32,
+                  "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+                  "type": "string"
+                },
                 {
                   "maxLength": 128,
                   "minLength": 1,
                   "pattern": "^(?:@[A-Za-z]+|[^\\s]+(?:[ \\t]+[^\\s]+){4})$",
                   "type": "string"
                 },
-                { "$ref": "#/$defs/ScheduleTrigger" },
-                { "$ref": "#/$defs/EventTrigger" }
+                {
+                  "$ref": "#/$defs/ScheduleTrigger"
+                },
+                {
+                  "$ref": "#/$defs/EventTrigger"
+                }
               ]
             },
             {
               "items": {
                 "anyOf": [
-                  { "maxLength": 32, "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$", "type": "string" },
+                  {
+                    "maxLength": 32,
+                    "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+                    "type": "string"
+                  },
                   {
                     "maxLength": 128,
                     "minLength": 1,
                     "pattern": "^(?:@[A-Za-z]+|[^\\s]+(?:[ \\t]+[^\\s]+){4})$",
                     "type": "string"
                   },
-                  { "$ref": "#/$defs/ScheduleTrigger" },
-                  { "$ref": "#/$defs/EventTrigger" }
+                  {
+                    "$ref": "#/$defs/ScheduleTrigger"
+                  },
+                  {
+                    "$ref": "#/$defs/EventTrigger"
+                  }
                 ]
               },
               "maxItems": 32,
@@ -360,7 +513,9 @@
           ],
           "description": "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?, max_delay?, active_hours?}, {event, debounce?, active_hours?}, list, or omit for manual."
         },
-        "window": { "$ref": "#/$defs/Window" }
+        "window": {
+          "$ref": "#/$defs/Window"
+        }
       },
       "title": "Loop",
       "type": "object"
@@ -368,7 +523,21 @@
     "ScheduleTrigger": {
       "additionalProperties": false,
       "description": "Interval or cron trigger with optional window overrides, cron misfire max_delay, and active_hours.",
-      "oneOf": [{ "required": ["every"] }, { "required": ["cron"] }],
+      "oneOf": [
+        {
+          "properties": {
+            "max_delay": false
+          },
+          "required": [
+            "every"
+          ]
+        },
+        {
+          "required": [
+            "cron"
+          ]
+        }
+      ],
       "properties": {
         "active_hours": {
           "description": "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); hold schedule outside this window.",
@@ -409,8 +578,14 @@
         },
         "overlap": {
           "anyOf": [
-            { "const": 0 },
-            { "maxLength": 32, "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$", "type": "string" }
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
           ],
           "description": "Per-trigger BF_START rewind override."
         }
@@ -428,37 +603,16 @@
           "type": "string"
         },
         "schema": {
-          "description": "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name).",
-          "not": {
-            "enum": [
-              "actions",
-              "agents",
-              "bf",
-              "clients",
-              "concepts",
-              "evals",
-              "http",
-              "https",
-              "logs",
-              "mailto",
-              "memories",
-              "notes",
-              "projects",
-              "prompts",
-              "record",
-              "routines",
-              "schemas",
-              "sensors",
-              "urn"
-            ]
-          },
-          "pattern": "^[a-z][a-z0-9-]{0,63}$",
-          "type": "string"
+          "$ref": "#/$defs/SourceName",
+          "description": "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name)."
         },
         "search": {
           "default": "include",
           "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
-          "enum": ["include", "exclude"],
+          "enum": [
+            "include",
+            "exclude"
+          ],
           "type": "string"
         }
       },
@@ -467,16 +621,20 @@
     },
     "View": {
       "additionalProperties": false,
-      "anyOf": [{ "required": ["notes"] }, { "required": ["sources"] }],
+      "anyOf": [
+        {
+          "required": [
+            "notes"
+          ]
+        },
+        {
+          "required": [
+            "sources"
+          ]
+        }
+      ],
       "description": "Declarative read-only allowlist view enforced by --view NAME or BF_VIEW.",
       "properties": {
-        "allow_intents": {
-          "description": "Intent event kinds this read-only view may submit via bf intent propose.",
-          "items": { "maxLength": 128, "minLength": 1, "pattern": "^[a-z][a-z0-9._-]{0,127}$", "type": "string" },
-          "maxItems": 64,
-          "type": "array",
-          "uniqueItems": true
-        },
         "description": {
           "description": "Short description of this read-only view.",
           "maxLength": 512,
@@ -485,9 +643,17 @@
         "exclude_attrs": {
           "additionalProperties": {
             "anyOf": [
-              { "maxLength": 128, "minLength": 1, "type": "string" },
               {
-                "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "maxItems": 64,
                 "minItems": 1,
                 "type": "array",
@@ -497,7 +663,9 @@
           },
           "description": "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
           "minProperties": 1,
-          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$" },
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+          },
           "type": "object"
         },
         "notes": {
@@ -515,31 +683,7 @@
         "sources": {
           "description": "Allowed memory source names (always searchable inside this view even if marked search: exclude globally).",
           "items": {
-            "not": {
-              "enum": [
-                "actions",
-                "agents",
-                "bf",
-                "clients",
-                "concepts",
-                "evals",
-                "http",
-                "https",
-                "logs",
-                "mailto",
-                "memories",
-                "notes",
-                "projects",
-                "prompts",
-                "record",
-                "routines",
-                "schemas",
-                "sensors",
-                "urn"
-              ]
-            },
-            "pattern": "^[a-z][a-z0-9-]{0,63}$",
-            "type": "string"
+            "$ref": "#/$defs/SourceName"
           },
           "maxItems": 128,
           "type": "array",
@@ -563,8 +707,14 @@
         },
         "overlap": {
           "anyOf": [
-            { "const": 0 },
-            { "maxLength": 32, "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$", "type": "string" }
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
           ],
           "default": "0s",
           "description": "Rewind on later runs (last_anchor - overlap)."
@@ -574,16 +724,25 @@
       "type": "object"
     }
   },
-  "$id": "https://fmind.github.io/brain-framework/bf.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Brain Framework configuration and loop orchestration (bf.yaml).",
   "properties": {
     "brains": {
-      "additionalProperties": { "maxLength": 4096, "minLength": 1, "type": "string" },
+      "additionalProperties": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
       "description": "Sibling brain aliases for cross-brain relative note reads/links (<alias>/<note>).",
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-      "type": ["object", "null"]
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "check": {
       "additionalProperties": false,
@@ -592,34 +751,12 @@
       "properties": {
         "citations": {
           "anyOf": [
-            { "type": "boolean" },
+            {
+              "type": "boolean"
+            },
             {
               "items": {
-                "not": {
-                  "enum": [
-                    "actions",
-                    "agents",
-                    "bf",
-                    "clients",
-                    "concepts",
-                    "evals",
-                    "http",
-                    "https",
-                    "logs",
-                    "mailto",
-                    "memories",
-                    "notes",
-                    "projects",
-                    "prompts",
-                    "record",
-                    "routines",
-                    "schemas",
-                    "sensors",
-                    "urn"
-                  ]
-                },
-                "pattern": "^[a-z][a-z0-9-]{0,63}$",
-                "type": "string"
+                "$ref": "#/$defs/SourceName"
               },
               "maxItems": 128,
               "minItems": 1,
@@ -642,16 +779,29 @@
           "type": "integer"
         }
       },
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "concurrency": {
       "anyOf": [
-        { "maximum": 32, "minimum": 1, "type": "integer" },
         {
-          "additionalProperties": { "maximum": 32, "minimum": 1, "type": "integer" },
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": {
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          },
           "maxProperties": 32,
           "minProperties": 1,
-          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
           "type": "object"
         }
       ],
@@ -664,23 +814,52 @@
       "type": "string"
     },
     "env": {
-      "additionalProperties": { "maxLength": 4096, "type": "string" },
+      "additionalProperties": {
+        "maxLength": 4096,
+        "type": "string"
+      },
       "description": "Shared explicit environment variables for loops (empty string unsets inherited keys).",
-      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-      "type": ["object", "null"]
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "groups": {
-      "additionalProperties": { "$ref": "#/$defs/Group" },
+      "additionalProperties": {
+        "$ref": "#/$defs/Group"
+      },
       "description": "Reusable loop profiles inherited by loops declaring group: <name> (per-loop values override).",
       "maxProperties": 64,
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-      "type": ["object", "null"]
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "loops": {
-      "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/Loop" }, { "type": "null" }] },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Loop"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "description": "Unified loop definitions.",
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-      "type": ["object", "null"]
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "name": {
       "description": "Stable lowercase identifier for this brain.",
@@ -688,36 +867,24 @@
       "type": "string"
     },
     "sources": {
-      "additionalProperties": { "anyOf": [{ "$ref": "#/$defs/Source" }, { "type": "null" }] },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Source"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "description": "Declarative external memory sources (populated via bf ingest) with optional schema binding and search visibility.",
       "propertyNames": {
-        "not": {
-          "enum": [
-            "actions",
-            "agents",
-            "bf",
-            "clients",
-            "concepts",
-            "evals",
-            "http",
-            "https",
-            "logs",
-            "mailto",
-            "memories",
-            "notes",
-            "projects",
-            "prompts",
-            "record",
-            "routines",
-            "schemas",
-            "sensors",
-            "urn"
-          ]
-        },
-        "pattern": "^[a-z][a-z0-9-]{0,63}$",
-        "type": "string"
+        "$ref": "#/$defs/SourceName"
       },
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "timezone": {
       "default": "UTC",
@@ -726,35 +893,54 @@
       "minLength": 1,
       "type": "string"
     },
-    "version": { "const": 23, "description": "Brain configuration format version.", "type": "integer" },
+    "version": {
+      "const": 24,
+      "description": "Brain configuration format version.",
+      "type": "integer"
+    },
     "views": {
-      "additionalProperties": { "$ref": "#/$defs/View" },
+      "additionalProperties": {
+        "$ref": "#/$defs/View"
+      },
       "description": "Declarative read-only allowlist views enforced by --view NAME or BF_VIEW.",
-      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-      "type": ["object", "null"]
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "watch": {
       "additionalProperties": false,
-      "description": "Optional bf watch wake and connectivity-probe configuration.",
+      "description": "Optional bf watch wake configuration.",
       "minProperties": 1,
       "properties": {
-        "network_probe": {
-          "$ref": "#/$defs/Argv",
-          "description": "Optional connectivity probe command run on wake or while offline (exit 0 means online)."
-        },
         "wake_settle": {
           "anyOf": [
-            { "const": 0 },
-            { "maxLength": 32, "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$", "type": "string" }
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
           ],
           "default": "15s",
           "description": "Seconds to pause after laptop suspend/wake before retrying network loops (0s..10m)."
         }
       },
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
-  "required": ["version", "name"],
+  "required": [
+    "version",
+    "name"
+  ],
   "title": "Config",
   "type": "object"
 }

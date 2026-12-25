@@ -1,0 +1,40 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "REV-STALE-DUE",
+      "id_explicit": true,
+      "qualname": "TestClaimReviewStaleAndDueTasks",
+      "section": null,
+      "source": {
+        "path": "claim_review_test.go"
+      },
+      "status": "implemented",
+      "summary": "Active notes past stale_after appear in stale; open tasks carrying {: due=YYYY-MM-DD} appear in --due output; done/archived notes are excluded.",
+      "tags": [
+        "review"
+      ],
+      "title": "bf review flags past stale_after notes and overdue tasks while ignoring terminal notes"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 1,
+    "skipped": 0,
+    "todo": 0,
+    "total": 1
+  },
+  "description": "Note staleness detection, due task reporting, and terminal status exclusion.",
+  "schema_version": 1,
+  "slug": "review",
+  "title": "Review & Staleness"
+}

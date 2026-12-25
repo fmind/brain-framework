@@ -1,0 +1,88 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject wrong_version"
+            },
+            {
+              "status": "passed",
+              "title": "Reject yaml_alias"
+            },
+            {
+              "status": "passed",
+              "title": "Reject removed_gate"
+            },
+            {
+              "status": "passed",
+              "title": "Reject removed_allow_intents"
+            },
+            {
+              "status": "passed",
+              "title": "Accept valid v24 group run and debounce inheritance"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CFG-V24-STRICT",
+      "id_explicit": true,
+      "qualname": "TestClaimConfigVersion24AndStrictYAML",
+      "section": null,
+      "source": {
+        "path": "claim_config_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf.yaml must be version 24 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.",
+      "tags": [
+        "config",
+        "security"
+      ],
+      "title": "bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CFG-VIEW-LOCK",
+      "id_explicit": true,
+      "qualname": "TestClaimConfigViewDiscoveryLock",
+      "section": null,
+      "source": {
+        "path": "claim_config_test.go"
+      },
+      "status": "implemented",
+      "summary": "When BF_VIEW is set, attempting to override to a different brain root via --brain fails closed.",
+      "tags": [
+        "config",
+        "security"
+      ],
+      "title": "BF_VIEW locks brain discovery fail-closed"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.",
+  "schema_version": 1,
+  "slug": "config",
+  "title": "Configuration"
+}

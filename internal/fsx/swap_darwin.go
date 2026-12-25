@@ -1,0 +1,83 @@
+//go:build darwin
+
+package fsx
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+// SwapDirAtomic atomically replaces destName with stageName inside parentDir.
+// On Darwin it uses renameatx_np(RENAME_SWAP) when destName already exists so
+// concurrent readers never observe a missing destination directory, falling back
+// to randomized backup-rename on filesystems that return EINVAL/ENOSYS/ENOTSUP.
+func SwapDirAtomic(parentDir, stageName, destName string) error {
+	if err := ValidateRel(stageName); err != nil {
+		return err
+	}
+	if err := ValidateRel(destName); err != nil {
+		return err
+	}
+	if strings.Contains(stageName, "/") || strings.Contains(destName, "/") {
+		return fmt.Errorf("swap names must be single directory segments: %q, %q", stageName, destName)
+	}
+	parentFD, err := unix.Open(parentDir, dirOpenFlags, 0)
+	if err != nil {
+		return fmt.Errorf("open parent %q: %w", parentDir, err)
+	}
+	defer func() { _ = unix.Close(parentFD) }()
+
+	parentRoot, err := os.OpenRoot(parentDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parentRoot.Close() }()
+
+	destInfo, destErr := parentRoot.Lstat(destName)
+	destExists := destErr == nil
+	if destErr != nil && !errors.Is(destErr, os.ErrNotExist) {
+		return destErr
+	}
+	if destExists && (destInfo.Mode()&os.ModeSymlink != 0 || !destInfo.IsDir()) {
+		return fmt.Errorf("%w: %s", ErrNonRegular, destName)
+	}
+	if !destExists {
+		if err := parentRoot.Rename(stageName, destName); err != nil {
+			return err
+		}
+		return unix.Fsync(parentFD)
+	}
+
+	err = unix.RenameatxNp(parentFD, stageName, parentFD, destName, unix.RENAME_SWAP)
+	if err == nil {
+		rmErr := RemoveTreeNoFollow(parentRoot, stageName)
+		syncErr := unix.Fsync(parentFD)
+		if syncErr != nil && errors.Is(syncErr, syscall.EINVAL) {
+			syncErr = nil
+		}
+		return errors.Join(rmErr, syncErr)
+	}
+	if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.ENOTSUP) {
+		return fmt.Errorf("swap %s and %s: %w", filepath.Join(parentDir, stageName), filepath.Join(parentDir, destName), err)
+	}
+	backup := destName + ".old-swap-" + randomHex8()
+	if err := parentRoot.Rename(destName, backup); err != nil {
+		return err
+	}
+	if err := parentRoot.Rename(stageName, destName); err != nil {
+		_ = parentRoot.Rename(backup, destName)
+		return err
+	}
+	rmErr := RemoveTreeNoFollow(parentRoot, backup)
+	syncErr := unix.Fsync(parentFD)
+	if syncErr != nil && errors.Is(syncErr, syscall.EINVAL) {
+		syncErr = nil
+	}
+	return errors.Join(rmErr, syncErr)
+}

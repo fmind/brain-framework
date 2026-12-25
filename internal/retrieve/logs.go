@@ -1,0 +1,270 @@
+package retrieve
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/state"
+)
+
+const maxLogReadBytes = 32 << 20
+
+// LogsOptions configures bf logs.
+type LogsOptions struct {
+	Loop       string
+	ErrorsOnly bool
+	RunID      string
+	Since      string
+	Limit      int
+	All        bool
+	Now        time.Time
+}
+
+// LogsResult is the top-level bf logs JSON envelope.
+type LogsResult struct {
+	OK        bool             `json:"ok"`
+	Brain     string           `json:"brain"`
+	Root      string           `json:"root"`
+	Loop      string           `json:"loop,omitempty"`
+	Count     int              `json:"count"`
+	Total     int              `json:"total"`
+	Truncated bool             `json:"truncated,omitzero"`
+	Items     []map[string]any `json:"items"`
+}
+
+// ReadLogs performs strictly read-only reverse-tail inspection of logs/<loop>.jsonl
+// (or bounded top-K merge across all loops). --errors excludes exit codes 10 and 75.
+func ReadLogs(store *fsx.Store, cfg *config.Config, opts LogsOptions) (LogsResult, error) {
+	lp, rid, cutoff, err := validateLogsOpts(&opts)
+	if err != nil {
+		return LogsResult{}, err
+	}
+	if lp != "" {
+		if _, exists := cfg.Loops[lp]; !exists {
+			return LogsResult{}, model.NewUsageError(fmt.Sprintf("unknown loop %q in bf.yaml", lp))
+		}
+	}
+	perLimit := opts.Limit
+	if opts.All {
+		perLimit = 0
+	}
+	var selected []map[string]any
+	var total int
+	var truncated bool
+	if lp != "" {
+		selected, total, truncated = readOneLogFile(store, lp, opts.ErrorsOnly, rid, cutoff, perLimit)
+	} else {
+		selected, total, truncated = readAllLogFiles(store, opts.ErrorsOnly, rid, cutoff, perLimit)
+	}
+	redactor := model.NewRedactor(nil)
+	items := make([]map[string]any, 0, len(selected))
+	for _, it := range selected {
+		if safe, ok := redactor.RedactValue(it).(map[string]any); ok {
+			items = append(items, safe)
+		}
+	}
+	return LogsResult{
+		OK:        true,
+		Brain:     cfg.Name,
+		Root:      store.RootPath(),
+		Loop:      lp,
+		Count:     len(items),
+		Total:     total,
+		Truncated: truncated,
+		Items:     items,
+	}, nil
+}
+
+func validateLogsOpts(opts *LogsOptions) (lp, rid string, cutoff time.Time, err error) {
+	lp = strings.TrimSpace(opts.Loop)
+	if lp != "" && !model.NameRe.MatchString(lp) {
+		return "", "", time.Time{}, model.NewUsageError("loop name must use lowercase letters, digits, and hyphens")
+	}
+	rid = strings.TrimSpace(opts.RunID)
+	if opts.Since != "" {
+		now := opts.Now
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		cutoff, err = parseSinceCutoff(opts.Since, now)
+		if err != nil {
+			return "", "", time.Time{}, err
+		}
+	}
+	if !opts.All {
+		if opts.Limit == 0 {
+			opts.Limit = 20
+		}
+		if opts.Limit < 1 || opts.Limit > model.MaxQueryLimit {
+			return "", "", time.Time{}, model.NewUsageError(fmt.Sprintf("--limit must be 1..%d", model.MaxQueryLimit))
+		}
+	}
+	return lp, rid, cutoff, nil
+}
+
+func parseSinceCutoff(raw string, now time.Time) (time.Time, error) {
+	cleaned := strings.TrimSpace(raw)
+	if model.DurationRe.MatchString(cleaned) {
+		d, err := model.ParseDuration(cleaned, "--since", false)
+		if err != nil {
+			return time.Time{}, model.NewUsageError(err.Error())
+		}
+		if d > 365*24*time.Hour {
+			return time.Time{}, model.NewUsageError("--since duration exceeds 365d")
+		}
+		return now.UTC().Add(-d), nil
+	}
+	norm, err := model.NormalizeISODateOrTime(cleaned, "--since")
+	if err != nil {
+		return time.Time{}, model.NewUsageError(err.Error())
+	}
+	if len(norm) == 10 {
+		norm += "T00:00:00Z"
+	}
+	ts, ok := model.ParseISOUTC(norm)
+	if !ok {
+		return time.Time{}, model.NewUsageError("invalid --since timestamp: " + raw)
+	}
+	return ts, nil
+}
+
+type rankedLogEntry struct {
+	ts   string
+	loop string
+	idx  int
+	item map[string]any
+}
+
+func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, total int, truncated bool) {
+	entries, err := readDirSafe(store, state.LogsDirRel)
+	if err != nil {
+		return nil, 0, false
+	}
+	var multi []rankedLogEntry
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		stem := strings.TrimSuffix(name, ".jsonl")
+		if !model.NameRe.MatchString(stem) {
+			continue
+		}
+		rows, fileTotal, fileTrunc := readOneLogFile(store, stem, errorsOnly, runID, cutoff, limit)
+		total += fileTotal
+		if fileTrunc {
+			truncated = true
+		}
+		for i, item := range rows {
+			multi = append(multi, rankedLogEntry{
+				ts:   model.StringField(item, "time"),
+				loop: stem,
+				idx:  i,
+				item: item,
+			})
+		}
+	}
+	sort.Slice(multi, func(i, j int) bool {
+		if multi[i].ts != multi[j].ts {
+			return multi[i].ts < multi[j].ts
+		}
+		if multi[i].loop != multi[j].loop {
+			return multi[i].loop < multi[j].loop
+		}
+		return multi[i].idx < multi[j].idx
+	})
+	if limit > 0 && len(multi) > limit {
+		truncated = true
+		multi = multi[len(multi)-limit:]
+	}
+	out := make([]map[string]any, len(multi))
+	for i, r := range multi {
+		out[i] = r.item
+	}
+	return out, total, truncated
+}
+
+func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, total int, truncated bool) {
+	rel := state.LogRel(loopName)
+	f, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
+	if err != nil {
+		return nil, 0, false
+	}
+	defer func() { _ = f.Close() }()
+	// Push filters and bounded limit straight into ReadLinesReverse so default --limit 20
+	// avoids decoding full 32 MiB log histories.
+	var matched []map[string]any
+	rawLines, fileTrunc, err := fsx.ReadLinesReverse(f, maxLogReadBytes, limit, func(ln []byte) bool {
+		trimmed := bytes.TrimSpace(ln)
+		if len(trimmed) == 0 {
+			return false
+		}
+		obj, err := model.DecodeJSONObjectStrict(trimmed, rel, false)
+		if err != nil {
+			return false
+		}
+		if _, has := obj["loop"]; !has {
+			obj["loop"] = loopName
+		}
+		if runID != "" && model.StringField(obj, "run") != runID {
+			return false
+		}
+		if !cutoff.IsZero() && !entryMatchesSince(obj, cutoff) {
+			return false
+		}
+		if errorsOnly && !IsErrorLogEntry(obj) {
+			return false
+		}
+		matched = append(matched, obj)
+		return true
+	})
+	if err != nil {
+		return nil, 0, false
+	}
+	_ = rawLines
+	// ReadLinesReverse yields newest-first; reverse matched to chronological order.
+	slices.Reverse(matched)
+	return matched, len(matched), fileTrunc
+}
+
+func entryMatchesSince(entry map[string]any, cutoff time.Time) bool {
+	for _, key := range []string{"time", "ended", "started"} {
+		if raw := model.StringField(entry, key); raw != "" {
+			ts, ok := model.ParseISOUTC(raw)
+			return ok && !ts.Before(cutoff)
+		}
+	}
+	return false
+}
+
+// IsErrorLogEntry reports whether a structured log entry represents a real failure,
+// explicitly excluding skipped (exit 10) and deferred (exit 75) runs.
+func IsErrorLogEntry(entry map[string]any) bool {
+	msg := model.StringField(entry, "message")
+	if msg == "loop.skipped" || msg == "loop.deferred" {
+		return false
+	}
+	sev := strings.ToUpper(model.StringField(entry, "severity"))
+	if sev == "ERROR" || sev == "CRITICAL" || sev == "FATAL" {
+		return true
+	}
+	if model.StringField(entry, "error") != "" || msg == "loop.failed" {
+		return true
+	}
+	switch ec := entry["exit_code"].(type) {
+	case int64:
+		return ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred
+	case int:
+		return ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred
+	case float64:
+		return ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred
+	}
+	return false
+}

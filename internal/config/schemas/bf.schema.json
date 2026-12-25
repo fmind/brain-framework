@@ -1,0 +1,946 @@
+{
+  "$defs": {
+    "SourceName": {
+      "not": {
+        "enum": [
+          "actions",
+          "agents",
+          "bf",
+          "clients",
+          "concepts",
+          "evals",
+          "http",
+          "https",
+          "logs",
+          "mailto",
+          "memories",
+          "notes",
+          "projects",
+          "prompts",
+          "record",
+          "routines",
+          "schemas",
+          "sensors",
+          "urn"
+        ]
+      },
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "type": "string"
+    },
+    "Argv": {
+      "description": "Literal argv without a shell (supports {{brain}}, {{loop}}, {{state}}, {{start}}, {{end}}).",
+      "items": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Argv",
+      "type": "array"
+    },
+    "EventMatch": {
+      "additionalProperties": false,
+      "description": "Event matcher against .bf/state/events.jsonl.",
+      "minProperties": 1,
+      "properties": {
+        "kind": {
+          "description": "Exact event kind to match (lowercase letters, digits, '.', '_', '-'; e.g. records.ingested).",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,127}$",
+          "type": "string"
+        },
+        "source": {
+          "description": "Exact event source to match (lowercase loop name or 'bf').",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "where": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "integer",
+                  "boolean",
+                  "null"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "in": {
+                    "items": {
+                      "type": [
+                        "string",
+                        "number",
+                        "integer",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "maxItems": 64,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "in"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "exists": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "exists"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "prefix": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prefix"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "description": "Declarative dot-path predicates evaluated against the event object.",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+          },
+          "type": "object"
+        }
+      },
+      "title": "EventMatch",
+      "type": "object"
+    },
+    "EventTrigger": {
+      "additionalProperties": false,
+      "description": "Event subscription trigger with optional trailing-edge debounce and active-hours window.",
+      "properties": {
+        "active_hours": {
+          "description": "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); events outside the window defer until it opens.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "cooldown": {
+          "description": "Minimum wait after a successful event run before another event run starts (1s..7d, e.g. '30m', '1h').",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "debounce": {
+          "description": "Trailing-edge coalesce window before firing (1s..1h, e.g. 10s).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "event": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EventMatch"
+            }
+          ],
+          "description": "Event kind string or matcher object."
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "title": "EventTrigger",
+      "type": "object"
+    },
+    "Group": {
+      "additionalProperties": false,
+      "description": "Reusable loop defaults inherited by loops declaring group: <name>.",
+      "minProperties": 1,
+      "properties": {
+        "active_hours": {
+          "description": "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers of cycle loops in this group.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "description": {
+          "description": "Short description of this loop profile.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "description": "Default environment variables merged under loop env:.",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "env_from": {
+          "description": "Default host or .env variable names unioned with loop env_from:.",
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "home": {
+          "description": "Default HOME/XDG isolation profile inherited by loops.",
+          "enum": [
+            "inherit",
+            "isolated"
+          ],
+          "type": "string"
+        },
+        "ingest": {
+          "anyOf": [
+            {
+              "enum": [
+                "upsert",
+                "snapshot"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Ingest"
+            }
+          ],
+          "description": "Default record ingestion setting inherited by cycle loops in this group (override with ingest: false)."
+        },
+        "network": {
+          "description": "Default network flag inherited by cycle loops.",
+          "type": "boolean"
+        },
+        "pool": {
+          "description": "Default concurrency pool name declared under concurrency:.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Default cycle timeout (1s..24h, e.g. 5m, 15m).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "view": {
+          "description": "Default read-only view declared under views: (enforced via BF_VIEW).",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "run": {
+          "$ref": "#/$defs/Argv",
+          "description": "Default literal argv inherited by loops in this group."
+        },
+        "debounce": {
+          "description": "Default event trailing-edge coalesce window inherited by event triggers of cycle loops (1s..1h).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        }
+      },
+      "title": "Group",
+      "type": "object"
+    },
+    "Ingest": {
+      "additionalProperties": false,
+      "description": "Explicit record ingestion settings for memories/<loop>.jsonl.",
+      "minProperties": 1,
+      "properties": {
+        "mode": {
+          "default": "upsert",
+          "description": "Write mode: upsert or snapshot.",
+          "enum": [
+            "upsert",
+            "snapshot"
+          ],
+          "type": "string"
+        },
+        "schema": {
+          "$ref": "#/$defs/SourceName",
+          "description": "Optional schemas/<schema>.json name (for year-partitioned sources)."
+        },
+        "search": {
+          "default": "include",
+          "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+          "enum": [
+            "include",
+            "exclude"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Ingest",
+      "type": "object"
+    },
+    "Loop": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "emit"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "ingest": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "daemon"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "ingest": false,
+              "network": false,
+              "pool": false,
+              "timeout": false,
+              "when": false,
+              "window": false
+            }
+          }
+        }
+      ],
+      "description": "One loop entry.",
+      "properties": {
+        "description": {
+          "description": "Short description of what this loop does for humans and AI agents.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "emit": {
+          "description": "Default event kind emitted from stdout JSONL to .bf/state/events.jsonl.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9._-]{0,127}$",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Enable automatic triggers and daemon supervision.",
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "description": "Explicit loop environment variable values (empty string unsets inherited keys; blocks linker/interpreter hijack keys).",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "env_from": {
+          "description": "Host or .env variable names explicitly allowed into this loop.",
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "group": {
+          "description": "Optional taxonomy label for grouping loops (e.g. sensor, routine, agent).",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "home": {
+          "default": "inherit",
+          "description": "Process HOME/XDG profile: 'inherit' (default) or 'isolated' (.bf/state/<loop>/home/).",
+          "enum": [
+            "inherit",
+            "isolated"
+          ],
+          "type": "string"
+        },
+        "ingest": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "enum": [
+                "upsert",
+                "snapshot"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Ingest"
+            }
+          ],
+          "description": "Explicitly ingest stdout JSONL into memories/<loop>.jsonl ('upsert'|'snapshot'|{mode?, schema?, search?}|false to opt out of a group default)."
+        },
+        "mode": {
+          "default": "cycle",
+          "description": "Loop execution mode: 'cycle' (run to completion) or 'daemon' (long-running under bf watch).",
+          "enum": [
+            "cycle",
+            "daemon"
+          ],
+          "type": "string"
+        },
+        "network": {
+          "default": false,
+          "description": "Defer cycle execution while bf watch detects offline connectivity after wake.",
+          "type": "boolean"
+        },
+        "pool": {
+          "description": "Named concurrency pool declared under bf.yaml concurrency: (default: 'default').",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "run": {
+          "$ref": "#/$defs/Argv"
+        },
+        "timeout": {
+          "default": "5m",
+          "description": "Max cycle runtime as explicit duration (1s..24h, e.g. 5m, 15m).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "view": {
+          "description": "Optional read-only view declared under bf.yaml views:, enforced automatically via BF_VIEW.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+                  "type": "string"
+                },
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^(?:@[A-Za-z]+|[^\\s]+(?:[ \\t]+[^\\s]+){4})$",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/ScheduleTrigger"
+                },
+                {
+                  "$ref": "#/$defs/EventTrigger"
+                }
+              ]
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+                    "type": "string"
+                  },
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^(?:@[A-Za-z]+|[^\\s]+(?:[ \\t]+[^\\s]+){4})$",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/ScheduleTrigger"
+                  },
+                  {
+                    "$ref": "#/$defs/EventTrigger"
+                  }
+                ]
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "When a cycle loop runs: duration ('1h'), cron ('0 8 * * 0'), {every|cron, backfill?, overlap?, max_delay?, active_hours?}, {event, debounce?, active_hours?}, list, or omit for manual."
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        }
+      },
+      "title": "Loop",
+      "type": "object"
+    },
+    "ScheduleTrigger": {
+      "additionalProperties": false,
+      "description": "Interval or cron trigger with optional window overrides, cron misfire max_delay, and active_hours.",
+      "oneOf": [
+        {
+          "properties": {
+            "max_delay": false
+          },
+          "required": [
+            "every"
+          ]
+        },
+        {
+          "required": [
+            "cron"
+          ]
+        }
+      ],
+      "properties": {
+        "active_hours": {
+          "description": "Local wall-clock window in brain timezone ('HH:MM-HH:MM', e.g. '07:00-21:00'); hold schedule outside this window.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "backfill": {
+          "description": "Per-trigger initial BF_START window override.",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "cron": {
+          "description": "5-field POSIX cron expression or @macro.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^(?:@[A-Za-z]+|[^\\s]+(?:[ \\t]+[^\\s]+){4})$",
+          "type": "string"
+        },
+        "every": {
+          "description": "Interval schedule duration (e.g. 1h, 1d).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "max_delay": {
+          "description": "Cron misfire skip threshold (1s..7d, e.g. '3h'); skip a missed cron fire older than max_delay.",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional trigger identifier exposed via BF_SCHEDULE when this schedule fires.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "overlap": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
+          ],
+          "description": "Per-trigger BF_START rewind override."
+        }
+      },
+      "title": "ScheduleTrigger",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "Declarative metadata for a memory source populated outside loops (e.g. via bf ingest).",
+      "properties": {
+        "description": {
+          "description": "Short description of this externally ingested memory source.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "schema": {
+          "$ref": "#/$defs/SourceName",
+          "description": "Optional schemas/<schema>.json validated on bf ingest and bf check (defaults to the source name)."
+        },
+        "search": {
+          "default": "include",
+          "description": "Include (default) or exclude this source from unscoped bf query and incoming bf review checks.",
+          "enum": [
+            "include",
+            "exclude"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Source",
+      "type": "object"
+    },
+    "View": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "notes"
+          ]
+        },
+        {
+          "required": [
+            "sources"
+          ]
+        }
+      ],
+      "description": "Declarative read-only allowlist view enforced by --view NAME or BF_VIEW.",
+      "properties": {
+        "description": {
+          "description": "Short description of this read-only view.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "exclude_attrs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              }
+            ]
+          },
+          "description": "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+          },
+          "type": "object"
+        },
+        "notes": {
+          "description": "Allowed note folders, path prefixes, or exact note paths under concepts/, projects/, or actions/.",
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^(?:concepts|projects|actions)(?:/[^\\s/\\\\]+)*$",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "sources": {
+          "description": "Allowed memory source names (always searchable inside this view even if marked search: exclude globally).",
+          "items": {
+            "$ref": "#/$defs/SourceName"
+          },
+          "maxItems": 128,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "title": "View",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "description": "Time window for BF_START/BF_END.",
+      "minProperties": 1,
+      "properties": {
+        "backfill": {
+          "default": "1d",
+          "description": "Initial BF_START window on first run (now - backfill).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
+        },
+        "overlap": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
+          ],
+          "default": "0s",
+          "description": "Rewind on later runs (last_anchor - overlap)."
+        }
+      },
+      "title": "Window",
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Brain Framework configuration and loop orchestration (bf.yaml).",
+  "properties": {
+    "brains": {
+      "additionalProperties": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
+      "description": "Sibling brain aliases for cross-brain relative note reads/links (<alias>/<note>).",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "check": {
+      "additionalProperties": false,
+      "description": "Optional note hygiene checks enforced by bf check (and failed by --strict).",
+      "minProperties": 1,
+      "properties": {
+        "citations": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/SourceName"
+              },
+              "maxItems": 128,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          ],
+          "description": "Warn on unresolved inline <prefix>:<id> citations in Markdown notes (true for all memory sources and non-identity alias prefixes, or an explicit list such as [drive, mail, task])."
+        },
+        "max_section_bytes": {
+          "description": "Warn when any leaf Markdown section exceeds this UTF-8 byte size (e.g. 8192).",
+          "maximum": 4194304,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_section_lines": {
+          "description": "Warn when any leaf Markdown section exceeds this line count (e.g. 100).",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "concurrency": {
+      "anyOf": [
+        {
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": {
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxProperties": 32,
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "type": "object"
+        }
+      ],
+      "default": 4,
+      "description": "Max concurrent cycle loops (1..32) or named integer pools ({default: 4, agents: 2}; declare shared timeout/active_hours/env_from/ingest/window/view defaults under groups:)."
+    },
+    "description": {
+      "description": "Short description of this brain's scope for humans and AI agents.",
+      "maxLength": 1024,
+      "type": "string"
+    },
+    "env": {
+      "additionalProperties": {
+        "maxLength": 4096,
+        "type": "string"
+      },
+      "description": "Shared explicit environment variables for loops (empty string unsets inherited keys).",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "groups": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Group"
+      },
+      "description": "Reusable loop profiles inherited by loops declaring group: <name> (per-loop values override).",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "loops": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Loop"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Unified loop definitions.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "Stable lowercase identifier for this brain.",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "type": "string"
+    },
+    "sources": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Source"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Declarative external memory sources (populated via bf ingest) with optional schema binding and search visibility.",
+      "propertyNames": {
+        "$ref": "#/$defs/SourceName"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "timezone": {
+      "default": "UTC",
+      "description": "IANA timezone for cron schedules.",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "version": {
+      "const": 24,
+      "description": "Brain configuration format version.",
+      "type": "integer"
+    },
+    "views": {
+      "additionalProperties": {
+        "$ref": "#/$defs/View"
+      },
+      "description": "Declarative read-only allowlist views enforced by --view NAME or BF_VIEW.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "watch": {
+      "additionalProperties": false,
+      "description": "Optional bf watch wake configuration.",
+      "minProperties": 1,
+      "properties": {
+        "wake_settle": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "maxLength": 32,
+              "pattern": "^(?:0|(?:[0-9]+(?:s|m|h|d|w|y))+)$",
+              "type": "string"
+            }
+          ],
+          "default": "15s",
+          "description": "Seconds to pause after laptop suspend/wake before retrying network loops (0s..10m)."
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "name"
+  ],
+  "title": "Config",
+  "type": "object"
+}

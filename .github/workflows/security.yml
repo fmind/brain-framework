@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Security
 on:
@@ -8,65 +9,41 @@ permissions: {}
 defaults:
   run:
     shell: bash
-env:
-  MISE_LOCKED: "1"
-  UV_LOCKED: "1"
 concurrency:
   group: security
   cancel-in-progress: true
+env:
+  GOTOOLCHAIN: local
+  MISE_LOCKED: "1"
 jobs:
   scan:
-    name: Full-history and dependency scan
+    name: Full-history scan
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - name: Checkout complete history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install mise and security tools
+      - name: Set up security tools
+        id: setup
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
-          install_args: --locked
+          install_args: --locked -- arbitre betterleaks go shellcheck
           cache: false
       - name: Scan complete Git history
-        run: mise run check:leaks:full
-      - name: Audit locked dependencies
+        run: betterleaks git --config .betterleaks.toml --redact=100 --no-banner
+      - name: Audit Go vulnerabilities
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
         run: mise run vuln
       - name: Audit workflows online
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: mise run check:actions:online
-  install:
-    name: Unlocked installation (Python ${{ matrix.python }})
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.12", "3.14", "3.15"]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install locked toolchain
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          min_version: "2026.12.12"
-          minimum_release_age: 2d
-          install_args: --locked -- python uv
-          cache: false
-      - name: Build distributions
-        run: uv build --clear --no-sources
-      - name: Smoke-test distributions with newest allowed dependencies
-        env:
-          PYTHON: ${{ matrix.python }}
-        run: uv run --locked python scripts/test_package.py --unlocked --python "$PYTHON"
+        run: arbitre --online=strict --strict-exit

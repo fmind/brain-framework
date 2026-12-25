@@ -1,5 +1,5 @@
-# Reproducible Brain Framework terminal demo (recorded with vhs 0.12.1, ttyd 1.7.7, ffmpeg 9.1.0).
-# Run from docs/assets/ with `bf` and `jq` on PATH: vhs demo.tape
+# Reproducible Brain Framework terminal demo (recorded with vhs, ttyd, ffmpeg).
+# Run from docs/assets/ with Go `bf` and `jq` on PATH: vhs demo.tape
 Require bf
 Require jq
 Require ttyd
@@ -40,7 +40,7 @@ Wait+Screen@10s /__M4__/
 Type@0ms `printf '%s\n' '#!/usr/bin/env python3' 'import sys' 'sys.stderr.write("OAuth token expired\n")' 'sys.exit(1)' > sensors/gmail-sync.py && chmod +x sensors/gmail-sync.py && printf '__M''5__\n'`
 Enter
 Wait+Screen@10s /__M5__/
-Type@0ms `printf '%s\n' 'version: 23' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
+Type@0ms `printf '%s\n' 'version: 24' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
 Enter
 Wait+Screen@10s /__M6__/
 Type@0ms `printf '%s\n' '{"id":"brief","title":"Website brief","type":"doc","text":"Add a pricing table before signup.","created":"2026-11-10T09:00:00Z","updated":"2026-11-20T14:00:00Z"}' > ../brief-v2.json && bf build >/dev/null && bf check >/dev/null && printf '__M''7__\n'`
@@ -53,14 +53,14 @@ Show
 
 # Act 1: Ranked BM25 FTS5 search and typed backlinks.
 Sleep 400ms
-Type `bf query "product page" --format text`
+Type `bf query "product page"`
 Enter
 Wait+Screen@5s /workspace:brief/
 Sleep 1.6s
 
-Type `bf query --links-to workspace:brief --format text`
+Type `bf query --links-to workspace:brief`
 Enter
-Wait+Screen@5s /single-page product site/
+Wait+Screen@5s /projects\/launch\.md/
 Sleep 2.2s
 
 # Act 2: Upstream evidence changes -> bf review flags newer_evidence automatically.
@@ -71,22 +71,22 @@ Sleep 500ms
 Show
 
 Sleep 350ms
-Type `bf review --format text`
+Type `bf review`
 Enter
-Wait+Screen@5s /FRESH/
+Wait+Screen@5s /stale=0/
 Sleep 1.2s
 
-Type `bf ingest workspace --input ../brief-v2.json | jq -c '{ok,source,updated}'`
+Type `bf ingest workspace --file ../brief-v2.json --json | jq -c '{ok,source,updated}'`
 Enter
 Wait+Screen@5s /"updated":1/
 Sleep 1.2s
 
-Type `bf review --format text`
+Type `bf review`
 Enter
 Wait+Screen@5s /newer_evidence/
 Sleep 2.4s
 
-# Act 3: Zero-termios failure-first live supervision with bf watch.
+# Act 3: Read-only ANSI status view with live failure-first supervision.
 Hide
 Type@0ms `clear`
 Enter
@@ -96,9 +96,10 @@ Show
 Sleep 350ms
 Type `bf watch`
 Enter
-Wait+Screen@8s /OAuth token expired/
-Wait+Screen@8s /\+1 \(1 total\)/
-Sleep 3.6s
-Ctrl+C
-Wait+Screen@5s /stop/
-Sleep 1.2s
+Wait+Screen@10s /gmail-sync/
+Wait+Screen@10s /github-issues/
+Wait+Screen@10s /failed/
+Sleep 3.2s
+Type `q`
+Wait+Screen@5s /\$/
+Sleep 800ms
