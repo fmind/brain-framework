@@ -88,7 +88,7 @@ func TestMatcherEchoGuardDebounceAndPredicates(t *testing.T) {
 
 func TestExecuteRunAndWatchLifecycle(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "rtbrain", "Runtime test.", "41.0.0"); err != nil {
 		t.Fatal(err)

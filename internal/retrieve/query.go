@@ -729,9 +729,7 @@ func filterUnbuiltForView(unbuilt []string, view *config.ViewSpec) []string {
 func filterItemsForView(items []QueryItem, view *config.ViewSpec) []QueryItem {
 	out := make([]QueryItem, 0, len(items))
 	for _, it := range items {
-		if it.Kind == "note" && view.AllowsNote(it.Ref) {
-			out = append(out, it)
-		} else if it.Kind == "memory" && view.AllowsSource(it.Source) {
+		if (it.Kind == "note" && view.AllowsNote(it.Ref)) || (it.Kind == "memory" && view.AllowsSource(it.Source)) {
 			out = append(out, it)
 		}
 	}

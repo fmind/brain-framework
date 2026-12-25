@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,7 @@ import (
 
 func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "testbrain", "Retrieve tests.", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -119,7 +118,7 @@ Contains private-secret-token.
 
 func TestQueryLinksViewsAndScanFallback(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 
 	// --links-to and --links-from parity.
@@ -178,7 +177,7 @@ func TestQueryLinksViewsAndScanFallback(t *testing.T) {
 
 func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 	pubView := cfg.Views["public"]
 
@@ -224,7 +223,7 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 
 func TestViewExportDryRunScrubAndReuse(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 	dest := filepath.Join(t.TempDir(), "exported")
 
@@ -281,7 +280,7 @@ func TestViewExportDryRunScrubAndReuse(t *testing.T) {
 
 func TestViewScopingReviewStatusAndExportMemoryFiltering(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 	pubView := cfg.Views["public"]
 
@@ -353,7 +352,7 @@ func TestViewScopingReviewStatusAndExportMemoryFiltering(t *testing.T) {
 
 func TestQueryCenterSnippetPreservesLeadingTokenAtWindowBoundary(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 	// Place target-token-alpha right at offset ~width/3 before needle "matchterm" (offset ~450).
 	lead := strings.Repeat("fillerword ", 34) // 374 bytes

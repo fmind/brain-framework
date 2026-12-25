@@ -286,7 +286,8 @@ func ListEvents(store *fsx.Store, brainName string, opts ListEventsOptions) (Lis
 	if opts.HasSince {
 		after = opts.Since
 	}
-	filtered, latest, first, excludedEvents, total, truncated := scanFilteredEvents(store, after, opts, excl)
+	scan := scanFilteredEvents(store, after, opts, excl)
+	filtered, latest, first, excludedEvents, total, truncated := scan.selected, scan.latest, scan.first, scan.excludedEvents, scan.total, scan.truncated
 	items := make([]Event, len(filtered))
 	for i, e := range filtered {
 		e.Data = redactMap(e.Data)
@@ -314,22 +315,33 @@ func ListEvents(store *fsx.Store, brainName string, opts ListEventsOptions) (Lis
 	}, nil
 }
 
-func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, excl map[string]bool) (selected []Event, latest, first, excludedEvents, total int, truncated bool) {
+type eventScanResult struct {
+	selected       []Event
+	latest         int
+	first          int
+	excludedEvents int
+	total          int
+	truncated      bool
+}
+
+func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, excl map[string]bool) eventScanResult {
 	f, info, err := fsx.OpenRegularNoFollow(store.Root(), EventsRel, true)
 	if err != nil {
-		return nil, 0, 0, 0, 0, false
+		return eventScanResult{}
 	}
 	defer func() { _ = f.Close() }()
 	size := info.Size()
 	if size <= 0 {
-		return nil, 0, 0, 0, 0, false
+		return eventScanResult{}
 	}
-	first, latest = boundsFD(f, size)
+	first, latest := boundsFD(f, size)
 	if latest <= 0 || after >= latest {
-		return nil, latest, first, 0, 0, false
+		return eventScanResult{latest: latest, first: first}
 	}
 	stopEarly := !opts.All && !opts.HasSince
 	var rev []Event
+	var excludedEvents, total int
+	var truncated bool
 	iterBackwardSegments(f, size, func(seg []byte) bool {
 		lines := bytes.Split(seg, []byte{'\n'})
 		for _, ln := range slices.Backward(lines) {
@@ -357,7 +369,14 @@ func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, exc
 		truncated = true
 		rev = rev[:opts.Limit]
 	}
-	return rev, latest, first, excludedEvents, total, truncated
+	return eventScanResult{
+		selected:       rev,
+		latest:         latest,
+		first:          first,
+		excludedEvents: excludedEvents,
+		total:          total,
+		truncated:      truncated,
+	}
 }
 
 func matchesEventFilters(ev Event, opts ListEventsOptions, excl map[string]bool, excludedEvents *int) bool {

@@ -1,7 +1,6 @@
 package runtime_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,12 +43,12 @@ func TestFreshEventLoopDoesNotStarveAndBusyFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Never-run loop (no .bf/state/loops/ev.json) must process pre-existing event under --due.
-	res, err := runtime.RunLoops(context.Background(), store, cfg, runtime.RunOptions{Due: true, Version: "41.0.0"})
+	res, err := runtime.RunLoops(t.Context(), store, cfg, runtime.RunOptions{Due: true, Version: "41.0.0"})
 	if err != nil || !res.OK || res.Ran != 1 {
 		t.Fatalf("expected fresh event loop to run once: res=%+v err=%v", res, err)
 	}
 	// ExtraArgs must NOT undergo {{brain}} expansion.
-	res2, err := runtime.RunLoops(context.Background(), store, cfg, runtime.RunOptions{
+	res2, err := runtime.RunLoops(t.Context(), store, cfg, runtime.RunOptions{
 		Loops:     []string{"ev"},
 		ExtraArgs: []string{"literal-{{brain}}"},
 		Version:   "41.0.0",
@@ -67,7 +66,7 @@ func TestFreshEventLoopDoesNotStarveAndBusyFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lk.Release() }()
-	busyRes := runtime.ExecuteLoop(context.Background(), store, cfg, cfg.Loops["ev"], runtime.ExecOptions{Trigger: "manual", Version: "41.0.0"})
+	busyRes := runtime.ExecuteLoop(t.Context(), store, cfg, cfg.Loops["ev"], runtime.ExecOptions{Trigger: "manual", Version: "41.0.0"})
 	if busyRes.OK || busyRes.Status != "busy" || !strings.Contains(busyRes.Error, "already running") {
 		t.Fatalf("expected fail-closed busy result, got %+v", busyRes)
 	}

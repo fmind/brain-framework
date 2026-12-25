@@ -206,7 +206,7 @@ func checkSectionLimits(ref, rawBody string, sections []markdown.SectionSpan, ma
 		if s.StartByte >= 0 && s.LeafEnd <= len(rawBody) && s.LeafEnd >= s.StartByte {
 			chunk := rawBody[s.StartByte:s.LeafEnd]
 			leafLines = strings.Count(chunk, "\n")
-			if len(chunk) > 0 && chunk[len(chunk)-1] != '\n' {
+			if chunk != "" && chunk[len(chunk)-1] != '\n' {
 				leafLines++
 			}
 		}

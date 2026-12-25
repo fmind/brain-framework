@@ -148,7 +148,7 @@ func scalarNodeToValue(n *yaml.Node, label string) (any, error) {
 		return n.Value, nil
 	}
 	switch n.Tag {
-	case "!!str":
+	case "!!str", "!!timestamp":
 		return n.Value, nil
 	case "!!null":
 		return nil, nil //nolint:nilnil // YAML null decodes to Go nil with nil error
@@ -176,8 +176,6 @@ func scalarNodeToValue(n *yaml.Node, label string) (any, error) {
 			return nil, model.NewRuntimeError("yaml_invalid", fmt.Sprintf("%s:%d: invalid float %q", label, n.Line, n.Value), err)
 		}
 		return fv, nil
-	case "!!timestamp":
-		return n.Value, nil
 	default:
 		if n.Tag != "" && n.Tag != "!" {
 			return nil, model.NewRuntimeError("yaml_invalid", fmt.Sprintf("%s:%d: unsupported YAML tag %q", label, n.Line, n.Tag), nil)

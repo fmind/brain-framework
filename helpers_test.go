@@ -25,11 +25,12 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	code := m.Run()
-	if buildTmpDir != "" {
-		_ = os.RemoveAll(buildTmpDir)
-	}
-	os.Exit(code)
+	defer func() {
+		if buildTmpDir != "" {
+			_ = os.RemoveAll(buildTmpDir)
+		}
+	}()
+	m.Run()
 }
 
 func bfBinary(c *claims.C) string {

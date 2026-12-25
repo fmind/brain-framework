@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 
 func TestQuerySnippetUsesPlainSectionTextWithoutRawMarkdownLinks(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "snipbrain", "Snippet test.", "41.0.0"); err != nil {
 		t.Fatal(err)

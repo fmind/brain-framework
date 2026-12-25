@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,7 @@ import (
 
 func TestViewScopesSnippetsSiblingLinksReviewAndStatus(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	base := t.TempDir()
 	sibDir := filepath.Join(base, "sib")
@@ -203,7 +202,7 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 
 func TestScopedAllSourcesUsesFTS5AndSectionSnippetParity(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "parity", "Parity tests", "41.0.0"); err != nil {
 		t.Fatal(err)

@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"os"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 
 func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 
 	// Add a long note with headings, tasks, citations, and links.

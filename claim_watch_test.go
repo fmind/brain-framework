@@ -46,7 +46,7 @@ func TestClaimWatchEventsAndCleanShutdown(t *testing.T) {
 
 		c.Step("Start headless bf watch --jsonl and stop via SIGTERM", func() {
 			bin := bfBinary(c)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, "watch", "--brain", dir, "--jsonl")
 			cmd.Env = []string{"TZ=UTC", "PATH=" + os.Getenv("PATH"), "HOME=" + c.TempDir()}

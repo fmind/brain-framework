@@ -1,7 +1,6 @@
 package index_test
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -19,7 +18,7 @@ import (
 
 func TestSQLiteParitySecurityAndFeatures(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "parity", "Parity test brain.", "41.0.0"); err != nil {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
@@ -15,7 +14,7 @@ import (
 func runBF(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errBuf bytes.Buffer
-	code = cli.Run(context.Background(), append([]string{"bf"}, args...), &out, &errBuf, "41.0.0-test")
+	code = cli.Run(t.Context(), append([]string{"bf"}, args...), &out, &errBuf, "41.0.0-test")
 	return code, out.String(), errBuf.String()
 }
 

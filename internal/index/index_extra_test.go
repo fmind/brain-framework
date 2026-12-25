@@ -1,7 +1,6 @@
 package index_test
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -17,7 +16,7 @@ import (
 
 func TestIndexHelpersDeltaFreshAndQueries(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "idxex", "Index extra.", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -78,7 +77,7 @@ func TestIndexHelpersDeltaFreshAndQueries(t *testing.T) {
 
 func TestIndexUnclosedQuoteAndLikeWildcardEscaping(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	clauses, err := index.ParseQueryClauses(`"unterminated`)
 	if err != nil {
 		t.Fatalf("ParseQueryClauses unclosed quote: %v", err)
@@ -130,7 +129,7 @@ func TestIndexUnclosedQuoteAndLikeWildcardEscaping(t *testing.T) {
 
 func TestIndexSyncAllRecoversLegacySchemaV5(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "idxv5", "Legacy cache upgrade.", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -181,7 +180,7 @@ func TestIndexSyncAllRecoversLegacySchemaV5(t *testing.T) {
 
 func TestIndexCaseSensitiveViewScopeAndStrictShadowDDL(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "idxsec", "Security checks.", "41.0.0"); err != nil {
 		t.Fatal(err)

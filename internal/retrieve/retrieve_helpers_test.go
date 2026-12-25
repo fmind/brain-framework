@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,7 +12,7 @@ import (
 
 func TestRetrieveCheckErrorsBrokenLinksAndExportGuards(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 
 	if err := os.WriteFile(store.Abs("concepts/broken.md"), []byte("# Broken\n\n[Missing](nope.md) [BadAnc](pub.md#missing) [BadRec](issues:999)\n"), 0o644); err != nil {

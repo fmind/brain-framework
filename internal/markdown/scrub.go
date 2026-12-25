@@ -30,7 +30,7 @@ func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbe
 	codeLines := collectCodeLines(doc, bodyBytes)
 
 	var drops [][2]int
-	sections, secErr := parseMarkdownSectionsStrict(body, doc, codeLines)
+	sections, secErr := scrubMarkdownSectionsStrict(body, doc, codeLines)
 	if secErr != nil {
 		return nil, false, secErr
 	}
@@ -64,7 +64,7 @@ func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbe
 	return []byte(rawFM + cleanBody), false, nil
 }
 
-func parseMarkdownSectionsStrict(body string, doc ast.Node, codeLines map[int]bool) ([]SectionSpan, error) {
+func scrubMarkdownSectionsStrict(body string, doc ast.Node, codeLines map[int]bool) ([]SectionSpan, error) {
 	secs, err := ParseMarkdownSectionsStrict(body)
 	if err != nil {
 		return nil, err

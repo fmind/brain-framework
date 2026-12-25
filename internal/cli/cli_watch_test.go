@@ -48,12 +48,12 @@ func TestResolveWatchModeAndExitCodeError(t *testing.T) {
 func TestPollStatusReadOnlyStopsOnContextCancel(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(context.Background(), dir, "stattest", "Status test", "41.0.0"); err != nil {
+	if _, err := records.InitBrain(t.Context(), dir, "stattest", "Status test", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	var out, errBuf bytes.Buffer
 	env := &runtimeEnv{version: "41.0.0", stdout: &out, stderr: &errBuf}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	app := &urfave.Command{
 		Flags: []urfave.Flag{
@@ -78,7 +78,7 @@ func TestPollStatusReadOnlyStopsOnContextCancel(t *testing.T) {
 func TestRunWatchCommandTextAndJSONLStopOnCancel(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(context.Background(), dir, "watchcmd", "Watch cmd", "41.0.0"); err != nil {
+	if _, err := records.InitBrain(t.Context(), dir, "watchcmd", "Watch cmd", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -91,7 +91,7 @@ func TestRunWatchCommandTextAndJSONLStopOnCancel(t *testing.T) {
 	} {
 		var out, errBuf bytes.Buffer
 		env := &runtimeEnv{version: "41.0.0", stdout: &out, stderr: &errBuf}
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 		app := &urfave.Command{
 			Flags: []urfave.Flag{
 				&urfave.StringFlag{Name: "brain"},
@@ -116,7 +116,7 @@ func TestRunWatchCommandTextAndJSONLStopOnCancel(t *testing.T) {
 	}
 	var out, errBuf bytes.Buffer
 	env := &runtimeEnv{version: "41.0.0", stdout: &out, stderr: &errBuf}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
 	app := &urfave.Command{
 		Flags: []urfave.Flag{

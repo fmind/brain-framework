@@ -256,17 +256,17 @@ func CompileNote(ref string, raw []byte, siblingRoots map[string]string, collect
 // ParseMarkdownSections parses headings and exact byte spans from arbitrary Markdown text.
 // Relative link validation is skipped so ../ links never truncate heading extraction.
 func ParseMarkdownSections(body string) []SectionSpan {
-	secs, _ := parseMarkdownSections(body)
+	secs, _ := extractMarkdownSections(body)
 	return secs
 }
 
 // ParseMarkdownSectionsStrict parses headings and exact byte spans from Markdown text,
 // skipping link validation while failing closed on malformed heading attributes.
 func ParseMarkdownSectionsStrict(body string) ([]SectionSpan, error) {
-	return parseMarkdownSections(body)
+	return extractMarkdownSections(body)
 }
 
-func parseMarkdownSections(body string) ([]SectionSpan, error) {
+func extractMarkdownSections(body string) ([]SectionSpan, error) {
 	src := []byte(body)
 	doc := mdEngine.Parser().Parse(text.NewReader(src))
 	w := &astWalker{

@@ -1,7 +1,6 @@
 package retrieve_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +15,7 @@ import (
 
 func TestRetrieveExtraFiltersProjectionsCheckAndStatus(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	store, cfg := setupTestBrain(t)
 
 	// Structured query filters (--tag, --since, --until, --status, --kind).

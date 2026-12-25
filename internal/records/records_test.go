@@ -1,7 +1,6 @@
 package records_test
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +14,7 @@ import (
 
 func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "rec-test", "", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -96,7 +95,7 @@ func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {
 
 func TestBuildNotesPreservesBrokenNote(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "bld", "", "41.0.0"); err != nil {
 		t.Fatal(err)

@@ -215,17 +215,19 @@ func strictStringList(raw any, msg string) ([]string, error) {
 
 func normalizeFMDates(rec map[string]any, ref string) error {
 	for _, key := range []string{"created", "updated"} {
-		if raw, ok := rec[key]; ok && raw != nil {
-			s, ok := raw.(string)
-			if !ok {
-				return model.NewRuntimeError("invalid_date", fmt.Sprintf("%s: %s must be an ISO date/timestamp", ref, key), nil)
-			}
-			norm, err := model.NormalizeISODateOrTime(s, key)
-			if err != nil {
-				return err
-			}
-			rec[key] = norm
+		raw, ok := rec[key]
+		if !ok || raw == nil {
+			continue
 		}
+		s, ok := raw.(string)
+		if !ok {
+			return model.NewRuntimeError("invalid_date", fmt.Sprintf("%s: %s must be an ISO date/timestamp", ref, key), nil)
+		}
+		norm, err := model.NormalizeISODateOrTime(s, key)
+		if err != nil {
+			return err
+		}
+		rec[key] = norm
 	}
 	if raw, ok := rec["stale_after"]; ok && raw != nil {
 		s, ok := raw.(string)

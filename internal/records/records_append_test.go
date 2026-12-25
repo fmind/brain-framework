@@ -1,7 +1,6 @@
 package records_test
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +15,7 @@ import (
 
 func TestRecordsPureAppendLinksAndSchemaList(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "reca", "Records append.", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -90,7 +89,7 @@ func TestRecordsPureAppendLinksAndSchemaList(t *testing.T) {
 
 func TestRecordsJSONLIncompleteAndLargeAppendFallback(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "reclarge", "Large batch.", "41.0.0"); err != nil {
 		t.Fatal(err)
@@ -147,7 +146,7 @@ func TestRecordsJSONLIncompleteAndLargeAppendFallback(t *testing.T) {
 
 func TestRecordsUnbuiltDeletedNoteAndUnsafeLink(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if _, err := records.InitBrain(ctx, dir, "recdel", "Deleted note check.", "41.0.0"); err != nil {
 		t.Fatal(err)
