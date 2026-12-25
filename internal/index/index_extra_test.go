@@ -195,13 +195,12 @@ func TestIndexCaseSensitiveViewScopeAndStrictShadowDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fsx.WriteAtomic(store.Root(), "concepts/team/pub.md", []byte("# Pub\n\ncasechecktoken\n"), 0o644, false); err != nil {
+	notesJSONL := `{"id":"concepts/team/pub.md","ref":"concepts/team/pub.md","source":"_notes","kind":"note","title":"Pub","text":"casechecktoken"}` + "\n" +
+		`{"id":"concepts/Team/priv.md","ref":"concepts/Team/priv.md","source":"_notes","kind":"note","title":"Priv","text":"casechecktoken"}` + "\n"
+	if _, err := fsx.WriteAtomic(store.Root(), "memories/_notes.jsonl", []byte(notesJSONL), fsx.FileModePrivate, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fsx.WriteAtomic(store.Root(), "concepts/Team/priv.md", []byte("# Priv\n\ncasechecktoken\n"), 0o644, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := records.BuildNotes(ctx, store, cfg, "41.0.0", false, nil); err != nil {
+	if err := index.SyncAll(ctx, store, cfg.Name, records.BuildSignature(store, cfg, "41.0.0"), cfg.SearchExcl, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	rdr := index.OpenReader(ctx, store)

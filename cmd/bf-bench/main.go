@@ -362,7 +362,7 @@ func seedLoopBench(ctx context.Context, root string, now time.Time) (*fsx.Store,
 	yamlBuf.WriteString("version: 24\nname: loopbench\ntimezone: UTC\nloops:\n")
 	for i := range 100 {
 		name := fmt.Sprintf("loop-%03d", i)
-		fmt.Fprintf(&yamlBuf, "  %s:\n    enabled: true\n    run: [\"/bin/true\"]\n", name)
+		fmt.Fprintf(&yamlBuf, "  %s:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n", name)
 		if i%2 == 0 {
 			yamlBuf.WriteString("    when: 24h\n")
 		} else {

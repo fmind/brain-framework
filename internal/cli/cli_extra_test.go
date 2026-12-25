@@ -17,7 +17,7 @@ func TestCLISubcommandsTextFormatsAndErrors(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 24\nname: extra\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\ngroups:\n  grp:\n    pool: default\nloops:\n  job-a:\n    enabled: true\n    group: grp\n    run: [\"/bin/true\"]\n  job-b:\n    enabled: true\n    run: [\"/bin/sh\", \"" + script + "\"]\n"
+	bfYAML := "version: 24\nname: extra\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\ngroups:\n  grp:\n    pool: default\nloops:\n  job-a:\n    enabled: true\n    group: grp\n    run: [\"/bin/sh\", \"-c\", \"exit 0\", \"--\"]\n  job-b:\n    enabled: true\n    run: [\"/bin/sh\", \"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCLIBFViewConfinementAndConflictRejection(t *testing.T) {
 	if c, o, e := runBF(t, "init", dir, "--name", "viewguard"); c != 0 {
 		t.Fatalf("init: %d %q %q", c, o, e)
 	}
-	bfYAML := "version: 24\nname: viewguard\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\n  other:\n    notes: [concepts/welcome.md]\nloops:\n  job:\n    enabled: true\n    run: [\"/bin/true\"]\n"
+	bfYAML := "version: 24\nname: viewguard\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\n  other:\n    notes: [concepts/welcome.md]\nloops:\n  job:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

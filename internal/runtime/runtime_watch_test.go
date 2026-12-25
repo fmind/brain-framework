@@ -35,25 +35,25 @@ watch:
 loops:
   disabled-lp:
     enabled: false
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
   daemon-lp:
     enabled: true
     mode: daemon
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
   net-lp:
     enabled: true
     network: true
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
     when:
       - every: 1m
   sched-lp:
     enabled: true
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
     when:
       - every: 1m
   ev-lp:
     enabled: true
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
     when:
       - event:
           kind: note.updated

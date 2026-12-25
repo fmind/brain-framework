@@ -46,7 +46,7 @@ loops:
     env_from: [MY_CUSTOM_FLAG]
   ev:
     enabled: true
-    run: ["/bin/true"]
+    run: ["/bin/sh", "-c", "exit 0"]
     when:
       - event:
           kind: em.done
