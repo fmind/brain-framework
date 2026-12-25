@@ -240,29 +240,46 @@ func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, sib
 	}, nil
 }
 
+func normalizeOptionalStringField(rec map[string]any, key, label string, normalize func(string, string) (string, error)) error {
+	raw, exists := rec[key]
+	if !exists {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return nil // leave non-strings intact so JSON Schema fails closed
+	}
+	if s == "" {
+		delete(rec, key)
+		return nil
+	}
+	norm, err := normalize(s, label+"."+key)
+	if err != nil {
+		return err
+	}
+	rec[key] = norm
+	return nil
+}
+
 func normalizeMemoryFields(rec map[string]any, label string, siblingRoots map[string]string) error {
+	if rawText, exists := rec["text"]; exists && rawText == nil {
+		rec["text"] = ""
+	}
+	if rawLinks, exists := rec["links"]; exists && rawLinks == nil {
+		delete(rec, "links")
+	}
 	for _, k := range []string{"created", "updated"} {
-		if s := model.StringField(rec, k); s != "" {
-			norm, err := model.NormalizeISODateOrTime(s, label+"."+k)
-			if err != nil {
-				return err
-			}
-			rec[k] = norm
-		}
-	}
-	if u := model.StringField(rec, "url"); u != "" {
-		norm, err := markdown.ValidateURL(u, label+".url")
-		if err != nil {
+		if err := normalizeOptionalStringField(rec, k, label, model.NormalizeISODateOrTime); err != nil {
 			return err
 		}
-		rec["url"] = norm
 	}
-	if sa := model.StringField(rec, "stale_after"); sa != "" {
-		norm, err := model.ValidateStaleAfter(sa, label+".stale_after")
-		if err != nil {
-			return err
-		}
-		rec["stale_after"] = norm
+	if err := normalizeOptionalStringField(rec, "url", label, markdown.ValidateURL); err != nil {
+		return err
+	}
+	if rawSA, exists := rec["stale_after"]; exists && (rawSA == nil || rawSA == "") {
+		delete(rec, "stale_after")
+	} else if err := normalizeOptionalStringField(rec, "stale_after", label, model.ValidateStaleAfter); err != nil {
+		return err
 	}
 	if rawTags, ok := rec["tags"]; ok {
 		tags, err := markdown.NormalizeTags(rawTags)

@@ -1,6 +1,7 @@
 package records_test
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -189,5 +190,56 @@ func TestRecordsUnbuiltDeletedNoteAndUnsafeLink(t *testing.T) {
 	sig := records.BuildSignature(store, cfg, "41.0.0")
 	if _, err := records.Ingest(ctx, store, cfg, []byte(badLink), records.IngestOptions{Source: "links", Mode: "upsert", BuildSig: sig}); err == nil {
 		t.Fatal("expected javascript: object link rejection")
+	}
+}
+
+func TestIngestDropsEmptyOptionalFieldsAndRejectsInvalidTypes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "emptyf", "Empty optional fields.", "41.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := records.BuildSignature(store, cfg, "41.0.1")
+
+	raw := `{"id":"e1","title":"Empty opt","url":"","created":"","updated":"","stale_after":null,"text":null,"links":null}` + "\n"
+	res, err := records.Ingest(ctx, store, cfg, []byte(raw), records.IngestOptions{Source: "opt", Mode: "upsert", BuildSig: sig})
+	if err != nil || res.Added != 1 {
+		t.Fatalf("expected empty optional fields to ingest cleanly: res=%+v err=%v", res, err)
+	}
+	data, err := os.ReadFile(store.Abs("memories/opt.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"url", "created", "updated", "stale_after", "links"} {
+		if _, exists := stored[omitted]; exists {
+			t.Fatalf("expected %q to be omitted from stored JSONL, got %v", omitted, stored[omitted])
+		}
+	}
+	if txt, ok := stored["text"].(string); !ok || txt != "" {
+		t.Fatalf("expected text to be empty string, got %#v", stored["text"])
+	}
+
+	for _, bad := range []string{
+		`{"id":"b1","title":"Bad url type","url":123}`,
+		`{"id":"b2","title":"Bad url scheme","url":"javascript:alert(1)"}`,
+		`{"id":"b3","title":"Bad created type","created":123}`,
+	} {
+		if _, err := records.Ingest(ctx, store, cfg, []byte(bad+"\n"), records.IngestOptions{Source: "bad", Mode: "upsert", BuildSig: sig}); err == nil {
+			t.Fatalf("expected rejection for %s", bad)
+		}
 	}
 }
