@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
@@ -104,5 +105,45 @@ func TestCLIInitExpandsHome(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fakeHome, "mybrain", "bf.yaml")); err != nil {
 		t.Fatalf("expected bf.yaml under fake HOME: %v", err)
+	}
+}
+
+func TestCLIStatusWatchBareAndViewGuards(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "brain")
+	code, _, errOut := runBF(t, "init", dir, "--name", "watchdemo", "--description", "Watch demo.")
+	if code != 0 || errOut != "" {
+		t.Fatalf("init: code=%d err=%q", code, errOut)
+	}
+	if err := os.WriteFile(
+		filepath.Join(dir, "bf.yaml"),
+		[]byte("version: 24\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, args := range [][]string{
+		{"status", "--brain", dir, "--watch"},
+		{"status", "--watch", "--brain", dir},
+		{"status", "--brain", dir, "--watch", "5"},
+	} {
+		var out, errBuf bytes.Buffer
+		c := cli.Run(ctx, append([]string{"bf"}, args...), &out, &errBuf, "41.0.1-test")
+		if c != 0 || errBuf.String() != "" || !strings.Contains(out.String(), "watchdemo") {
+			t.Fatalf("%v: code=%d out=%q err=%q", args, c, out.String(), errBuf.String())
+		}
+	}
+
+	// --watch --view must fail closed with exit 2.
+	if c, _, _ := runBF(t, "status", "--brain", dir, "--watch", "--view", "pub"); c != 2 {
+		t.Fatalf("expected exit 2 for status --watch --view, got %d", c)
+	}
+	// BF_VIEW active must fail closed with exit 2.
+	t.Setenv("BF_VIEW", "pub")
+	t.Setenv("BF_BRAIN", dir)
+	if c, _, _ := runBF(t, "status", "--watch"); c != 2 {
+		t.Fatalf("expected exit 2 for BF_VIEW status --watch, got %d", c)
 	}
 }

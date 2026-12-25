@@ -244,6 +244,7 @@ func processLoopStdout(
 		}
 		sum := map[string]any{
 			"ok":        true,
+			"mode":      loop.Ingest.Mode,
 			"added":     res.Added,
 			"updated":   res.Updated,
 			"removed":   res.Removed,
@@ -458,15 +459,7 @@ func recordEventFailure(st *state.LoopState, events []state.Event, nowISO string
 
 func advanceTriggerState(st *state.LoopState, opts ExecOptions, nowISO, status string) {
 	if opts.Schedule != nil {
-		st.LastScheduleEnd = nowISO
-		if status == "ok" || status == "skipped" {
-			st.ScheduleFailures = 0
-			if st.ScheduleLast == nil {
-				st.ScheduleLast = map[string]string{}
-			}
-			st.ScheduleLast[ScheduleKey(*opts.Schedule)] = nowISO
-			st.LastScheduled = nowISO
-		}
+		recordScheduleOutcome(st, *opts.Schedule, nowISO, status)
 	}
 	if len(opts.Events) > 0 {
 		st.LastEventEnd = nowISO
@@ -480,6 +473,23 @@ func advanceTriggerState(st *state.LoopState, opts ExecOptions, nowISO, status s
 			}
 		}
 	}
+}
+
+func recordScheduleOutcome(st *state.LoopState, sc config.ScheduleTrigger, nowISO, status string) {
+	st.LastScheduleEnd = nowISO
+	if status != "ok" && status != "skipped" {
+		return
+	}
+	st.ScheduleFailures = 0
+	if st.ScheduleLast == nil {
+		st.ScheduleLast = map[string]string{}
+	}
+	key := ScheduleKey(sc)
+	st.ScheduleLast[key] = nowISO
+	if legacy := legacyScheduleKey(sc); legacy != "" && legacy != key {
+		delete(st.ScheduleLast, legacy)
+	}
+	st.LastScheduled = nowISO
 }
 
 func hasCorpusChange(summary map[string]any) bool {

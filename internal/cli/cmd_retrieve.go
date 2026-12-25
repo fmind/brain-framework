@@ -325,7 +325,7 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 			&cli.StringFlag{Name: "pool", Usage: "filter loops by concurrency pool"},
 			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "include full details"},
 			&cli.BoolFlag{Name: "check", Usage: "exit 1 when attention, orphans, or stale index exist"},
-			&cli.IntFlag{Name: "watch", Usage: "poll read-only status every N seconds"},
+			&cli.IntFlag{Name: "watch", Usage: "poll read-only status every N seconds (default 2 when bare)"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			watchSec := cmd.Int("watch")

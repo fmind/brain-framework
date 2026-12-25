@@ -214,10 +214,25 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 		t.Fatalf("logs --errors: %+v err=%v", lg, err)
 	}
 
-	// Status reports corpus counts and loop row.
+	// Status reports corpus counts and loop row including ingest_mode.
 	st, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true, Check: true})
 	if err != nil || !st.OK || st.Records != 2 || len(st.Loops) != 1 {
 		t.Fatalf("status: %+v err=%v", st, err)
+	}
+	if st.Loops[0].IngestMode != "upsert" {
+		t.Fatalf("expected ingest_mode=upsert on sync loop, got %q", st.Loops[0].IngestMode)
+	}
+	cfg.Loops["plain"] = config.LoopSpec{Name: "plain", Mode: "cycle", Enabled: true, Run: []string{"/bin/true"}}
+	st2, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true})
+	if err != nil {
+		t.Fatalf("status with plain loop: %v", err)
+	}
+	modes := map[string]string{}
+	for _, lp := range st2.Loops {
+		modes[lp.Name] = lp.IngestMode
+	}
+	if modes["sync"] != "upsert" || modes["plain"] != "" {
+		t.Fatalf("unexpected ingest_mode values: %+v", modes)
 	}
 }
 

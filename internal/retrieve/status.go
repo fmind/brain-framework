@@ -46,6 +46,7 @@ type LoopStatusRow struct {
 	Group               string         `json:"group,omitempty"`
 	Pool                string         `json:"pool,omitempty"`
 	Mode                string         `json:"mode"`
+	IngestMode          string         `json:"ingest_mode,omitempty"`
 	Enabled             bool           `json:"enabled"`
 	Paused              bool           `json:"paused,omitzero"`
 	PausedUntil         string         `json:"paused_until,omitempty"`
@@ -332,6 +333,9 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		Error:               errMsg,
 		Trigger:             loopTriggerLabel(lp),
 		LastRun:             st.LastRun,
+	}
+	if lp.Ingest != nil {
+		row.IngestMode = lp.Ingest.Mode
 	}
 	if crashed {
 		row.Status = "crashed"

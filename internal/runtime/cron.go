@@ -139,6 +139,16 @@ func ScheduleKey(sc config.ScheduleTrigger) string {
 	return sc.Raw
 }
 
+func legacyScheduleKey(sc config.ScheduleTrigger) string {
+	if sc.Every > 0 {
+		return "every:" + strconv.FormatInt(int64(sc.Every/time.Second), 10)
+	}
+	if sc.Cron != "" {
+		return "cron:" + sc.Cron
+	}
+	return ""
+}
+
 func cronForTrigger(sc config.ScheduleTrigger) (*cronexpr.Expr, error) {
 	if sc.Parsed != nil {
 		return sc.Parsed, nil
@@ -258,6 +268,11 @@ func scheduleLastISO(sc config.ScheduleTrigger, st *state.LoopState) string {
 	if st.ScheduleLast != nil {
 		if v := st.ScheduleLast[ScheduleKey(sc)]; v != "" {
 			return v
+		}
+		if legacy := legacyScheduleKey(sc); legacy != "" {
+			if v := st.ScheduleLast[legacy]; v != "" {
+				return v
+			}
 		}
 	}
 	if len(st.ScheduleLast) == 0 {

@@ -140,10 +140,13 @@ loops:
 		t.Fatal(err)
 	}
 
-	// Run ingest loop and verify secret redaction + isolated HOME.
+	// Run ingest loop and verify secret redaction + isolated HOME + last_run mode.
 	rres, err := runtime.RunLoops(ctx, store, cfg, runtime.RunOptions{Loops: []string{"ing"}, Version: "41.0.0"})
 	if err != nil || !rres.OK || rres.Ran != 1 {
 		t.Fatalf("ing run: %+v err=%v", rres, err)
+	}
+	if ingSt, err := state.ReadLoopState(store, "ing"); err != nil || ingSt == nil || ingSt.LastRun["mode"] != "upsert" {
+		t.Fatalf("expected last_run.mode=upsert: %+v err=%v", ingSt, err)
 	}
 	logBytes, err := os.ReadFile(store.Abs(state.LogRel("ing")))
 	if err != nil || strings.Contains(string(logBytes), "SECRET_VALUE_987654") {

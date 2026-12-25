@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/urfave/cli/v3"
@@ -159,8 +160,11 @@ func normalizeCLIArgs(args []string, root *cli.Command) (norm, passthrough []str
 		}
 	}
 	tail := before[start:]
-	if cmd.Name == "review" {
+	switch cmd.Name {
+	case "review":
 		tail = rewriteBareDueFlag(tail)
+	case "status":
+		tail = rewriteBareWatchFlag(tail)
 	}
 	interleaved := InterleaveArgs(tail, valFlags)
 	out := make([]string, 0, len(prefix)+len(interleaved))
@@ -195,6 +199,24 @@ func rewriteBareDueFlag(args []string) []string {
 		}
 		if i+1 == len(out) || strings.HasPrefix(out[i+1], "-") {
 			out[i] = "--due=30d"
+		}
+	}
+	return out
+}
+
+func rewriteBareWatchFlag(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := range out {
+		if out[i] != "--watch" {
+			continue
+		}
+		if i+1 == len(out) || strings.HasPrefix(out[i+1], "-") {
+			out[i] = "--watch=2"
+			continue
+		}
+		if _, err := strconv.Atoi(out[i+1]); err != nil {
+			out[i] = "--watch=2"
 		}
 	}
 	return out
