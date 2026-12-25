@@ -34,8 +34,8 @@ github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJ
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
-github.com/fmind/go-claims v0.4.0 h1:GiudMWj5gOs0OT259dWbWPbkjAXoMGFuz8XNRhSOKhU=
-github.com/fmind/go-claims v0.4.0/go.mod h1:muEFENmHpBPJtI+OpzvLNrHKJ6K4H5RxZIeYUuIuMCs=
+github.com/fmind/go-claims v0.6.0 h1:4IGPtXgwM6Cve5P4lBnP8SOYN8umUoplAmLA4ZZYbTE=
+github.com/fmind/go-claims v0.6.0/go.mod h1:Ywzx+/i2M1K8IMyYevUszG9tGVPmkalEKuY6f+bwa2E=
 github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
 github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

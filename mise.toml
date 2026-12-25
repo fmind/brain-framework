@@ -39,8 +39,8 @@ lychee = { version = "0.24.2", os = ["linux", "macos"] }
 shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
 
 [tasks.all]
-description = "Run check, test, and build"
-run = [{ task = "check" }, { task = "test" }, { task = "build" }]
+description = "Run check, test, coverage, and build"
+run = [{ task = "check" }, { task = "test" }, { task = "coverage" }, { task = "build" }]
 
 [tasks.bench]
 description = "Run scale and latency benchmarks against synthetic disk corpora"
@@ -81,6 +81,11 @@ run = "go tool go-claims generate -race ./..."
 description = "Remove build artifacts and temporary coverage files"
 run = "rm -rf bin dist tmp coverage.out"
 
+[tasks.coverage]
+description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
+env.TZ = "UTC"
+run = "go run ./internal/covcheck"
+
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
@@ -93,9 +98,9 @@ description = "Download Go modules and install Git hooks"
 run = ["go mod download", "lefthook install"]
 
 [tasks.test]
-description = "Run offline tests, verify claims/ drift, and enforce merged coverage floors"
+description = "Run offline tests and verify claims/ drift in one pass"
 env.TZ = "UTC"
-run = "go tool go-claims cover -exclude /cmd/bf-bench -blackbox-env BF_TEST_GOCOVERDIR -check-claims -gotestsum"
+run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
 description = "Upgrade Go deps, Go tools, mise pins, GitHub Actions SHAs, and dprint plugins"

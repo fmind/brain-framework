@@ -10,14 +10,12 @@ Plain text default output, global --json structured envelopes, command-scoped --
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                                                                                          | Source                                      |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| [implemented] | [CLI-COLOR: Color flags and NO_COLOR disable ANSI escapes reliably](#cli-color-color-flags-and-no_color-disable-ansi-escapes-reliably)                                                                                                                                         | [`claim_cli_test.go`](../claim_cli_test.go) |
-| [implemented] | [CLI-ENVELOPE: Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr](#cli-envelope-plain-text-is-default-on-stdout---json-emits-structured-envelopes-and-pre-report-errors-emit-structured-json-to-stderr) | [`claim_cli_test.go`](../claim_cli_test.go) |
+| Status        | ID                                                                                                                                                   | Title                                                                                                                    | Source                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| [implemented] | [CLI-COLOR](#cli-color-color-flags-and-no_color-disable-ansi-escapes-reliably)                                                                       | Color flags and NO_COLOR disable ANSI escapes reliably                                                                   | [`claim_cli_test.go`](../claim_cli_test.go) |
+| [implemented] | [CLI-ENVELOPE](#cli-envelope-plain-text-is-default-on-stdout---json-emits-structured-envelopes-and-pre-report-errors-emit-structured-json-to-stderr) | Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr | [`claim_cli_test.go`](../claim_cli_test.go) |
 
 ## CLI-COLOR: Color flags and NO_COLOR disable ANSI escapes reliably
-
-Status: [implemented]
 
 bf honors --no-color, --color=never, and NO_COLOR while permitting explicit --color=always when requested.
 
@@ -26,14 +24,9 @@ Steps:
 - [x] Verify NO_COLOR suppresses ANSI escapes
 - [x] Verify --no-color overrides --color=always
 
-Metadata:
-
-- Source: [`claim_cli_test.go`](../claim_cli_test.go)
-- Tags: `cli`
+Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli`
 
 ## CLI-ENVELOPE: Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr
-
-Status: [implemented]
 
 bf defaults to plain text output for humans and agents; --json emits compact JSON when piped (pretty on TTY). Usage and runtime errors leave stdout empty and emit {"error_code","message"} to stderr under --json or a single sanitized bf: line with optional hint: otherwise.
 
@@ -45,7 +38,4 @@ Steps:
 - [x] Verify cut v40 commands timers and intent are absent
 - [x] Verify version, help, completion, and schema commands
 
-Metadata:
-
-- Source: [`claim_cli_test.go`](../claim_cli_test.go)
-- Tags: `cli` `contract`
+Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `contract`

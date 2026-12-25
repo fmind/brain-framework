@@ -10,13 +10,11 @@ Nested .bf/state/loops/&lt;name>.json state, isolated execution, exit 10/75 hand
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                                               | Source                                          |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| [implemented] | [LOOP-LIFECYCLE: bf run persists nested loop state, redacts secrets, and excludes exit 10/75 from bf logs --errors](#loop-lifecycle-bf-run-persists-nested-loop-state-redacts-secrets-and-excludes-exit-1075-from-bf-logs---errors) | [`claim_loops_test.go`](../claim_loops_test.go) |
+| Status        | ID                                                                                                                               | Title                                                                                             | Source                                          |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| [implemented] | [LOOP-LIFECYCLE](#loop-lifecycle-bf-run-persists-nested-loop-state-redacts-secrets-and-excludes-exit-1075-from-bf-logs---errors) | bf run persists nested loop state, redacts secrets, and excludes exit 10/75 from bf logs --errors | [`claim_loops_test.go`](../claim_loops_test.go) |
 
 ## LOOP-LIFECYCLE: bf run persists nested loop state, redacts secrets, and excludes exit 10/75 from bf logs --errors
-
-Status: [implemented]
 
 Loops run with per-loop locks and nested state files under .bf/state/loops/&lt;name>.json, redact stderr secrets, and keep skipped/deferred exits out of --errors.
 
@@ -26,7 +24,4 @@ Steps:
 - [x] Verify pause, resume, state show, state reset, and state prune
 - [x] Verify bf run --due dispatches matching event-triggered loops
 
-Metadata:
-
-- Source: [`claim_loops_test.go`](../claim_loops_test.go)
-- Tags: `loops` `security`
+Status: [implemented] | Source: [`claim_loops_test.go`](../claim_loops_test.go) | Tags: `loops` `security`

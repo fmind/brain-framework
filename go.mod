@@ -18,7 +18,7 @@ require (
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/fmind/go-claims v0.4.0
+	github.com/fmind/go-claims v0.6.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/google/jsonschema-go v0.4.4
 	github.com/urfave/cli/v3 v3.16.2

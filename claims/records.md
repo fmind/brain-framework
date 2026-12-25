@@ -10,13 +10,11 @@ Upsert/snapshot ingestion, removal guards, forgotten tombstones, and duplicate r
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                              | Source                                              |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| [implemented] | [REC-INGEST: bf ingest enforces snapshot removal guards and forgotten tombstones](#rec-ingest-bf-ingest-enforces-snapshot-removal-guards-and-forgotten-tombstones) | [`claim_records_test.go`](../claim_records_test.go) |
+| Status        | ID                                                                                            | Title                                                               | Source                                              |
+| ------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------- |
+| [implemented] | [REC-INGEST](#rec-ingest-bf-ingest-enforces-snapshot-removal-guards-and-forgotten-tombstones) | bf ingest enforces snapshot removal guards and forgotten tombstones | [`claim_records_test.go`](../claim_records_test.go) |
 
 ## REC-INGEST: bf ingest enforces snapshot removal guards and forgotten tombstones
-
-Status: [implemented]
 
 Upsert adds/updates idempotently, snapshot refuses large removals without --allow-removal, and .forgotten tombstones block re-ingestion.
 
@@ -26,7 +24,4 @@ Steps:
 - [x] Snapshot removing \>50% refuses without --allow-removal
 - [x] Pure-append fast path does not bypass .forgotten tombstones
 
-Metadata:
-
-- Source: [`claim_records_test.go`](../claim_records_test.go)
-- Tags: `records`
+Status: [implemented] | Source: [`claim_records_test.go`](../claim_records_test.go) | Tags: `records`

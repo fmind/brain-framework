@@ -10,14 +10,12 @@ Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance,
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                       | Source                                            |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| [implemented] | [CFG-V24-STRICT: bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields](#cfg-v24-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-v40-fields) | [`claim_config_test.go`](../claim_config_test.go) |
-| [implemented] | [CFG-VIEW-LOCK: BF_VIEW locks brain discovery fail-closed](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed)                                                                        | [`claim_config_test.go`](../claim_config_test.go) |
+| Status        | ID                                                                                                           | Title                                                                         | Source                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------- |
+| [implemented] | [CFG-V24-STRICT](#cfg-v24-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-v40-fields) | bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields | [`claim_config_test.go`](../claim_config_test.go) |
+| [implemented] | [CFG-VIEW-LOCK](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed)                                    | BF_VIEW locks brain discovery fail-closed                                     | [`claim_config_test.go`](../claim_config_test.go) |
 
 ## CFG-V24-STRICT: bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields
-
-Status: [implemented]
 
 bf.yaml must be version 24 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.
 
@@ -29,18 +27,10 @@ Steps:
 - [x] Reject removed_allow_intents
 - [x] Accept valid v24 group run and debounce inheritance
 
-Metadata:
-
-- Source: [`claim_config_test.go`](../claim_config_test.go)
-- Tags: `config` `security`
+Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `security`
 
 ## CFG-VIEW-LOCK: BF_VIEW locks brain discovery fail-closed
 
-Status: [implemented]
-
 When BF_VIEW is set, attempting to override to a different brain root via --brain fails closed.
 
-Metadata:
-
-- Source: [`claim_config_test.go`](../claim_config_test.go)
-- Tags: `config` `security`
+Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `security`

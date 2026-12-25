@@ -10,13 +10,11 @@ FTS5 BM25 search with diacritic folding and section anchors, strict --budget bat
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                            | Source                                                  |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [implemented] | [RET-SEARCH-BUDGET: bf query folds diacritics with section anchors and bf read --budget never overflows](#ret-search-budget-bf-query-folds-diacritics-with-section-anchors-and-bf-read---budget-never-overflows) | [`claim_retrieval_test.go`](../claim_retrieval_test.go) |
+| Status        | ID                                                                                                                          | Title                                                                               | Source                                                  |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [implemented] | [RET-SEARCH-BUDGET](#ret-search-budget-bf-query-folds-diacritics-with-section-anchors-and-bf-read---budget-never-overflows) | bf query folds diacritics with section anchors and bf read --budget never overflows | [`claim_retrieval_test.go`](../claim_retrieval_test.go) |
 
 ## RET-SEARCH-BUDGET: bf query folds diacritics with section anchors and bf read --budget never overflows
-
-Status: [implemented]
 
 FTS5 search folds Latin diacritics, attributes section anchors, isolates --view scopes, and caps batch text output strictly at --budget bytes.
 
@@ -27,7 +25,4 @@ Steps:
 - [x] Batch read --budget strictly caps total stdout bytes
 - [x] View export scrubs private notes/sections and omits search: exclude
 
-Metadata:
-
-- Source: [`claim_retrieval_test.go`](../claim_retrieval_test.go)
-- Tags: `retrieval` `security`
+Status: [implemented] | Source: [`claim_retrieval_test.go`](../claim_retrieval_test.go) | Tags: `retrieval` `security`
