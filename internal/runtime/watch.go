@@ -24,11 +24,10 @@ import (
 
 const (
 	// WatchLockRel is the unified brain-relative lock serializing active bf watch instances.
-	WatchLockRel = ".bf/locks/watch.lock"
+	WatchLockRel = state.WatchLockRel
 
 	fsDebounceDuration = 150 * time.Millisecond
 	statSweepInterval  = 30 * time.Second
-	recoveryInterval   = 300 * time.Second
 	wakeJumpThreshold  = 30 * time.Second
 	netProbeCacheTTL   = 10 * time.Second
 	netProbeRetryDelay = 15 * time.Second
@@ -55,25 +54,15 @@ type PoolUsage struct {
 
 // WatchSnapshot broadcasts live watch telemetry to renderers.
 type WatchSnapshot struct {
-	Time         time.Time        `json:"time"`
-	Brain        string           `json:"brain"`
-	Online       bool             `json:"online"`
-	EventsSeq    int              `json:"events_seq"`
-	Pools        []PoolUsage      `json:"pools"`
-	ActiveLoops  []string         `json:"active_loops,omitempty"`
-	RecentNotice string           `json:"recent_notice,omitempty"`
-	ConfigErr    string           `json:"config_err,omitempty"`
-	Actions      OwnerActions     `json:"-"`
-	Config       *config.Config   `json:"-"`
-	Now          func() time.Time `json:"-"`
-}
-
-// OwnerActions provides gated mutating controls for the interactive bf watch cockpit.
-type OwnerActions interface {
-	Pause(loopName string) error
-	Resume(loopName string) error
-	RunNow(loopName string) error
-	ResetErrors(loopName string) error
+	Time         time.Time      `json:"time"`
+	Brain        string         `json:"brain"`
+	Online       bool           `json:"online"`
+	EventsSeq    int            `json:"events_seq"`
+	Pools        []PoolUsage    `json:"pools"`
+	ActiveLoops  []string       `json:"active_loops,omitempty"`
+	RecentNotice string         `json:"recent_notice,omitempty"`
+	ConfigErr    string         `json:"config_err,omitempty"`
+	Config       *config.Config `json:"-"`
 }
 
 type watcherEngine struct {
@@ -99,11 +88,9 @@ type watcherEngine struct {
 	lastNetProbe  time.Time
 	wakeHoldUntil time.Time
 	recentNotice  string
-	runNowCh      chan string
 	configDirty   bool
 	buildDirty    bool
 	stateDirty    bool
-	lastBuildAt   time.Time
 	daemons       *DaemonSupervisor
 	fsWatcher     *fsnotify.Watcher
 	watchedDirs   map[string]bool
@@ -113,49 +100,6 @@ type poolSem struct {
 	ch     chan struct{}
 	active int
 	limit  int
-}
-
-func (e *watcherEngine) Pause(loopName string) error {
-	if err := state.PauseLoops(e.store, []string{loopName}, time.Time{}); err != nil {
-		return err
-	}
-	e.invalidateState(loopName)
-	e.setNotice("paused " + loopName)
-	return nil
-}
-
-func (e *watcherEngine) Resume(loopName string) error {
-	if err := state.ResumeLoops(e.store, []string{loopName}); err != nil {
-		return err
-	}
-	e.invalidateState(loopName)
-	e.setNotice("resumed " + loopName)
-	return nil
-}
-
-func (e *watcherEngine) RunNow(loopName string) error {
-	e.mu.Lock()
-	_, ok := e.cfg.Loops[loopName]
-	e.mu.Unlock()
-	if !ok {
-		return model.NewUsageError("unknown loop: " + loopName)
-	}
-	select {
-	case e.runNowCh <- loopName:
-		e.setNotice("queued " + loopName)
-	default:
-		e.setNotice("run queue busy")
-	}
-	return nil
-}
-
-func (e *watcherEngine) ResetErrors(loopName string) error {
-	if err := state.ResetLoops(e.store, []string{loopName}, true); err != nil {
-		return err
-	}
-	e.invalidateState(loopName)
-	e.setNotice("reset errors for " + loopName)
-	return nil
 }
 
 func (e *watcherEngine) invalidateState(loopName string) {
@@ -200,9 +144,6 @@ func (e *watcherEngine) setNotice(msg string) {
 // Watch runs the event-driven supervisor loop until ctx cancellation or SIGINT/SIGTERM,
 // returning the POSIX exit code (0, 130 for SIGINT, 143 for SIGTERM).
 func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts WatchOptions) (int, error) {
-	if err := checkLegacyV40Guard(store, cfg); err != nil {
-		return model.ExitFail, err
-	}
 	lk, err := fsx.AcquireLock(store.Root(), WatchLockRel, 0)
 	if err != nil {
 		if errors.Is(err, fsx.ErrBusy) {
@@ -225,6 +166,10 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 	if probeFn == nil {
 		probeFn = defaultNetworkProbe
 	}
+	initCursor, err := initialEventCursor(store, cfg)
+	if err != nil {
+		return model.ExitFail, err
+	}
 	eng := &watcherEngine{
 		store:       store,
 		version:     opts.Version,
@@ -237,9 +182,8 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 		pending:     map[string]*PendingEventState{},
 		loopStates:  map[string]*state.LoopState{},
 		runHistory:  map[string][]time.Time{},
-		cursorSeq:   initialEventCursor(store, cfg),
+		cursorSeq:   initCursor,
 		online:      true,
-		runNowCh:    make(chan string, 32),
 		fsWatcher:   fsw,
 		watchedDirs: map[string]bool{},
 	}
@@ -285,10 +229,8 @@ func (e *watcherEngine) eventLoop(
 ) int {
 	tick := time.NewTicker(tickInterval)
 	sweep := time.NewTicker(statSweepInterval)
-	recovery := time.NewTicker(recoveryInterval)
 	defer tick.Stop()
 	defer sweep.Stop()
-	defer recovery.Stop()
 
 	var debounceTimer *time.Timer
 	var debounceCh <-chan time.Time
@@ -331,13 +273,8 @@ func (e *watcherEngine) eventLoop(
 		case <-debounceCh:
 			debounceCh = nil
 			e.handleDebouncedFS(ctx, time.Now().UTC())
-		case name := <-e.runNowCh:
-			e.dispatchManual(ctx, wg, name, time.Now().UTC())
 		case <-sweep.C:
 			e.handleStatSweep(ctx, time.Now().UTC())
-		case <-recovery.C:
-			e.reloadConfigAndReconcile(ctx, time.Now().UTC())
-			e.runBuildIfNeeded(ctx)
 		case now := <-tick.C:
 			lastWall = e.onTick(ctx, wg, lastWall, now)
 		}
@@ -516,20 +453,40 @@ func (e *watcherEngine) reloadConfigAndReconcile(ctx context.Context, now time.T
 }
 
 func (e *watcherEngine) runBuildIfNeeded(ctx context.Context) {
-	unbuilt, _ := records.UnbuiltNoteRefs(e.store)
-	if len(unbuilt) == 0 {
+	unbuilt, corrupt, err := records.NotesNeedBuild(e.store)
+	if err != nil {
+		e.setNotice("build scan error: " + err.Error())
+		e.broadcastSnapshot(time.Now().UTC())
+		return
+	}
+	if len(unbuilt) == 0 && !corrupt {
 		return
 	}
 	e.mu.Lock()
 	cfg := e.cfg
 	e.mu.Unlock()
-	_, _ = records.BuildNotes(ctx, e.store, cfg, e.version, false, func(kind, source string, data map[string]any) error {
-		_, _, err := e.bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{})
-		return err
+	res, err := records.BuildNotes(ctx, e.store, cfg, e.version, false, func(kind, source string, data map[string]any) error {
+		_, _, emitErr := e.bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{})
+		return emitErr
 	})
-	e.mu.Lock()
-	e.lastBuildAt = time.Now().UTC()
-	e.mu.Unlock()
+	if err != nil {
+		e.setNotice("build error: " + err.Error())
+		e.broadcastSnapshot(time.Now().UTC())
+		return
+	}
+	if !res.OK {
+		msg := "build failed: " + strings.Join(res.Problems, "; ")
+		if res.IndexWarning != "" {
+			msg += " (index warning: " + res.IndexWarning + ")"
+		}
+		e.setNotice(msg)
+		e.broadcastSnapshot(time.Now().UTC())
+		return
+	}
+	if res.IndexWarning != "" {
+		e.setNotice("index warning: " + res.IndexWarning)
+		e.broadcastSnapshot(time.Now().UTC())
+	}
 }
 
 func defaultNetworkProbe(ctx context.Context) bool {
@@ -577,9 +534,7 @@ func (e *watcherEngine) broadcastSnapshot(now time.Time) {
 		ActiveLoops:  active,
 		RecentNotice: e.recentNotice,
 		ConfigErr:    e.cfgErr,
-		Actions:      e,
 		Config:       cfg,
-		Now:          time.Now,
 	}
 	e.mu.Unlock()
 	e.onSnap(snap)
@@ -628,22 +583,25 @@ type WatchTickRunner struct {
 func NewWatchTickRunner(store *fsx.Store, cfg *config.Config, version string) *WatchTickRunner {
 	bus := state.NewEventBus(store)
 	bus.EnableDedupeCache()
-	return &WatchTickRunner{
-		eng: &watcherEngine{
-			store:      store,
-			version:    version,
-			bus:        bus,
-			netProbe:   func(context.Context) bool { return true },
-			cfg:        cfg,
-			pools:      makePools(cfg),
-			active:     map[string]bool{},
-			pending:    map[string]*PendingEventState{},
-			loopStates: map[string]*state.LoopState{},
-			runHistory: map[string][]time.Time{},
-			cursorSeq:  initialEventCursor(store, cfg),
-			online:     true,
-		},
+	initCursor, initErr := initialEventCursor(store, cfg)
+	eng := &watcherEngine{
+		store:      store,
+		version:    version,
+		bus:        bus,
+		netProbe:   func(context.Context) bool { return true },
+		cfg:        cfg,
+		pools:      makePools(cfg),
+		active:     map[string]bool{},
+		pending:    map[string]*PendingEventState{},
+		loopStates: map[string]*state.LoopState{},
+		runHistory: map[string][]time.Time{},
+		cursorSeq:  initCursor,
+		online:     true,
 	}
+	if initErr != nil {
+		eng.setNotice("events: " + initErr.Error())
+	}
+	return &WatchTickRunner{eng: eng}
 }
 
 // Tick polls events and evaluates due schedules across all loops once.

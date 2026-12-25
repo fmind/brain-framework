@@ -30,7 +30,7 @@ func CompileCoreSchema() (*jsonschema.Resolved, error) {
 			errCoreSchema = err
 			return
 		}
-		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/record.schema.json")
+		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/record.schema.json")
 	})
 	return coreSchemaVal, errCoreSchema
 }
@@ -82,20 +82,4 @@ func ValidatePrepared(coreSch, domainSch *jsonschema.Resolved, inst any, label s
 		}
 	}
 	return nil
-}
-
-// ValidateRecord decodes canon once and validates it against the supplied schemas.
-func ValidateRecord(sch *jsonschema.Resolved, rec any, label string) error {
-	if sch == nil {
-		return nil
-	}
-	canon, err := model.EncodeJSON(rec)
-	if err != nil {
-		return err
-	}
-	var inst any
-	if err := json.Unmarshal(canon, &inst); err != nil {
-		return model.NewRuntimeError("schema_error", label+": "+err.Error(), err)
-	}
-	return ValidatePrepared(sch, nil, inst, label)
 }

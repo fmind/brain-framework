@@ -15,33 +15,21 @@ import (
 type Theme struct {
 	IsDark bool
 
-	Primary   color.Color
-	AccentBG  color.Color
-	Accent2   color.Color
-	Accent2BG color.Color
-	Text      color.Color
-	Muted     color.Color
-	Subtle    color.Color
-	Border    color.Color
-	Surface   color.Color
-	OK        color.Color
-	OKBG      color.Color
-	Err       color.Color
-	ErrBG     color.Color
-	Warn      color.Color
-	WarnBG    color.Color
-	Run       color.Color
-	RunBG     color.Color
-	BrandFG   color.Color
+	Primary  color.Color
+	AccentBG color.Color
+	Muted    color.Color
+	Border   color.Color
+	OK       color.Color
+	Err      color.Color
+	Warn     color.Color
+	Run      color.Color
 
-	BrandPill    lipgloss.Style
-	BadgeOK      lipgloss.Style
-	BadgeErr     lipgloss.Style
-	BadgeWarn    lipgloss.Style
-	BadgeRun     lipgloss.Style
-	BadgeDim     lipgloss.Style
-	BadgeAccent  lipgloss.Style
-	BadgeAccent2 lipgloss.Style
+	BrandPill lipgloss.Style
+	BadgeOK   lipgloss.Style
+	BadgeErr  lipgloss.Style
+	BadgeWarn lipgloss.Style
+	BadgeRun  lipgloss.Style
+	BadgeDim  lipgloss.Style
 
 	TabActive   lipgloss.Style
 	TabInactive lipgloss.Style
@@ -52,8 +40,6 @@ type Theme struct {
 
 	TableHeader lipgloss.Style
 	RowSelected lipgloss.Style
-	RowNormal   lipgloss.Style
-	RowMuted    lipgloss.Style
 
 	TextStyle   lipgloss.Style
 	MutedStyle  lipgloss.Style
@@ -69,11 +55,6 @@ type Theme struct {
 	PoolIdle lipgloss.Style
 	PoolBusy lipgloss.Style
 	PoolFull lipgloss.Style
-
-	Card     lipgloss.Style
-	CardOK   lipgloss.Style
-	CardWarn lipgloss.Style
-	CardErr  lipgloss.Style
 }
 
 // DefaultTheme constructs an adaptive Fmind palette aligned with docs/assets/theme.tape.
@@ -83,10 +64,8 @@ func DefaultTheme(isDark bool) Theme {
 	primary := ld(lipgloss.Color("#174EA6"), lipgloss.Color("#8AB4F8"))
 	accentBG := ld(lipgloss.Color("#D2E3FC"), lipgloss.Color("#1F375B"))
 	accent2 := ld(lipgloss.Color("#681DA8"), lipgloss.Color("#D7AEFB"))
-	accent2BG := ld(lipgloss.Color("#F3E8FD"), lipgloss.Color("#351F4A"))
 	text := ld(lipgloss.Color("#202124"), lipgloss.Color("#E8EAED"))
 	muted := ld(lipgloss.Color("#595D62"), lipgloss.Color("#9AA0A6"))
-	subtle := ld(lipgloss.Color("#80868B"), lipgloss.Color("#6E7378"))
 	border := ld(lipgloss.Color("#9AA0A6"), lipgloss.Color("#5F6368"))
 	surface := ld(lipgloss.Color("#F1F3F4"), lipgloss.Color("#282A2E"))
 	okCol := ld(lipgloss.Color("#0D652D"), lipgloss.Color("#81C995"))
@@ -100,38 +79,25 @@ func DefaultTheme(isDark bool) Theme {
 	brandFG := ld(lipgloss.Color("#FFFFFF"), lipgloss.Color("#111318"))
 
 	pill := lipgloss.NewStyle().Bold(true).Padding(0, 1)
-	cardBase := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 
 	return Theme{
 		IsDark: isDark,
 
-		Primary:   primary,
-		AccentBG:  accentBG,
-		Accent2:   accent2,
-		Accent2BG: accent2BG,
-		Text:      text,
-		Muted:     muted,
-		Subtle:    subtle,
-		Border:    border,
-		Surface:   surface,
-		OK:        okCol,
-		OKBG:      okBG,
-		Err:       errCol,
-		ErrBG:     errBG,
-		Warn:      warnCol,
-		WarnBG:    warnBG,
-		Run:       runCol,
-		RunBG:     runBG,
-		BrandFG:   brandFG,
+		Primary:  primary,
+		AccentBG: accentBG,
+		Muted:    muted,
+		Border:   border,
+		OK:       okCol,
+		Err:      errCol,
+		Warn:     warnCol,
+		Run:      runCol,
 
-		BrandPill:    pill.Foreground(brandFG).Background(primary),
-		BadgeOK:      pill.Foreground(okCol).Background(okBG),
-		BadgeErr:     pill.Foreground(errCol).Background(errBG),
-		BadgeWarn:    pill.Foreground(warnCol).Background(warnBG),
-		BadgeRun:     pill.Foreground(runCol).Background(runBG),
-		BadgeDim:     lipgloss.NewStyle().Foreground(muted).Background(surface).Padding(0, 1),
-		BadgeAccent:  pill.Foreground(primary).Background(accentBG),
-		BadgeAccent2: pill.Foreground(accent2).Background(accent2BG),
+		BrandPill: pill.Foreground(brandFG).Background(primary),
+		BadgeOK:   pill.Foreground(okCol).Background(okBG),
+		BadgeErr:  pill.Foreground(errCol).Background(errBG),
+		BadgeWarn: pill.Foreground(warnCol).Background(warnBG),
+		BadgeRun:  pill.Foreground(runCol).Background(runBG),
+		BadgeDim:  lipgloss.NewStyle().Foreground(muted).Background(surface).Padding(0, 1),
 
 		TabActive:   lipgloss.NewStyle().Bold(true).Foreground(primary).Background(accentBG).Padding(0, 1),
 		TabInactive: lipgloss.NewStyle().Foreground(muted).Padding(0, 1),
@@ -142,8 +108,6 @@ func DefaultTheme(isDark bool) Theme {
 
 		TableHeader: lipgloss.NewStyle().Bold(true).Foreground(muted).Background(surface),
 		RowSelected: lipgloss.NewStyle().Bold(true).Foreground(primary).Background(accentBG),
-		RowNormal:   lipgloss.NewStyle().Foreground(text),
-		RowMuted:    lipgloss.NewStyle().Foreground(muted),
 
 		TextStyle:   lipgloss.NewStyle().Foreground(text),
 		MutedStyle:  lipgloss.NewStyle().Foreground(muted),
@@ -159,11 +123,6 @@ func DefaultTheme(isDark bool) Theme {
 		PoolIdle: lipgloss.NewStyle().Foreground(muted).Background(surface).Padding(0, 1),
 		PoolBusy: lipgloss.NewStyle().Bold(true).Foreground(runCol).Background(runBG).Padding(0, 1),
 		PoolFull: lipgloss.NewStyle().Bold(true).Foreground(warnCol).Background(warnBG).Padding(0, 1),
-
-		Card:     cardBase.BorderForeground(border),
-		CardOK:   cardBase.BorderForeground(okCol),
-		CardWarn: cardBase.BorderForeground(warnCol),
-		CardErr:  cardBase.BorderForeground(errCol),
 	}
 }
 

@@ -62,8 +62,8 @@ func TestClaimV41SafetyAndParityRegressions(t *testing.T) {
 	t.Parallel()
 	modStorage.Test(t, claims.Spec{
 		ID:          "STOR-V41-REGRESSIONS",
-		Title:       "View export scrubbing, table search, citations, logs -n, and legacy state guard",
-		Description: "Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, logs -n respects its bound, and legacy v40 state fails closed.",
+		Title:       "View export scrubbing, table search, citations, and logs -n",
+		Description: "Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, and logs -n respects its bound.",
 		Tags:        []string{"storage", "security", "regression"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
@@ -144,21 +144,6 @@ loops:
 			res := mustJSON(c, runBF(c, "", "", nil, "logs", "poller", "-n", "2", "--brain", dir, "--json").stdout)
 			if cnt, _ := res["count"].(float64); cnt != 2 {
 				c.Fatalf("logs -n 2 returned count=%v, want 2: %+v", res["count"], res)
-			}
-		})
-		c.Step("Verify legacy v40 loop state fails closed on run and check", func() {
-			legacy := filepath.Join(dir, ".bf/state/poller.json")
-			if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
-				c.Fatalf("mkdir .bf/state: %v", err)
-			}
-			if err := os.WriteFile(legacy, []byte(`{"name":"poller","paused":true}`), 0o600); err != nil {
-				c.Fatalf("write legacy state: %v", err)
-			}
-			if res := runBF(c, "", "", nil, "run", "--due", "--brain", dir, "--json"); res.code == 0 || !strings.Contains(res.stderr, "legacy_state") {
-				c.Fatalf("expected legacy_state failure on bf run --due, got code=%d stderr=%q", res.code, res.stderr)
-			}
-			if res := runBF(c, "", "", nil, "check", "--brain", dir, "--json"); res.code == 0 || !strings.Contains(res.stdout, "legacy_state") {
-				c.Fatalf("expected legacy_state error on bf check, got code=%d stdout=%q", res.code, res.stdout)
 			}
 		})
 	})

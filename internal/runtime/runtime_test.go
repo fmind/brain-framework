@@ -13,6 +13,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/records"
 	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -39,13 +40,13 @@ func TestCronDSTActiveHoursAndWindow(t *testing.T) {
 	}
 
 	// Overnight active_hours wrap (22:00-06:00).
-	if !runtime.InActiveHours("22:00-06:00", time.Date(2026, 1, 1, 23, 30, 0, 0, time.UTC), time.UTC) {
+	if !schedule.InActiveHours("22:00-06:00", time.Date(2026, 1, 1, 23, 30, 0, 0, time.UTC), time.UTC) {
 		t.Fatal("expected 23:30 inside 22:00-06:00")
 	}
-	if runtime.InActiveHours("22:00-06:00", time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), time.UTC) {
+	if schedule.InActiveHours("22:00-06:00", time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), time.UTC) {
 		t.Fatal("expected 12:00 outside 22:00-06:00")
 	}
-	if !runtime.InActiveHours("22:00-06:00", time.Date(2026, 1, 2, 5, 59, 0, 0, time.UTC), time.UTC) {
+	if !schedule.InActiveHours("22:00-06:00", time.Date(2026, 1, 2, 5, 59, 0, 0, time.UTC), time.UTC) {
 		t.Fatal("expected 05:59 inside 22:00-06:00")
 	}
 }

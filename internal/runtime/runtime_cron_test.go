@@ -14,26 +14,9 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
-func TestRuntimeCronSchedulesPendingStateAndDaemonErrors(t *testing.T) {
+func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-
-	// Cron schedule overdue and due checks.
-	cronLP := config.LoopSpec{
-		Name: "cr", Enabled: true, Mode: "cycle",
-		Schedules: []config.ScheduleTrigger{{Name: "hourly", Raw: "0 * * * *", Cron: "0 * * * *", MaxDelay: 10 * time.Minute}},
-	}
-	oldSt := &state.LoopState{Name: "cr", ScheduleLast: map[string]string{"hourly": now.Add(-3 * time.Hour).Format(time.RFC3339)}}
-	if !runtime.IsScheduleOverdue(cronLP, oldSt, now.Add(15*time.Minute), time.UTC) {
-		t.Fatal("expected cron overdue")
-	}
-	if due := runtime.DueSchedules(cronLP, oldSt, now.Add(5*time.Minute), time.UTC); len(due) != 1 {
-		t.Fatalf("expected cron due: %+v", due)
-	}
-	// Outside max_delay returns not due.
-	if due := runtime.DueSchedules(cronLP, oldSt, now.Add(20*time.Minute), time.UTC); len(due) != 0 {
-		t.Fatalf("expected cron skipped beyond max_delay: %+v", due)
-	}
 
 	// PendingEventState cooldown, cursor flush amortization, and drain.
 	var p runtime.PendingEventState
@@ -100,63 +83,9 @@ func TestRuntimeCronSchedulesPendingStateAndDaemonErrors(t *testing.T) {
 	}
 }
 
-func TestLegacyV40ScheduleLastKeys(t *testing.T) {
+func TestLegacyV40ScheduleLastCleanup(t *testing.T) {
 	t.Parallel()
-	paris, err := time.LoadLocation("Europe/Paris")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Legacy every:<secs> prevents firing when recent and flags overdue when stale.
-	everyLP := config.LoopSpec{
-		Name: "ev", Enabled: true, Mode: "cycle",
-		Schedules: []config.ScheduleTrigger{{Raw: "1h", Every: time.Hour}},
-	}
 	now := time.Date(2026, 12, 25, 7, 0, 0, 0, time.UTC)
-	recentSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"every:3600": now.Add(-15 * time.Minute).Format(time.RFC3339)}}
-	if due := runtime.DueSchedules(everyLP, recentSt, now, time.UTC); len(due) != 0 {
-		t.Fatalf("expected legacy every:3600 recent not due: %+v", due)
-	}
-	if runtime.IsScheduleOverdue(everyLP, recentSt, now, time.UTC) {
-		t.Fatal("expected legacy every:3600 recent not overdue")
-	}
-	staleSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"every:3600": now.Add(-3 * time.Hour).Format(time.RFC3339)}}
-	if !runtime.IsScheduleOverdue(everyLP, staleSt, now, time.UTC) {
-		t.Fatal("expected legacy every:3600 stale overdue")
-	}
-
-	// Legacy cron:<expr> prevents Sunday 08:00 Europe/Paris from re-firing on Friday Dec 25.
-	weeklyLP := config.LoopSpec{
-		Name: "weekly-review", Enabled: true, Mode: "cycle",
-		Schedules: []config.ScheduleTrigger{{Raw: "0 8 * * 0", Cron: "0 8 * * 0"}},
-	}
-	weeklySt := &state.LoopState{
-		Name:         "weekly-review",
-		ScheduleLast: map[string]string{"cron:0 8 * * 0": "2026-12-20T07:00:42Z"},
-	}
-	if due := runtime.DueSchedules(weeklyLP, weeklySt, now, paris); len(due) != 0 {
-		t.Fatalf("expected legacy cron:0 8 * * 0 not due: %+v", due)
-	}
-	if runtime.IsScheduleOverdue(weeklyLP, weeklySt, now, paris) {
-		t.Fatal("expected legacy cron:0 8 * * 0 not overdue")
-	}
-
-	// Named cron trigger still recognizes legacy cron:<expr>.
-	namedLP := config.LoopSpec{
-		Name: "shared", Enabled: true, Mode: "cycle",
-		Schedules: []config.ScheduleTrigger{{Name: "morning", Raw: "0 8 * * *", Cron: "0 8 * * *"}},
-	}
-	namedSt := &state.LoopState{
-		Name:         "shared",
-		ScheduleLast: map[string]string{"cron:0 8 * * *": "2026-12-25T07:00:05Z"},
-	}
-	if due := runtime.DueSchedules(namedLP, namedSt, now.Add(5*time.Minute), paris); len(due) != 0 {
-		t.Fatalf("expected named cron trigger with legacy key not due: %+v", due)
-	}
-	if runtime.IsScheduleOverdue(namedLP, namedSt, now.Add(15*time.Minute), paris) {
-		t.Fatal("expected named cron trigger with legacy key not overdue")
-	}
-
 	// Running a scheduled loop writes the canonical key and deletes the legacy key.
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")

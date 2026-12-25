@@ -1,6 +1,7 @@
 package state_test
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,12 +222,30 @@ func TestEventBusDedupeTailHealAndListVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed, err := state.ListEvents(store, "test", state.ListEventsOptions{Limit: 10})
-	if err != nil || listed.Total != 3 || listed.ExcludedEvents != 1 {
+	if err != nil || listed.Total == nil || *listed.Total != 3 || listed.ExcludedEvents != 1 {
 		t.Fatalf("default list should hide notes.built: %+v err=%v", listed, err)
 	}
 	explicit, err := state.ListEvents(store, "test", state.ListEventsOptions{Kind: "notes.built", Limit: 10})
-	if err != nil || explicit.Total != 1 || explicit.Items[0].Kind != "notes.built" {
+	if err != nil || explicit.Total == nil || *explicit.Total != 1 || explicit.Items[0].Kind != "notes.built" {
 		t.Fatalf("explicit kind list: %+v err=%v", explicit, err)
+	}
+	// Truncated list omits total; untruncated empty list keeps "total":0.
+	truncEv, err := state.ListEvents(store, "test", state.ListEventsOptions{Limit: 2})
+	if err != nil || !truncEv.Truncated || truncEv.Total != nil || truncEv.Count != 2 {
+		t.Fatalf("truncated ListEvents: %+v err=%v", truncEv, err)
+	}
+	truncRaw, err := json.Marshal(truncEv)
+	if err != nil || strings.Contains(string(truncRaw), `"total"`) {
+		t.Fatalf("truncated ListEvents JSON must omit total: %s err=%v", truncRaw, err)
+	}
+	emptyStore := openTempStore(t)
+	emptyEv, err := state.ListEvents(emptyStore, "empty", state.ListEventsOptions{Limit: 2})
+	if err != nil || emptyEv.Truncated || emptyEv.Total == nil || *emptyEv.Total != 0 {
+		t.Fatalf("empty ListEvents: %+v err=%v", emptyEv, err)
+	}
+	emptyRaw, err := json.Marshal(emptyEv)
+	if err != nil || !strings.Contains(string(emptyRaw), `"total":0`) {
+		t.Fatalf("empty ListEvents JSON must include total:0: %s err=%v", emptyRaw, err)
 	}
 
 	// Inject corrupt partial tail and verify EmitOutputEvents heals and continues seq.
@@ -244,8 +263,8 @@ func TestEventBusDedupeTailHealAndListVisibility(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("EmitOutputEvents: n=%d err=%v", n, err)
 	}
-	first, latest := state.EventBounds(store)
-	if first != 1 || latest != 5 {
-		t.Fatalf("bounds = (%d, %d), want (1, 5)", first, latest)
+	first, latest, err := state.EventBounds(store)
+	if err != nil || first != 1 || latest != 5 {
+		t.Fatalf("bounds = (%d, %d) err=%v, want (1, 5)", first, latest, err)
 	}
 }

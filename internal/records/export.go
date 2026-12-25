@@ -65,12 +65,15 @@ func ExportView(ctx context.Context, store *fsx.Store, cfg *config.Config, versi
 		return ExportViewResult{}, err
 	}
 	if !opts.DryRun {
-		lockRel := ".bf/locks/export-" + model.DigestHex([]byte(destAbs))[:16] + ".lock"
+		lockRel := ".bf/locks/view-" + view.Name + ".lock"
 		lk, err := fsx.AcquireLock(store.Root(), lockRel, 30*time.Second)
 		if err != nil {
 			return ExportViewResult{}, err
 		}
 		defer func() { _ = lk.Release() }()
+	}
+	if err := validateExistingExportDir(destAbs); err != nil {
+		return ExportViewResult{}, err
 	}
 	notePaths, err := collectViewNotes(store, view)
 	if err != nil {
@@ -156,9 +159,6 @@ func resolveExportDest(store *fsx.Store, rawDest string) (string, error) {
 		if destClean == cacheRoot || !isSubpath(cacheRoot, destClean) {
 			return "", model.NewUsageError("DEST inside source brain must live under .bf/cache/")
 		}
-	}
-	if err := validateExistingExportDir(destClean); err != nil {
-		return "", err
 	}
 	return destClean, nil
 }
@@ -425,6 +425,9 @@ func buildAndSwapExport(
 		return 0, err
 	}
 
+	if err := validateExistingExportDir(destAbs); err != nil {
+		return 0, err
+	}
 	if err := fsx.SwapDirAtomic(parentDir, stageName, filepath.Base(destAbs)); err != nil {
 		return 0, err
 	}

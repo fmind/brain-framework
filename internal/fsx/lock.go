@@ -156,7 +156,7 @@ func IsLockHeld(root *os.Root, rel string) (bool, error) {
 	return false, err
 }
 
-var orphanLockPrefixes = []string{"loop-", "state-", "log-", "source-", "view-"}
+var orphanLockPrefixes = []string{"loop-", "state-", "log-", "source-", "view-", "export-"}
 
 // TryUnlinkOrphanLock removes an unlocked orphan lock file under .bf/locks/
 // matching one of the managed lock prefixes.

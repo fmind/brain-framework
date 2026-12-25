@@ -2,21 +2,23 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/bubbles/v2/help"
-	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/fmind/brain-framework/v41/internal/model"
 	"github.com/fmind/brain-framework/v41/internal/render"
 	"github.com/fmind/brain-framework/v41/internal/runtime"
 )
@@ -73,11 +75,48 @@ type refreshTickMsg struct {
 	gen uint64
 }
 
+type loadGate struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (g *loadGate) tryEnter() bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.wg.Add(1)
+	return true
+}
+
+func (g *loadGate) done() {
+	if g != nil {
+		g.wg.Done()
+	}
+}
+
+func (g *loadGate) closeAndWait() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	g.wg.Wait()
+}
+
 // Model holds state for the read-only Bubble Tea v2 cockpit.
 //
 //nolint:recvcheck // Bubble Tea requires value receivers on Init/Update/View while Update mutates the addressable copy via helpers.
 type Model struct {
 	opts       Options
+	loadCtxFn  func() context.Context
+	gate       *loadGate
 	keys       keyMap
 	theme      Theme
 	isDark     bool
@@ -98,7 +137,7 @@ type Model struct {
 	pendingLoad bool
 	paused      bool
 	tickGen     uint64
-	loadErr     error
+	loadErrText string
 
 	detailHidden bool
 	detailZoomed bool
@@ -180,6 +219,8 @@ func NewModel(opts Options) Model {
 
 	return Model{
 		opts:        opts,
+		loadCtxFn:   context.Background,
+		gate:        &loadGate{},
 		keys:        defaultKeyMap(),
 		theme:       th,
 		isDark:      isDark,
@@ -209,10 +250,10 @@ func (m Model) ExitReason() ExitReason { return m.exitReason }
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{tea.RequestBackgroundColor}
 	if m.opts.Source != nil {
-		cmds = append(cmds, loadSnapshotCmd(m.opts.Source, m.latestWatch))
+		cmds = append(cmds, loadSnapshotCmd(m.loadContext(), m.gate, m.opts.Source, m.latestWatch))
 	}
 	if m.opts.WatchCh != nil {
-		cmds = append(cmds, waitWatchSnapshotCmd(m.opts.WatchCh))
+		cmds = append(cmds, waitWatchSnapshotCmd(m.loadContext(), m.gate, m.opts.WatchCh))
 	}
 	cmds = append(cmds, scheduleTickCmd(m.tickGen, m.currentInterval()))
 	return tea.Batch(cmds...)
@@ -291,8 +332,18 @@ func Run(ctx context.Context, opts Options) (ExitReason, error) {
 	if opts.FPS > 0 {
 		progOpts = append(progOpts, tea.WithFPS(opts.FPS))
 	}
-	finalModel, err := tea.NewProgram(NewModel(opts), progOpts...).Run()
+	loadCtx, cancelLoads := context.WithCancel(ctx)
+	gate := &loadGate{}
+	initModel := NewModel(opts)
+	initModel.loadCtxFn = func() context.Context { return loadCtx }
+	initModel.gate = gate
+	finalModel, err := tea.NewProgram(initModel, progOpts...).Run()
+	cancelLoads()
+	gate.closeAndWait()
 	if err != nil {
+		if errors.Is(err, tea.ErrProgramKilled) {
+			return ExitQuit, nil
+		}
 		return ExitQuit, fmt.Errorf("run tui: %w", err)
 	}
 	if m, ok := finalModel.(Model); ok {
@@ -319,16 +370,24 @@ func (m Model) handleWatchMsg(msg watchSnapshotMsg) (tea.Model, tea.Cmd) {
 	cp := msg.snap
 	changed := watchTelemetryChanged(m.latestWatch, &cp)
 	m.latestWatch = &cp
-	cmds := []tea.Cmd{waitWatchSnapshotCmd(m.opts.WatchCh)}
+	cmds := []tea.Cmd{waitWatchSnapshotCmd(m.loadContext(), m.gate, m.opts.WatchCh)}
 	if m.hasSnap {
 		// Mirror immediate pool/online/notice updates even before disk reload finishes.
+		redactor := model.NewRedactor(nil)
+		prevCfgErr := m.snap.ConfigErr
 		m.snap.Online = cp.Online
-		m.snap.ConfigErr = render.SanitizeLine(cp.ConfigErr)
-		m.snap.RecentNotice = render.SanitizeLine(cp.RecentNotice)
+		m.snap.ConfigErr = safeLine(redactor, cp.ConfigErr)
+		m.snap.RecentNotice = safeLine(redactor, cp.RecentNotice)
 		if cp.EventsSeq > m.snap.EventsSeq {
 			m.snap.EventsSeq = cp.EventsSeq
 		}
 		m.snap.Pools = sanitizePoolSlice(cp.Pools)
+		m.snap.HasAttention = m.snap.AttentionCount > 0 || len(m.snap.Problems) > 0 || m.snap.ConfigErr != ""
+		m.snap.OK = m.snap.statusOK && !m.snap.HasAttention
+		if (prevCfgErr == "") != (m.snap.ConfigErr == "") {
+			m.resizeInputsAndViewports()
+			m.syncViewportContent()
+		}
 	}
 	if !m.paused && (changed || !m.hasSnap) {
 		if cmd := m.requestLoad(); cmd != nil {
@@ -342,13 +401,17 @@ func (m Model) handleSnapshotLoaded(msg snapshotLoadedMsg) (tea.Model, tea.Cmd) 
 	m.loading = false
 	var cmds []tea.Cmd
 	if msg.err != nil {
-		m.loadErr = msg.err
+		m.loadErrText = safeLine(model.NewRedactor(nil), msg.err.Error())
 	} else {
-		m.loadErr = nil
+		m.loadErrText = ""
 		wasRunning := m.snap.HasRunning
+		prevCfgErr := m.snap.ConfigErr
 		m.snap = msg.snap
 		m.hasSnap = true
 		m.recomputeFilteredItems()
+		if (prevCfgErr == "") != (m.snap.ConfigErr == "") {
+			m.resizeInputsAndViewports()
+		}
 		m.syncViewportContent()
 		if m.snap.HasRunning && (!wasRunning || !m.spinnerRunning) {
 			m.spinnerRunning = true
@@ -386,645 +449,49 @@ func (m *Model) requestLoad() tea.Cmd {
 		return nil
 	}
 	m.loading = true
-	return loadSnapshotCmd(m.opts.Source, m.latestWatch)
+	return loadSnapshotCmd(m.loadContext(), m.gate, m.opts.Source, m.latestWatch)
 }
 
-func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if key.Matches(msg, m.keys.ForceQ) {
-		m.exitReason = ExitInterrupt
-		return m, tea.Quit
+func (m Model) loadContext() context.Context {
+	if m.loadCtxFn != nil {
+		return m.loadCtxFn()
 	}
-	if m.searchActive && m.tab != TabHealth {
-		return m.handleSearchKey(msg)
-	}
-	return m.handleNavKey(msg)
+	return context.Background()
 }
 
-func (m Model) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	idx := int(m.tab)
-	switch msg.String() {
-	case "esc":
-		m.search[idx].SetValue("")
-		m.search[idx].Blur()
-		m.searchActive = false
-		m.recomputeFilteredItems()
-		m.resizeInputsAndViewports()
-		m.syncViewportContent()
-		return m, nil
-	case "enter":
-		m.search[idx].Blur()
-		m.searchActive = false
-		m.resizeInputsAndViewports()
-		m.syncViewportContent()
-		return m, nil
-	}
-	var cmd tea.Cmd
-	m.search[idx], cmd = m.search[idx].Update(msg)
-	m.cursorIdx[idx] = 0
-	m.tableScroll[idx] = 0
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-	return m, cmd
-}
-
-func (m Model) handleNavKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch {
-	case key.Matches(msg, m.keys.Quit):
-		m.exitReason = ExitQuit
-		return m, tea.Quit
-	case key.Matches(msg, m.keys.Tab1):
-		m.setTab(TabLoops)
-	case key.Matches(msg, m.keys.Tab2):
-		m.setTab(TabEvents)
-	case key.Matches(msg, m.keys.Tab3):
-		m.setTab(TabLogs)
-	case key.Matches(msg, m.keys.Tab4):
-		m.setTab(TabHealth)
-	case key.Matches(msg, m.keys.NextTab):
-		m.setTab((m.tab + 1) % tabCount)
-	case key.Matches(msg, m.keys.PrevTab):
-		m.setTab((m.tab + tabCount - 1) % tabCount)
-	case key.Matches(msg, m.keys.Search):
-		return m.focusSearch()
-	case key.Matches(msg, m.keys.Escape):
-		m.handleEscape()
-	case key.Matches(msg, m.keys.Zoom):
-		if m.tab != TabHealth {
-			m.detailZoomed = !m.detailZoomed
-			if m.detailZoomed {
-				m.detailHidden = false
-			}
-			m.resizeInputsAndViewports()
-			m.syncViewportContent()
-		}
-	case key.Matches(msg, m.keys.Detail):
-		if m.tab != TabHealth {
-			if m.detailZoomed {
-				m.detailZoomed = false
-				m.detailHidden = true
-			} else {
-				m.detailHidden = !m.detailHidden
-			}
-			m.resizeInputsAndViewports()
-			m.syncViewportContent()
-		}
-	case key.Matches(msg, m.keys.Up):
-		m.moveCursor(-1)
-	case key.Matches(msg, m.keys.Down):
-		m.moveCursor(1)
-	case key.Matches(msg, m.keys.Home):
-		m.jumpCursor(false)
-	case key.Matches(msg, m.keys.End):
-		m.jumpCursor(true)
-	case key.Matches(msg, m.keys.DetUp):
-		m.scrollActiveDetail(-4)
-	case key.Matches(msg, m.keys.DetDn):
-		m.scrollActiveDetail(4)
-	case key.Matches(msg, m.keys.Filter):
-		m.cycleFilter()
-	case key.Matches(msg, m.keys.Attn):
-		m.toggleAttentionFilter()
-	case key.Matches(msg, m.keys.Group):
-		m.cycleGroup()
-	case key.Matches(msg, m.keys.Mode):
-		m.cycleMode()
-	case key.Matches(msg, m.keys.Sort):
-		m.cycleSort()
-	case key.Matches(msg, m.keys.JumpLogs):
-		m.jumpToLoopLogs()
-	case key.Matches(msg, m.keys.JumpEvents):
-		m.jumpToLoopEvents()
-	case key.Matches(msg, m.keys.Order):
-		if m.tab == TabLoops {
-			m.sortReverse = !m.sortReverse
-			m.recomputeFilteredItems()
-			m.syncViewportContent()
-		}
-	case key.Matches(msg, m.keys.Refresh):
-		cmd := m.requestLoad()
-		return m, cmd
-	case key.Matches(msg, m.keys.Pause):
-		m.paused = !m.paused
-		m.tickGen++
-		if !m.paused {
-			return m, tea.Batch(scheduleTickCmd(m.tickGen, m.currentInterval()), m.requestLoad())
-		}
-	case key.Matches(msg, m.keys.Theme):
-		m.applyTheme(!m.isDark)
-	case key.Matches(msg, m.keys.Help):
-		m.help.ShowAll = !m.help.ShowAll
-		m.resizeInputsAndViewports()
-	}
-	return m, nil
-}
-
-func (m *Model) setTab(tab TabID) {
-	if m.tab == tab {
-		return
-	}
-	m.tab = tab
-	m.searchActive = false
-	for i := range m.search {
-		m.search[i].Blur()
-	}
-	m.detailVP.SetYOffset(0)
-	m.resizeInputsAndViewports()
-	m.syncViewportContent()
-}
-
-func (m Model) focusSearch() (tea.Model, tea.Cmd) {
-	if m.tab == TabHealth {
-		return m, nil
-	}
-	m.detailZoomed = false
-	m.searchActive = true
-	cmd := m.search[m.tab].Focus()
-	m.resizeInputsAndViewports()
-	return m, cmd
-}
-
-func (m *Model) handleEscape() {
-	if m.detailZoomed {
-		m.detailZoomed = false
-		m.resizeInputsAndViewports()
-		m.syncViewportContent()
-		return
-	}
-	if m.tab != TabHealth && m.search[m.tab].Value() != "" {
-		m.search[m.tab].SetValue("")
-		m.recomputeFilteredItems()
-		m.resizeInputsAndViewports()
-		m.syncViewportContent()
-		return
-	}
-	if m.resetActiveTabFilters() {
-		m.recomputeFilteredItems()
-		m.syncViewportContent()
-	}
-}
-
-func (m *Model) resetActiveTabFilters() bool {
-	switch m.tab {
-	case TabLoops:
-		changed := m.stateFilter != "all" || m.groupFilter != "all" || m.modeFilter != "all"
-		m.stateFilter = "all"
-		m.groupFilter = "all"
-		m.modeFilter = "all"
-		return changed
-	case TabEvents:
-		changed := m.eventKind != "all" || m.eventSource != "all"
-		m.eventKind = "all"
-		m.eventSource = "all"
-		return changed
-	case TabLogs:
-		changed := m.logLoop != "all" || m.logErrorsOnly
-		m.logLoop = "all"
-		m.logErrorsOnly = false
-		return changed
-	case TabHealth:
-		return false
-	}
-	return false
-}
-
-func (m *Model) moveCursor(delta int) {
-	if m.tab == TabHealth {
-		if delta < 0 {
-			m.healthVP.ScrollUp(-delta * 2)
-		} else {
-			m.healthVP.ScrollDown(delta * 2)
-		}
-		return
-	}
-	if m.detailZoomed {
-		m.scrollActiveDetail(delta)
-		return
-	}
-	idx := int(m.tab)
-	n := m.activeRowCount()
-	if n == 0 {
-		return
-	}
-	next := max(0, min(n-1, m.cursorIdx[idx]+delta))
-	if next == m.cursorIdx[idx] {
-		return
-	}
-	m.cursorIdx[idx] = next
-	m.captureSelectedKey(m.tab)
-	m.ensureCursorVisible(idx)
-	m.detailVP.SetYOffset(0)
-	m.syncViewportContent()
-}
-
-func (m *Model) jumpCursor(toEnd bool) {
-	if m.tab == TabHealth {
-		if toEnd {
-			m.healthVP.GotoBottom()
-		} else {
-			m.healthVP.GotoTop()
-		}
-		return
-	}
-	idx := int(m.tab)
-	n := m.activeRowCount()
-	if n == 0 {
-		return
-	}
-	if toEnd {
-		m.cursorIdx[idx] = n - 1
-	} else {
-		m.cursorIdx[idx] = 0
-	}
-	m.captureSelectedKey(m.tab)
-	m.ensureCursorVisible(idx)
-	m.detailVP.SetYOffset(0)
-	m.syncViewportContent()
-}
-
-func (m *Model) scrollActiveDetail(delta int) {
-	vp := &m.detailVP
-	if m.tab == TabHealth {
-		vp = &m.healthVP
-	}
-	if delta < 0 {
-		vp.ScrollUp(-delta)
-	} else {
-		vp.ScrollDown(delta)
-	}
-}
-
-func (m *Model) cycleFilter() {
-	switch m.tab {
-	case TabLoops:
-		m.stateFilter = cycleOption(StateFilters, m.stateFilter)
-	case TabEvents:
-		opts := append([]string{"all"}, m.snap.EventKinds...)
-		m.eventKind = cycleOption(opts, m.eventKind)
-	case TabLogs:
-		m.logErrorsOnly = !m.logErrorsOnly
-	case TabHealth:
-		return
-	}
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) toggleAttentionFilter() {
-	if m.tab != TabLoops {
-		return
-	}
-	if m.stateFilter == "attention" {
-		m.stateFilter = "all"
-	} else {
-		m.stateFilter = "attention"
-	}
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) jumpToLoopLogs() {
-	if m.tab != TabLoops {
-		return
-	}
-	r := m.selectedLoop()
-	if r == nil {
-		return
-	}
-	m.logLoop = r.Name
-	m.logErrorsOnly = false
-	m.search[TabLogs].SetValue("")
-	m.cursorIdx[TabLogs] = 0
-	m.tableScroll[TabLogs] = 0
-	m.selectedKey[TabLogs] = ""
-	m.setTab(TabLogs)
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) jumpToLoopEvents() {
-	if m.tab != TabLoops {
-		return
-	}
-	r := m.selectedLoop()
-	if r == nil {
-		return
-	}
-	m.eventSource = r.Name
-	m.eventKind = "all"
-	m.search[TabEvents].SetValue("")
-	m.cursorIdx[TabEvents] = 0
-	m.tableScroll[TabEvents] = 0
-	m.selectedKey[TabEvents] = ""
-	m.setTab(TabEvents)
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) cycleGroup() {
-	switch m.tab {
-	case TabLoops:
-		opts := append([]string{"all"}, m.snap.Groups...)
-		m.groupFilter = cycleOption(opts, m.groupFilter)
-	case TabEvents:
-		opts := append([]string{"all"}, m.snap.EventSources...)
-		m.eventSource = cycleOption(opts, m.eventSource)
-	case TabLogs:
-		opts := append([]string{"all"}, m.snap.LogLoops...)
-		m.logLoop = cycleOption(opts, m.logLoop)
-	case TabHealth:
-		return
-	}
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) cycleMode() {
-	if m.tab != TabLoops {
-		return
-	}
-	m.modeFilter = cycleOption(ModeFilters, m.modeFilter)
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) cycleSort() {
-	if m.tab != TabLoops {
-		return
-	}
-	m.sortKey = cycleOption(SortKeys, m.sortKey)
-	m.recomputeFilteredItems()
-	m.syncViewportContent()
-}
-
-func (m *Model) recomputeFilteredItems() {
-	if m.groupFilter != "all" && !slices.Contains(m.snap.Groups, m.groupFilter) {
-		m.groupFilter = "all"
-	}
-	if m.eventKind != "all" && !slices.Contains(m.snap.EventKinds, m.eventKind) {
-		m.eventKind = "all"
-	}
-	if m.eventSource != "all" && !slices.Contains(m.snap.EventSources, m.eventSource) && !m.hasLoopNamed(m.eventSource) {
-		m.eventSource = "all"
-	}
-	if m.logLoop != "all" && !slices.Contains(m.snap.LogLoops, m.logLoop) && !m.hasLoopNamed(m.logLoop) {
-		m.logLoop = "all"
-	}
-
-	filtered := FilterLoops(m.snap.Loops, m.search[TabLoops].Value(), m.stateFilter, m.groupFilter, m.modeFilter, m.poolFilter)
-	m.loopItems = SortLoops(filtered, m.sortKey, m.sortReverse)
-	m.restoreSelection(TabLoops)
-
-	m.eventItems = FilterEvents(m.snap.EventItems, m.search[TabEvents].Value(), m.eventKind, m.eventSource)
-	m.restoreSelection(TabEvents)
-
-	m.logItems = FilterLogs(m.snap.LogItems, m.search[TabLogs].Value(), m.logLoop, m.logErrorsOnly)
-	m.restoreSelection(TabLogs)
-}
-
-func (m Model) hasLoopNamed(name string) bool {
-	for _, lp := range m.snap.Loops {
-		if lp.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Model) activeRowCount() int {
-	switch m.tab {
-	case TabLoops:
-		return len(m.loopItems)
-	case TabEvents:
-		return len(m.eventItems)
-	case TabLogs:
-		return len(m.logItems)
-	default:
-		return 0
-	}
-}
-
-func (m *Model) captureSelectedKey(tab TabID) {
-	idx := int(tab)
-	switch tab {
-	case TabLoops:
-		if m.cursorIdx[idx] >= 0 && m.cursorIdx[idx] < len(m.loopItems) {
-			m.selectedKey[idx] = m.loopItems[m.cursorIdx[idx]].Name
-		}
-	case TabEvents:
-		if m.cursorIdx[idx] >= 0 && m.cursorIdx[idx] < len(m.eventItems) {
-			m.selectedKey[idx] = m.eventItems[m.cursorIdx[idx]].Key
-		}
-	case TabLogs:
-		if m.cursorIdx[idx] >= 0 && m.cursorIdx[idx] < len(m.logItems) {
-			m.selectedKey[idx] = m.logItems[m.cursorIdx[idx]].Key
-		}
-	case TabHealth:
-	}
-}
-
-func (m *Model) restoreSelection(tab TabID) {
-	idx := int(tab)
-	want := m.selectedKey[idx]
-	pos := -1
-	n := 0
-	switch tab {
-	case TabLoops:
-		n = len(m.loopItems)
-		for i, r := range m.loopItems {
-			if r.Name == want {
-				pos = i
-				break
-			}
-		}
-	case TabEvents:
-		n = len(m.eventItems)
-		for i, r := range m.eventItems {
-			if r.Key == want {
-				pos = i
-				break
-			}
-		}
-	case TabLogs:
-		n = len(m.logItems)
-		for i, r := range m.logItems {
-			if r.Key == want {
-				pos = i
-				break
-			}
-		}
-	case TabHealth:
-		return
-	}
-	if n == 0 {
-		m.cursorIdx[idx] = 0
-		m.tableScroll[idx] = 0
-		m.selectedKey[idx] = ""
-		return
-	}
-	if pos >= 0 {
-		m.cursorIdx[idx] = pos
-	} else {
-		m.cursorIdx[idx] = min(m.cursorIdx[idx], n-1)
-		m.captureSelectedKey(tab)
-	}
-	m.ensureCursorVisible(idx)
-}
-
-func (m *Model) ensureCursorVisible(idx int) {
-	vis := max(1, m.tableBodyHeight())
-	cur := m.cursorIdx[idx]
-	if cur < m.tableScroll[idx] {
-		m.tableScroll[idx] = cur
-	}
-	if cur >= m.tableScroll[idx]+vis {
-		m.tableScroll[idx] = cur - vis + 1
-	}
-	m.tableScroll[idx] = max(0, m.tableScroll[idx])
-}
-
-func (m *Model) currentInterval() time.Duration {
-	if m.opts.RefreshInterval > 0 {
-		return m.opts.RefreshInterval
-	}
-	if m.snap.HasRunning {
-		return refreshActive
-	}
-	if m.snap.HasAttention {
-		return refreshAttention
-	}
-	return refreshIdle
-}
-
-func (m *Model) searchBarVisible() bool {
-	if m.tab == TabHealth || m.detailZoomed {
-		return false
-	}
-	return m.searchActive || m.search[m.tab].Value() != ""
-}
-
-func (m Model) footerHeight() int {
-	if !m.help.ShowAll {
-		return 1
-	}
-	return max(1, strings.Count(m.help.View(m.keys), "\n")+1)
-}
-
-func (m Model) chromeHeaderHeight() int {
-	h := 3 // top header + tab bar + divider
-	if m.snap.ConfigErr != "" {
-		h++
-	}
-	return h
-}
-
-func (m Model) isSplitLayout() bool {
-	return m.tab != TabHealth && !m.detailHidden && !m.detailZoomed && m.width >= splitLayoutMinWidth
-}
-
-func (m Model) detailOuterWidth() int {
-	if m.isSplitLayout() {
-		return clampWidth(m.width*35/100, 44, 72)
-	}
-	return m.width
-}
-
-func (m Model) tablePaneWidth() int {
-	if m.isSplitLayout() {
-		return max(40, m.width-m.detailOuterWidth()-1)
-	}
-	return m.width
-}
-
-func (m Model) detailOuterHeight() int {
-	if m.tab == TabHealth || m.detailHidden {
-		return 0
-	}
-	avail := m.height - m.chromeHeaderHeight() - m.footerHeight()
-	if m.detailZoomed || m.isSplitLayout() {
-		return max(3, avail)
-	}
-	h := min(detailCardHeight, max(5, avail/3))
-	if avail < 10 {
-		return 0
-	}
-	return h
-}
-
-func (m Model) tableBodyHeight() int {
-	avail := m.height - m.chromeHeaderHeight() - m.footerHeight()
-	if m.tab == TabHealth || m.detailZoomed {
-		return 0
-	}
-	avail-- // filter strip
-	if m.searchBarVisible() {
-		avail--
-	}
-	if !m.isSplitLayout() {
-		avail -= m.detailOuterHeight()
-	}
-	avail-- // table header
-	return max(1, avail)
-}
-
-func (m *Model) resizeInputsAndViewports() {
-	inW := max(10, m.tablePaneWidth()-4)
-	for i := range m.search {
-		m.search[i].SetWidth(inW)
-	}
-	detOuter := m.detailOuterHeight()
-	if detOuter > 2 {
-		m.detailVP.SetWidth(max(1, m.detailOuterWidth()-4))
-		m.detailVP.SetHeight(max(1, detOuter-2))
-	}
-	healthH := max(1, m.height-m.chromeHeaderHeight()-m.footerHeight())
-	m.healthVP.SetWidth(max(1, m.width))
-	m.healthVP.SetHeight(healthH)
-}
-
-func (m *Model) syncViewportContent() {
-	innerW := max(10, m.detailVP.Width())
-	switch m.tab {
-	case TabLoops:
-		m.detailVP.SetContent(m.renderLoopDetailBody(innerW))
-	case TabEvents:
-		m.detailVP.SetContent(m.renderEventDetailBody(innerW))
-	case TabLogs:
-		m.detailVP.SetContent(m.renderLogDetailBody(innerW))
-	case TabHealth:
-		m.healthVP.SetContent(m.renderHealthBody(max(20, m.healthVP.Width())))
-	}
-}
-
-func textInputStyles(isDark bool, th Theme) textinput.Styles {
-	st := textinput.DefaultStyles(isDark)
-	st.Focused.Prompt = th.AccentStyle
-	st.Focused.Text = th.TextStyle
-	st.Focused.Placeholder = th.MutedStyle
-	st.Blurred.Prompt = th.MutedStyle
-	st.Blurred.Text = th.TextStyle
-	st.Blurred.Placeholder = th.MutedStyle
-	st.Cursor.Color = th.Primary
-	return st
-}
-
-func loadSnapshotCmd(src SnapshotSource, watchSnap *runtime.WatchSnapshot) tea.Cmd {
+func loadSnapshotCmd(parentCtx context.Context, gate *loadGate, src SnapshotSource, watchSnap *runtime.WatchSnapshot) tea.Cmd {
 	var copySnap *runtime.WatchSnapshot
 	if watchSnap != nil {
 		cp := *watchSnap
 		copySnap = &cp
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		if !gate.tryEnter() {
+			return nil
+		}
+		defer gate.done()
+		ctx, cancel := context.WithTimeout(parentCtx, loadTimeout)
 		defer cancel()
 		snap, err := src(ctx, copySnap)
+		if parentCtx.Err() != nil {
+			return nil
+		}
 		return snapshotLoadedMsg{snap: snap, err: err}
 	}
 }
 
-func waitWatchSnapshotCmd(ch <-chan runtime.WatchSnapshot) tea.Cmd {
+func waitWatchSnapshotCmd(ctx context.Context, gate *loadGate, ch <-chan runtime.WatchSnapshot) tea.Cmd {
 	return func() tea.Msg {
-		snap, ok := <-ch
-		return watchSnapshotMsg{snap: snap, ok: ok}
+		if !gate.tryEnter() {
+			return watchSnapshotMsg{ok: false}
+		}
+		defer gate.done()
+		select {
+		case snap, ok := <-ch:
+			return watchSnapshotMsg{snap: snap, ok: ok}
+		case <-ctx.Done():
+			return watchSnapshotMsg{ok: false}
+		}
 	}
 }
 

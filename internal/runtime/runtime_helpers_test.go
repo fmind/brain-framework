@@ -10,6 +10,7 @@ import (
 
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/model"
 	"github.com/fmind/brain-framework/v41/internal/records"
 	"github.com/fmind/brain-framework/v41/internal/runtime"
 	"github.com/fmind/brain-framework/v41/internal/state"
@@ -116,11 +117,8 @@ loops:
 		doneCh <- code
 	}()
 	snap := <-snapCh
-	if snap.Actions != nil {
-		_ = snap.Actions.Pause("em")
-		_ = snap.Actions.Resume("em")
-		_ = snap.Actions.ResetErrors("ev")
-		_ = snap.Actions.RunNow("ev")
+	if snap.Brain != cfg.Name {
+		t.Fatalf("unexpected initial watch snapshot: %+v", snap)
 	}
 	if err := os.WriteFile(store.Abs("concepts/watchme.md"), []byte("# Watch Me\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -129,9 +127,20 @@ loops:
 	if _, _, err := bus.EmitBatch("em", []state.EventEntry{{Kind: "em.done", Data: map[string]any{"id": "w1"}}}, state.EmitOptions{}); err != nil {
 		t.Fatalf("EmitBatch: %v", err)
 	}
-	time.Sleep(400 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	built := false
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(store.Abs(model.NotesFile)); err == nil && strings.Contains(string(raw), "concepts/watchme.md") {
+			built = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	cancel()
 	<-doneCh
+	if !built {
+		t.Fatal("expected watch to build concepts/watchme.md into memories/_notes.jsonl")
+	}
 }
 
 func TestRuntimeDotEnvScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T) {

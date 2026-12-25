@@ -27,8 +27,8 @@ const starterGitignore = `.bf/
 logs/
 memories/
 !memories/*.forgotten
-actions/*/*/inputs/
-actions/*/*/outputs/
+actions/*/**/inputs/
+actions/*/**/outputs/
 `
 
 const starterAgentsMD = `# AGENTS.md
@@ -174,7 +174,7 @@ func writeStarterLayout(store *fsx.Store, name, description string) error {
 		}
 	}
 	bfYAML := fmt.Sprintf(
-		"# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json\nversion: %d\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
+		"# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json\nversion: %d\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
 		model.FormatVersion, name, description,
 	)
 	files := map[string]string{

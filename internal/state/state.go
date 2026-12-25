@@ -106,6 +106,9 @@ func LoopLockRel(name string) string { return ".bf/locks/loop-" + name + ".lock"
 // LogLockRel returns .bf/locks/log-<name>.lock.
 func LogLockRel(name string) string { return ".bf/locks/log-" + name + ".lock" }
 
+// WatchLockRel is the unified brain-relative lock serializing active bf watch instances.
+const WatchLockRel = ".bf/locks/watch.lock"
+
 // LogRel returns logs/<name>.jsonl.
 func LogRel(name string) string { return LogsDirRel + "/" + name + ".jsonl" }
 
@@ -228,7 +231,10 @@ func LoadLoopState(store *fsx.Store, name string, defaultSeq int, allowRecover b
 	}
 	seq := defaultSeq
 	if seq < 0 {
-		seq = LatestEventSeq(store)
+		seq, err = LatestEventSeq(store)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return DefaultLoopState(name, seq), nil
 }
@@ -324,7 +330,14 @@ func ResumeLoops(store *fsx.Store, targets []string) error {
 // ResetLoops resets error counters/status (when errorsOnly is true) or resets loop
 // state completely anchored at the current event head (when errorsOnly is false).
 func ResetLoops(store *fsx.Store, targets []string, errorsOnly bool) error {
-	headSeq := LatestEventSeq(store)
+	var headSeq int
+	if !errorsOnly {
+		var err error
+		headSeq, err = LatestEventSeq(store)
+		if err != nil {
+			return err
+		}
+	}
 	for _, name := range targets {
 		if errorsOnly {
 			if _, err := UpdateLoopState(store, name, nil, func(st *LoopState) {
@@ -430,6 +443,10 @@ func listOrphanLocks(store *fsx.Store, knownLoops, knownSources, knownViews map[
 			if !knownViews[owner] {
 				out = append(out, name)
 			}
+		case "export":
+			if held, err := fsx.IsLockHeld(store.Root(), ".bf/locks/"+name); err == nil && !held {
+				out = append(out, name)
+			}
 		}
 	}
 	slices.Sort(out)
@@ -438,7 +455,7 @@ func listOrphanLocks(store *fsx.Store, knownLoops, knownSources, knownViews map[
 
 func parseLockOwner(lockName string) (kind, owner string) {
 	stem := strings.TrimSuffix(lockName, ".lock")
-	for _, pfx := range []string{"loop", "state", "log", "source", "view"} {
+	for _, pfx := range []string{"loop", "state", "log", "source", "view", "export"} {
 		if after, ok := strings.CutPrefix(stem, pfx+"-"); ok {
 			return pfx, after
 		}
@@ -509,32 +526,6 @@ func pruneUnlockedFiles(store *fsx.Store, names []string, lockRel, targetRel fun
 		}
 	}
 	return removed
-}
-
-// DetectLegacyV40Artifacts checks for unmigrated v40 per-loop state files
-// (.bf/state/<loop>.json when .bf/state/loops/<loop>.json does not exist)
-// and an actively held legacy .bf/watch.lock.
-func DetectLegacyV40Artifacts(store *fsx.Store, loopNames map[string]bool) (legacyStates []string, legacyWatchLock bool) {
-	if held, err := fsx.IsLockHeld(store.Root(), ".bf/watch.lock"); err == nil && held {
-		legacyWatchLock = true
-	}
-	names := make([]string, 0, len(loopNames))
-	for name := range loopNames {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if !model.NameRe.MatchString(name) {
-			continue
-		}
-		if hasNew, err := fsx.ExistsRegular(store.Root(), LoopStateRel(name)); err == nil && hasNew {
-			continue
-		}
-		if hasOld, err := fsx.ExistsRegular(store.Root(), StateDirRel+"/"+name+".json"); err == nil && hasOld {
-			legacyStates = append(legacyStates, name)
-		}
-	}
-	return legacyStates, legacyWatchLock
 }
 
 // LoopLogConfig returns the fsx.JSONLLog settings for logs/<name>.jsonl.

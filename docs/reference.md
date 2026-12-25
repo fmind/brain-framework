@@ -112,7 +112,7 @@ Matched events arrive on `stdin` as JSONL. Placeholders expand only in `argv[1:]
 Published at [`bf.schema.json`](bf.schema.json):
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json
 version: 24
 name: my-brain
 description: Short description for humans and AI agents.

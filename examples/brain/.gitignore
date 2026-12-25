@@ -1,6 +1,8 @@
 # Keep disposable caches, secrets, compiled records, private action I/O, and logs out of Git.
 /.bf/
 /.env
+/.env.*
+!/.env.example
 /actions/*/**/inputs/
 /actions/*/**/outputs/
 /logs/

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -150,7 +151,6 @@ type PendingEventState struct {
 	ActiveHrs  string
 	UnflushedS int
 	UnflushedB int
-	TargetSeq  int
 }
 
 // Enqueue records a matched event, stretching the trailing-edge deadline up to 4x debounce (capped at 1h).
@@ -172,9 +172,6 @@ func (p *PendingEventState) Enqueue(ev state.Event, trig config.EventTrigger, no
 		}
 	}
 	p.Events = append(p.Events, ev)
-	if ev.Seq > p.TargetSeq {
-		p.TargetSeq = ev.Seq
-	}
 	if p.Debounce <= 0 {
 		p.DueAt = now
 		return
@@ -193,7 +190,7 @@ func (p *PendingEventState) Ready(now, lastEventEnd time.Time, loc *time.Locatio
 	if len(p.Events) == 0 {
 		return false
 	}
-	if !InActiveHours(p.ActiveHrs, now, loc) {
+	if !schedule.InActiveHours(p.ActiveHrs, now, loc) {
 		return false
 	}
 	if now.Before(p.DueAt) {

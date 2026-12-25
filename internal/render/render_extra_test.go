@@ -95,13 +95,13 @@ func TestAllFormattersAndWatchStream(t *testing.T) {
 	if got := render.FormatRun(runtime.RunResult{OK: false, Failed: 1, Results: []runtime.ExecResult{{Loop: "a", Status: "failed", ExitCode: 1, Error: "err"}}}, p); !strings.Contains(got, "failed") {
 		t.Fatalf("FormatRun: %q", got)
 	}
-	if got := render.FormatEvents(state.ListEventsResult{Count: 1, Total: 3, Truncated: true, Items: []state.Event{{Seq: 1, Kind: "k", Source: "s", Data: map[string]any{"id": "1"}}}}); !strings.Contains(got, `"id":"1"`) || !strings.Contains(got, "truncated: showing 1/3") {
+	if got := render.FormatEvents(state.ListEventsResult{Count: 1, Truncated: true, Items: []state.Event{{Seq: 1, Kind: "k", Source: "s", Data: map[string]any{"id": "1"}}}}); !strings.Contains(got, `"id":"1"`) || !strings.Contains(got, "truncated: showing 1; pass --all or --limit") {
 		t.Fatalf("FormatEvents: %q", got)
 	}
 	if got := render.FormatEvents(state.ListEventsResult{}); !strings.Contains(got, "no events") {
 		t.Fatalf("FormatEvents empty: %q", got)
 	}
-	if got := render.FormatLogs(retrieve.LogsResult{Count: 1, Total: 4, Truncated: true, Items: []map[string]any{{"loop": "a", "run_id": "r1", "exit_code": 1, "duration_ms": 25, "severity": "ERROR", "message": "ok"}}}); !strings.Contains(got, "r1") || !strings.Contains(got, "25ms") || !strings.Contains(got, "truncated: showing 1/4") {
+	if got := render.FormatLogs(retrieve.LogsResult{Count: 1, Truncated: true, Items: []map[string]any{{"loop": "a", "run_id": "r1", "exit_code": 1, "duration_ms": 25, "severity": "ERROR", "message": "ok"}}}); !strings.Contains(got, "r1") || !strings.Contains(got, "25ms") || !strings.Contains(got, "truncated: showing 1; pass --all or --limit") {
 		t.Fatalf("FormatLogs: %q", got)
 	}
 	if got := render.FormatLogs(retrieve.LogsResult{}); !strings.Contains(got, "no logs") {

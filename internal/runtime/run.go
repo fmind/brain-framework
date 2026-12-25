@@ -12,6 +12,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -46,11 +47,6 @@ func RunLoops(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Ru
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
-	}
-	if !opts.DryRun {
-		if err := checkLegacyV40Guard(store, cfg); err != nil {
-			return RunResult{}, err
-		}
 	}
 	targets, err := selectRunTargets(store, cfg, opts, now)
 	if err != nil {
@@ -203,7 +199,11 @@ func selectRunTargets(store *fsx.Store, cfg *config.Config, opts RunOptions, now
 	var evs []state.Event
 	var firstSeq int
 	if opts.Due {
-		evs, _, firstSeq, _ = state.ReadEventsWindow(store, 0, false)
+		var err error
+		evs, _, firstSeq, _, err = state.ReadEventsWindow(store, 0, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var out []runTarget
 	for _, name := range names {
@@ -212,26 +212,6 @@ func selectRunTargets(store *fsx.Store, cfg *config.Config, opts RunOptions, now
 		}
 	}
 	return out, nil
-}
-
-func checkLegacyV40Guard(store *fsx.Store, cfg *config.Config) error {
-	names := make(map[string]bool, len(cfg.Loops))
-	for name := range cfg.Loops {
-		names[name] = true
-	}
-	legacyStates, legacyLock := state.DetectLegacyV40Artifacts(store, names)
-	if legacyLock {
-		return model.NewRuntimeError("watch_busy", "a legacy v40 bf watch supervisor is still holding .bf/watch.lock", nil).
-			WithHint("Stop the running v40 bf watch process before starting v41.")
-	}
-	if len(legacyStates) > 0 {
-		return model.NewRuntimeError(
-			"legacy_state",
-			fmt.Sprintf("unmigrated v40 loop state detected (%d file(s): %s)", len(legacyStates), strings.Join(legacyStates[:min(5, len(legacyStates))], ", ")),
-			nil,
-		).WithHint("Copy .bf/state/<loop>.json to .bf/state/loops/<loop>.json and remove legacy files after verifying.")
-	}
-	return nil
 }
 
 func matchRunTarget(store *fsx.Store, cfg *config.Config, name string, opts RunOptions, now time.Time, allEvs []state.Event, firstSeq int) (runTarget, bool) {
@@ -247,12 +227,12 @@ func matchRunTarget(store *fsx.Store, cfg *config.Config, name string, opts RunO
 		return runTarget{}, false
 	}
 	if opts.Due {
-		if lp.HasEvents() && BackoffRemaining(st.LastEventEnd, st.EventFailures, BackoffCap(lp), now) == 0 {
+		if lp.HasEvents() && schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, schedule.BackoffCap(lp), now) == 0 {
 			if matched := matchDueEvents(store, lp, st, allEvs, firstSeq, now, cfg.Location, opts.DryRun); len(matched) > 0 {
 				return runTarget{loop: lp, events: matched}, true
 			}
 		}
-		due := DueSchedules(lp, st, now, cfg.Location)
+		due := schedule.DueSchedules(lp, st, now, cfg.Location)
 		if len(due) == 0 {
 			return runTarget{}, false
 		}
@@ -284,7 +264,7 @@ func matchDueEvents(store *fsx.Store, lp config.LoopSpec, st *state.LoopState, a
 			continue
 		}
 		if slices.ContainsFunc(lp.Events, func(trig config.EventTrigger) bool {
-			if !InActiveHours(trig.ActiveHours, now, loc) {
+			if !schedule.InActiveHours(trig.ActiveHours, now, loc) {
 				return false
 			}
 			if trig.Cooldown > 0 && !lastEvOK.IsZero() && now.Sub(lastEvOK) < trig.Cooldown {

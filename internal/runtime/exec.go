@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/model"
 	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -127,7 +127,7 @@ func ExecuteLoop(ctx context.Context, store *fsx.Store, cfg *config.Config, loop
 
 	runID := newRunID(loop.Name)
 	curSt, _ := state.LoadLoopState(store, loop.Name, 0, true)
-	startISO, endISO := ComputeWindow(loop, opts.Schedule, curSt, now)
+	startISO, endISO := schedule.ComputeWindow(loop, opts.Schedule, curSt, now)
 	argv = expandArgvPlaceholders(argv, store.RootPath(), loop.Name, store.Abs(state.LoopDirRel(loop.Name)), startISO, endISO)
 	argv = append(argv, opts.ExtraArgs...)
 	env, secrets, err := BuildLoopEnv(store, cfg, loop, runID, opts.Trigger, startISO, endISO, opts.Schedule, opts.Events)
@@ -202,7 +202,7 @@ func recordExecStopped(store *fsx.Store, loop config.LoopSpec, opts ExecOptions,
 		opts.OnStatus(loop.Name, "stopped")
 	}
 	return ExecResult{
-		OK:         true,
+		OK:         false,
 		Loop:       loop.Name,
 		RunID:      runID,
 		Status:     "stopped",
@@ -484,9 +484,9 @@ func recordScheduleOutcome(st *state.LoopState, sc config.ScheduleTrigger, nowIS
 	if st.ScheduleLast == nil {
 		st.ScheduleLast = map[string]string{}
 	}
-	key := ScheduleKey(sc)
+	key := schedule.ScheduleKey(sc)
 	st.ScheduleLast[key] = nowISO
-	if legacy := legacyScheduleKey(sc); legacy != "" && legacy != key {
+	if legacy := schedule.LegacyScheduleKey(sc); legacy != "" && legacy != key {
 		delete(st.ScheduleLast, legacy)
 	}
 	st.LastScheduled = nowISO
@@ -528,7 +528,7 @@ func runSubprocess(
 		ctx, cancel = context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitPipesOrKill handles graceful SIGTERM->SIGKILL on process group
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
 	cmd.Dir = dir
 	cmd.Env = env
 	if len(stdinBytes) > 0 {
@@ -563,8 +563,7 @@ func runSubprocess(
 		wg.Wait()
 		close(pipesDone)
 	}()
-	ctxErr := waitPipesOrKill(ctx, cmd.Process, pipesDone)
-	waitErr := cmd.Wait()
+	waitErr, ctxErr := waitCmdAndPipes(ctx, cmd, pipesDone)
 	if ctxErr != nil && waitErr == nil {
 		waitErr = ctxErr
 	}
@@ -580,26 +579,57 @@ func runSubprocess(
 	return stdout, tailBuf, 0, nil
 }
 
-func waitPipesOrKill(ctx context.Context, proc *os.Process, pipesDone <-chan struct{}) error {
-	select {
-	case <-pipesDone:
-		return nil
-	case <-ctx.Done():
-	}
-	if proc != nil && proc.Pid > 0 {
-		pgid := -proc.Pid
-		_ = syscall.Kill(pgid, syscall.SIGTERM)
+// waitCmdAndPipes keeps SIGTERM->SIGKILL armed across both pipe draining and
+// cmd.Wait(), guarding post-reap signals and ctxErr with mu so a clean exit is
+// never overwritten as timed out. Strict OS-level signal-vs-reap exclusion
+// requires pidfd/waitid(WNOWAIT).
+func waitCmdAndPipes(ctx context.Context, cmd *exec.Cmd, pipesDone <-chan struct{}) (waitErr, ctxErr error) {
+	done := make(chan struct{})
+	var mu sync.Mutex
+	reaped := false
+	var killWG sync.WaitGroup
+	killWG.Go(func() {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+		}
+		mu.Lock()
+		if reaped {
+			mu.Unlock()
+			return
+		}
+		ctxErr = ctx.Err()
+		var pgid int
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			pgid = -cmd.Process.Pid
+			_ = syscall.Kill(pgid, syscall.SIGTERM)
+		}
+		mu.Unlock()
+		if pgid == 0 {
+			return
+		}
 		timer := time.NewTimer(killGraceDuration)
 		defer timer.Stop()
 		select {
-		case <-pipesDone:
-			return ctx.Err()
+		case <-done:
+			return
 		case <-timer.C:
-			_ = syscall.Kill(pgid, syscall.SIGKILL)
+			mu.Lock()
+			if !reaped {
+				_ = syscall.Kill(pgid, syscall.SIGKILL)
+			}
+			mu.Unlock()
 		}
-	}
+	})
 	<-pipesDone
-	return ctx.Err()
+	waitErr = cmd.Wait()
+	mu.Lock()
+	reaped = true
+	mu.Unlock()
+	close(done)
+	killWG.Wait()
+	return waitErr, ctxErr
 }
 
 func readBounded(r io.Reader, limit int64) ([]byte, error) {

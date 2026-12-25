@@ -3,7 +3,6 @@ package tui_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"image/color"
 	"os"
@@ -30,13 +29,11 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 	now := time.Date(2026, 12, 25, 8, 50, 39, 0, time.UTC)
 	sources := make([]retrieve.SourceCount, 0, 53)
 	names := []string{
-		"mail-archive", "docs-catalog", "drive-binary-documents",
-		"google-calendar-events", "google-drive-folders", "google-contacts-people",
-		"shared", "workspace-documents", "team-calendar", "integrations-radar-feed",
-		"google-takeout", "google-tasks-items", "energy-consumption", "google-gmail-settings",
-		"meeting-transcripts", "drive-index", "google-calendar-agenda", "private-brief",
-		"google-home", "device-node", "google-calendar-personal", "asset-ledger",
-		"maj", "metrics-poll", "statement-extract", "sensor-hvac",
+		"issues", "docs", "calendar", "metrics", "mail", "tasks",
+		"feeds", "notes", "tickets", "releases", "alerts", "builds",
+		"reviews", "logs-archive", "bookmarks", "snippets", "contacts",
+		"projects-feed", "wiki", "telemetry", "changelog", "roadmap",
+		"incidents", "deployments", "backups", "audits",
 	}
 	for i, nm := range names {
 		sources = append(sources, retrieve.SourceCount{Source: nm, Records: 1108 - i*37})
@@ -48,14 +45,14 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 		OK:          true,
 		Brain:       "demo-brain",
 		Description: "Sample project brain.",
-		Notes:       22,
-		Records:     4134,
+		Notes:       18,
+		Records:     420,
 		Sources:     sources,
-		EventsSeq:   5014,
+		EventsSeq:   120,
 		Loops: []retrieve.LoopStatusRow{
 			{
 				Name:                "alpha-digest",
-				Group:               "finance",
+				Group:               "core",
 				Pool:                "default",
 				Mode:                "cycle",
 				Enabled:             true,
@@ -71,8 +68,8 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 				Error:               "snapshot for alpha-digest would remove 1 of 1 existing records; pass --allow-removal to confirm",
 			},
 			{
-				Name:        "shared",
-				Group:       "home",
+				Name:        "inbox-watcher",
+				Group:       "core",
 				Mode:        "cycle",
 				Enabled:     true,
 				Status:      "idle",
@@ -95,7 +92,7 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 				Error:     "upstream 503",
 			},
 			{
-				Name:      "sync-drive",
+				Name:      "docs-sync",
 				Group:     "sensors",
 				Pool:      "workers",
 				Mode:      "cycle",
@@ -121,8 +118,8 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 	}
 	evs := state.ListEventsResult{
 		Items: []state.Event{
-			{Seq: 5013, ID: "e1", Time: "2026-12-25T08:49:30Z", Kind: "records.ingested", Source: "metrics-poll", Data: map[string]any{"added": 4}},
-			{Seq: 5014, ID: "e2", Time: "2026-12-25T08:50:10Z", Kind: "loop.message", Source: "team-chat", Data: map[string]any{"channel": "telegram"}},
+			{Seq: 119, ID: "e1", Time: "2026-12-25T08:49:30Z", Kind: "records.ingested", Source: "metrics-poll", Data: map[string]any{"added": 4}},
+			{Seq: 120, ID: "e2", Time: "2026-12-25T08:50:10Z", Kind: "loop.message", Source: "team-chat", Data: map[string]any{"channel": "webhook"}},
 		},
 	}
 	logsRes := retrieve.LogsResult{
@@ -141,7 +138,7 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 			{Name: "workers", Active: 2, Limit: 4},
 		},
 		RecentNotice: "team-chat: running",
-		EventsSeq:    5014,
+		EventsSeq:    120,
 	}
 	return tui.BuildSnapshot(st, evs, logsRes, ws, now)
 }
@@ -215,7 +212,7 @@ func TestModelTabsFiltersSearchZoomAndSizes(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	healthOut := m.View().Content
-	if !strings.Contains(healthOut, "mail-archive") || !strings.Contains(healthOut, "53 sources") {
+	if !strings.Contains(healthOut, "issues") || !strings.Contains(healthOut, "53 sources") {
 		t.Fatalf("Health tab missing sources breakdown:\n%s", healthOut)
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
@@ -312,19 +309,19 @@ func TestRunRespectsNoColorCancelAndKeys(t *testing.T) {
 		t.Fatalf("ctrl+c Run = (%v, %v), want (ExitInterrupt, nil)", reason, err)
 	}
 
-	// Canceled context returns tea.ErrProgramKilled.
+	// Canceled context exits cleanly (ErrProgramKilled absorbed inside tui.Run).
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	out.Reset()
-	_, err = tui.Run(ctx, tui.Options{
+	reason, err = tui.Run(ctx, tui.Options{
 		Title:  "Canceled",
 		Source: src,
 		Input:  strings.NewReader(""),
 		Output: &out,
 		Env:    []string{"TERM=dumb", "NO_COLOR=1"},
 	})
-	if !errors.Is(err, tea.ErrProgramKilled) {
-		t.Fatalf("canceled Run err = %v, want ErrProgramKilled", err)
+	if err != nil || reason != tui.ExitQuit {
+		t.Fatalf("canceled Run = (%v, %v), want (ExitQuit, nil)", reason, err)
 	}
 }
 
@@ -422,8 +419,8 @@ func TestLoadersAndWatchChannel(t *testing.T) {
 func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	longLoop := "google-calendar-sync-job" // 24 chars
-	longSrc := "drive-binary-docs-source"  // 24 chars
+	longLoop := "calendar-sync-worker-job" // 24 chars
+	longSrc := "docs-archive-feed-source"  // 24 chars
 	sources := make([]retrieve.SourceCount, 0, 53)
 	sources = append(sources, retrieve.SourceCount{Source: longSrc, Records: 12345})
 	for len(sources) < 53 {
@@ -432,10 +429,10 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 	st := retrieve.StatusResult{
 		OK:        true,
 		Brain:     "demo-brain",
-		Notes:     22,
+		Notes:     18,
 		Records:   14529,
 		Sources:   sources,
-		EventsSeq: 5014,
+		EventsSeq: 120,
 		Loops: []retrieve.LoopStatusRow{
 			{
 				Name:                longLoop,
@@ -480,7 +477,7 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 	}
 	evs := state.ListEventsResult{
 		Items: []state.Event{
-			{Seq: 5014, ID: "e1", Time: "2026-12-25T09:59:00Z", Kind: "records.ingested", Source: longSrc, Data: map[string]any{"added": 3}},
+			{Seq: 120, ID: "e1", Time: "2026-12-25T09:59:00Z", Kind: "records.ingested", Source: longSrc, Data: map[string]any{"added": 3}},
 		},
 	}
 	logsRes := retrieve.LogsResult{
@@ -493,7 +490,7 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 		Brain:     "demo-brain",
 		Online:    true,
 		Pools:     []runtime.PoolUsage{{Name: "workers", Active: 2, Limit: 4}},
-		EventsSeq: 5014,
+		EventsSeq: 120,
 	}
 	snap := tui.BuildSnapshot(st, evs, logsRes, ws, now)
 	src := func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
@@ -696,4 +693,83 @@ var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
 func stripANSI(s string) string {
 	return testANSIRe.ReplaceAllString(s, "")
+}
+
+func TestRunJoinsSlowSourceBeforeReturningAndHardensWatchMessages(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(t.Context(), dir, "racebrain", "Race test.", "41.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(store)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	baseSrc := tui.NewWatchSource(store, cfg, false)
+	started := make(chan struct{}, 1)
+	slowSrc := func(ctx context.Context, ws *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-time.After(120 * time.Millisecond):
+		case <-ctx.Done():
+		}
+		return baseSrc(ctx, ws)
+	}
+	ch := make(chan runtime.WatchSnapshot, 1)
+	var out bytes.Buffer
+	_, err = tui.Run(t.Context(), tui.Options{
+		Title:     "bf watch · racebrain",
+		WatchMode: true,
+		Source:    slowSrc,
+		WatchCh:   ch,
+		NoColor:   true,
+		Input:     strings.NewReader("q"),
+		Output:    &out,
+		Env:       []string{"TERM=dumb", "NO_COLOR=1"},
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("tui.Run: %v", err)
+	}
+	// Closing store immediately after tui.Run returns must not race any in-flight loader.
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+	close(ch)
+
+	// Verify loadErr sanitization/redaction, WatchSnapshot ConfigErr redaction + resize, and poolFilter reset.
+	snap := syntheticCockpitSnapshot()
+	var m tea.Model = tui.NewModel(tui.Options{
+		Title:             "bf status · demo-brain",
+		WatchMode:         true,
+		InitialPoolFilter: "workers",
+		Source: func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+			return snap, nil
+		},
+		WatchCh: make(chan runtime.WatchSnapshot, 1),
+		NoColor: true,
+	})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m, _ = m.Update(cmd())
+	if !strings.Contains(stripANSI(m.View().Content), "pool: workers") {
+		t.Fatalf("expected initial pool filter pill:\n%s", stripANSI(m.View().Content))
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if strings.Contains(stripANSI(m.View().Content), "pool: workers") {
+		t.Fatalf("expected Esc to reset poolFilter:\n%s", stripANSI(m.View().Content))
+	}
+
+	// Narrow width box rendering must never overflow.
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 44, Height: 24})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+	assertMaxLineWidth(t, 44, "health-44", m.View().Content)
 }

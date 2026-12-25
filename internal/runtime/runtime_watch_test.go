@@ -95,7 +95,6 @@ loops:
 		loopStates:  map[string]*state.LoopState{},
 		runHistory:  map[string][]time.Time{},
 		online:      true,
-		runNowCh:    make(chan string, 4),
 		fsWatcher:   fsw,
 		watchedDirs: map[string]bool{},
 	}
@@ -220,5 +219,23 @@ loops:
 	psAfter := eng.pendingFor("ev-lp")
 	if len(psAfter.Events) != 1 || psAfter.DueAt.Sub(base) != 15*time.Second {
 		t.Fatalf("requeueEvents mismatch: %+v", psAfter)
+	}
+
+	// Verify runBuildIfNeeded auto-repairs corrupt _notes.jsonl even when all notes remain valid.
+	notesAbs := store.Abs("memories/_notes.jsonl")
+	rawNotes, err := os.ReadFile(notesAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notesAbs, append(rawNotes, []byte("{corrupt\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eng.runBuildIfNeeded(ctx)
+	repaired, err := os.ReadFile(notesAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(repaired), "{corrupt") {
+		t.Fatalf("runBuildIfNeeded did not auto-repair corrupt _notes.jsonl: %s", repaired)
 	}
 }

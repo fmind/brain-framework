@@ -4,9 +4,9 @@
 package config
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,10 +16,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/model"
 )
 
-var (
-	activeHoursRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-3]):([0-5][0-9])$`)
-	loopDirs      = []string{"sensors", "routines", "agents"}
-)
+var loopDirs = []string{"sensors", "routines", "agents"}
 
 const (
 	defaultBackfillSecs = 86400
@@ -27,13 +24,6 @@ const (
 	defaultPoolName     = "default"
 	defaultPoolWorkers  = 4
 	defaultWakeSettle   = 15 * time.Second
-	maxPoolWorkers      = 32
-	maxPools            = 32
-	maxTriggers         = 32
-	maxGroups           = 64
-	maxArgvItems        = 64
-	maxArgvLen          = 4096
-	maxEnvFrom          = 128
 	maxWakeSettleSecs   = 600
 	maxTimeoutSecs      = 86400
 	maxDebounceSecs     = 3600
@@ -260,21 +250,37 @@ func parseConfigMap(obj map[string]any) (*Config, error) {
 			nil,
 		).WithHint(fmt.Sprintf("Update bf.yaml version to %d and review breaking changes.", model.FormatVersion))
 	}
-	if err := ValidateConfigDoc(obj); err != nil {
+	raw, err := validateConfigDocBytes(obj)
+	if err != nil {
 		return nil, err
 	}
-	name, _ := obj["name"].(string)
-	cfg := newDefaultConfig(ver, name)
-	if err := parseHeaderMeta(cfg, obj); err != nil {
-		return nil, err
+	var doc wireConfig
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
-	if err := parseTopSections(cfg, obj); err != nil {
+	cfg := newDefaultConfig(doc.Version, doc.Name)
+	if err := convertWireConfig(cfg, doc); err != nil {
 		return nil, err
 	}
 	if err := checkCrossRefs(cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func requireInt(m map[string]any, key, label string) (int, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s.%s is required", label, key), nil)
+	}
+	switch n := v.(type) {
+	case int64:
+		return int(n), nil
+	case int:
+		return n, nil
+	default:
+		return 0, model.NewRuntimeError("config_error", label+"."+key+" must be an integer", nil)
+	}
 }
 
 func newDefaultConfig(ver int, name string) *Config {
@@ -293,57 +299,6 @@ func newDefaultConfig(ver int, name string) *Config {
 		SearchExcl: map[string]bool{},
 		SrcSchemas: map[string]string{},
 	}
-}
-
-func parseHeaderMeta(cfg *Config, obj map[string]any) error {
-	if err := optStringInto(obj, "description", "bf.yaml.description", 1024, &cfg.Description); err != nil {
-		return err
-	}
-	tz := cfg.Timezone
-	if err := optStringInto(obj, "timezone", "bf.yaml.timezone", 128, &tz); err != nil {
-		return err
-	}
-	if tz == "" {
-		return model.NewRuntimeError("config_error", "bf.yaml.timezone must be non-empty", nil)
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return model.NewRuntimeError("config_error", fmt.Sprintf("bf.yaml.timezone: unknown timezone %q", tz), err)
-	}
-	cfg.Timezone, cfg.Location = tz, loc
-	return nil
-}
-
-func parseTopSections(cfg *Config, obj map[string]any) error {
-	var err error
-	if cfg.Brains, err = parseBrains(obj["brains"]); err != nil {
-		return err
-	}
-	if cfg.Sources, err = parseSources(obj["sources"]); err != nil {
-		return err
-	}
-	if cfg.Views, err = parseViews(obj["views"]); err != nil {
-		return err
-	}
-	if cfg.Check, err = parseCheck(obj["check"]); err != nil {
-		return err
-	}
-	if cfg.Pools, err = parseConcurrency(obj["concurrency"]); err != nil {
-		return err
-	}
-	if cfg.Watch, err = parseWatch(obj["watch"]); err != nil {
-		return err
-	}
-	if cfg.Env, err = parseEnvMap(obj["env"], "bf.yaml.env"); err != nil {
-		return err
-	}
-	if cfg.Groups, err = parseGroups(obj["groups"]); err != nil {
-		return err
-	}
-	if cfg.Loops, err = parseLoops(obj["loops"], cfg.Groups); err != nil {
-		return err
-	}
-	return nil
 }
 
 func checkCrossRefs(cfg *Config) error {

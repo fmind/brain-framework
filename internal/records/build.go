@@ -56,6 +56,22 @@ func BuildSignature(store *fsx.Store, cfg *config.Config, version string) string
 	return model.DigestHex([]byte(strings.Join(parts, "\n")))
 }
 
+const notesStatCacheRel = ".bf/cache/notes.stat.json"
+
+type noteStatEntry struct {
+	MtimeNs   int64  `json:"mtime_ns"`
+	SizeBytes int64  `json:"size_bytes"`
+	Ino       uint64 `json:"ino"`
+	SHA256    string `json:"sha256"`
+}
+
+type notesStatCache struct {
+	Version      int                      `json:"version"`
+	BuildStartNs int64                    `json:"build_start_ns"`
+	NotesFile    noteStatEntry            `json:"notes_file"`
+	Notes        map[string]noteStatEntry `json:"notes"`
+}
+
 type priorNoteIndex struct {
 	sha    string
 	offset int64
@@ -87,7 +103,7 @@ func BuildNotes(
 	if err != nil {
 		return BuildResult{}, err
 	}
-	prior, priorFile, err := loadPriorNoteIndex(store)
+	prior, priorFile, sawCorrupt, err := loadPriorNoteIndex(store)
 	if err != nil {
 		return BuildResult{}, err
 	}
@@ -99,16 +115,20 @@ func BuildNotes(
 	if prevSig, serr := fsx.ReadRegular(store.Root(), ".bf/cache/notes.sig", 256, true); serr != nil || strings.TrimSpace(string(prevSig)) != sig {
 		prior = map[string]priorNoteIndex{}
 	}
-	builtEntries, precompiled, res, failedMtimes := compileNotesBatch(store, cfg, notes, prior, priorFile, coreSch, folderSchemas, dryRun)
+	buildStartNs := time.Now().UnixNano()
+	builtEntries, precompiled, noteStats, res := compileNotesBatch(store, cfg, notes, prior, priorFile, coreSch, folderSchemas, dryRun)
 	if dryRun {
 		return res, nil
 	}
-	changed := res.Built > 0 || res.Removed > 0 || priorFile == nil
-	if err := writeBuiltNotes(store, builtEntries, changed, failedMtimes); err != nil {
+	changed := res.Built > 0 || res.Removed > 0 || priorFile == nil || sawCorrupt
+	if err := writeBuiltNotes(store, builtEntries, changed); err != nil {
 		return res, err
 	}
 	if res.OK {
 		_, _ = fsx.WriteAtomic(store.Root(), ".bf/cache/notes.sig", []byte(sig+"\n"), fsx.FileModePrivate, true)
+		writeNotesStatCache(store, noteStats, buildStartNs)
+	} else {
+		_ = fsx.DeleteRegular(store.Root(), notesStatCacheRel)
 	}
 	if shouldSyncIndex(ctx, store, cfg, sig, changed) {
 		if err := index.SyncAll(ctx, store, cfg.Name, sig, cfg.SearchExcl, precompiled, true); err != nil {
@@ -164,36 +184,35 @@ func compileNotesBatch(
 	coreSch *jsonschema.Resolved,
 	folderSchemas map[string]*jsonschema.Resolved,
 	dryRun bool,
-) (map[string][]byte, map[string]index.PrecompiledNote, BuildResult, []time.Time) {
+) (map[string][]byte, map[string]index.PrecompiledNote, map[string]noteStatEntry, BuildResult) {
 	siblingRoots := config.SiblingRelRoots(store.RootPath(), cfg)
 	builtEntries := make(map[string][]byte, len(notes))
 	precompiled := make(map[string]index.PrecompiledNote)
+	noteStats := make(map[string]noteStatEntry, len(notes))
 	res := BuildResult{Brain: cfg.Name, Root: store.RootPath(), DryRun: dryRun}
 	var problems []string
-	var failedMtimes []time.Time
-	recordFail := func(ref, msg string) {
+	recordFail := func(msg string) {
 		problems = append(problems, msg)
-		if info, lerr := store.Root().Lstat(ref); lerr == nil {
-			failedMtimes = append(failedMtimes, info.ModTime())
-		}
 	}
 
 	for _, ref := range notes {
-		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		raw, mt, sz, ino, err := readRegularWithStat(store.Root(), ref, model.MaxNote)
 		if err != nil {
-			recordFail(ref, fmt.Sprintf("%s: %v", ref, err))
+			recordFail(fmt.Sprintf("%s: %v", ref, err))
 			continue
 		}
-		if p, ok := prior[ref]; ok && p.sha == model.DigestHex(raw) && priorFile != nil {
+		sha := model.DigestHex(raw)
+		if p, ok := prior[ref]; ok && p.sha == sha && priorFile != nil {
 			if line, perr := fsx.PreadExact(priorFile, p.offset, p.length); perr == nil {
 				builtEntries[ref] = line
+				noteStats[ref] = noteStatEntry{MtimeNs: mt, SizeBytes: sz, Ino: ino, SHA256: sha}
 				res.Reused++
 				continue
 			}
 		}
 		line, pre, err := compileOneNote(ref, raw, siblingRoots, coreSch, folderSchemas)
 		if err != nil {
-			recordFail(ref, err.Error())
+			recordFail(err.Error())
 			if p, ok := prior[ref]; ok && priorFile != nil {
 				if prevLine, perr := fsx.PreadExact(priorFile, p.offset, p.length); perr == nil {
 					builtEntries[ref] = prevLine
@@ -203,6 +222,7 @@ func compileNotesBatch(
 		}
 		builtEntries[ref] = line
 		precompiled[ref] = pre
+		noteStats[ref] = noteStatEntry{MtimeNs: mt, SizeBytes: sz, Ino: ino, SHA256: sha}
 		res.Built++
 	}
 
@@ -218,7 +238,116 @@ func compileNotesBatch(
 	res.Total = len(builtEntries)
 	res.Problems = problems
 	res.OK = len(problems) == 0
-	return builtEntries, precompiled, res, failedMtimes
+	return builtEntries, precompiled, noteStats, res
+}
+
+func readRegularWithStat(root *os.Root, rel string, maxBytes int64) (data []byte, mtimeNs, sizeBytes int64, ino uint64, err error) {
+	f, info, err := fsx.OpenRegularNoFollow(root, rel, false)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	defer func() { _ = f.Close() }()
+	if maxBytes > 0 && info.Size() > maxBytes {
+		return nil, 0, 0, 0, fmt.Errorf("%w: %s", fsx.ErrTooLarge, rel)
+	}
+	mtimeNs, sizeBytes, ino = fsx.FileStat(info)
+	r := io.Reader(f)
+	if maxBytes > 0 {
+		r = io.LimitReader(f, maxBytes+1)
+	}
+	data, err = io.ReadAll(r)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, 0, 0, 0, fmt.Errorf("%w: %s", fsx.ErrTooLarge, rel)
+	}
+	return data, mtimeNs, sizeBytes, ino, nil
+}
+
+func writeNotesStatCache(store *fsx.Store, noteStats map[string]noteStatEntry, buildStartNs int64) {
+	f, info, err := fsx.OpenRegularNoFollow(store.Root(), model.NotesFile, true)
+	if err != nil {
+		return
+	}
+	data, rerr := io.ReadAll(io.LimitReader(f, model.MaxFile+1))
+	_ = f.Close()
+	if rerr != nil || int64(len(data)) > model.MaxFile {
+		return
+	}
+	mt, sz, ino := fsx.FileStat(info)
+	raw, err := model.EncodeJSON(notesStatCache{
+		Version:      1,
+		BuildStartNs: buildStartNs,
+		NotesFile:    noteStatEntry{MtimeNs: mt, SizeBytes: sz, Ino: ino, SHA256: model.DigestHex(data)},
+		Notes:        noteStats,
+	})
+	if err != nil {
+		return
+	}
+	_, _ = fsx.WriteAtomic(store.Root(), notesStatCacheRel, raw, fsx.FileModePrivate, true)
+}
+
+func isNotesStatCacheClean(store *fsx.Store, notes []string) bool {
+	f, cacheInfo, err := fsx.OpenRegularNoFollow(store.Root(), notesStatCacheRel, true)
+	if err != nil {
+		return false
+	}
+	cacheMtimeNs, _, _ := fsx.FileStat(cacheInfo)
+	raw, rerr := io.ReadAll(io.LimitReader(f, model.MaxFile+1))
+	_ = f.Close()
+	if rerr != nil || int64(len(raw)) > model.MaxFile {
+		return false
+	}
+	var cache notesStatCache
+	if err := json.Unmarshal(raw, &cache); err != nil || cache.Version != 1 || cache.NotesFile.SHA256 == "" || len(cache.Notes) != len(notes) {
+		return false
+	}
+	nfInfo, err := store.Root().Lstat(model.NotesFile)
+	if err != nil || nfInfo.Mode()&os.ModeSymlink != 0 || !nfInfo.Mode().IsRegular() {
+		return false
+	}
+	nmt, nsz, nino := fsx.FileStat(nfInfo)
+	if nmt != cache.NotesFile.MtimeNs || nsz != cache.NotesFile.SizeBytes || nino != cache.NotesFile.Ino {
+		return false
+	}
+	if nmt >= cacheMtimeNs {
+		nfRaw, err := fsx.ReadRegular(store.Root(), model.NotesFile, model.MaxFile, true)
+		if err != nil || model.DigestHex(nfRaw) != cache.NotesFile.SHA256 {
+			return false
+		}
+	}
+	racyCutoff := cacheMtimeNs
+	if cache.BuildStartNs > 0 && cache.BuildStartNs < racyCutoff {
+		racyCutoff = cache.BuildStartNs
+	}
+	for _, ref := range notes {
+		if !noteMatchesCache(store, ref, cache.Notes[ref], racyCutoff) {
+			return false
+		}
+	}
+	return true
+}
+
+func noteMatchesCache(store *fsx.Store, ref string, want noteStatEntry, racyCutoff int64) bool {
+	if want.SHA256 == "" {
+		return false
+	}
+	info, err := store.Root().Lstat(ref)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false
+	}
+	mt, sz, ino := fsx.FileStat(info)
+	if mt != want.MtimeNs || sz != want.SizeBytes || ino != want.Ino {
+		return false
+	}
+	if mt >= racyCutoff {
+		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if err != nil || model.DigestHex(raw) != want.SHA256 {
+			return false
+		}
+	}
+	return true
 }
 
 func compileOneNote(
@@ -247,7 +376,7 @@ func compileOneNote(
 	return line, index.PrecompiledNote{Body: cn.RawBody, Sections: cn.Sections}, nil
 }
 
-func writeBuiltNotes(store *fsx.Store, builtEntries map[string][]byte, changed bool, failedMtimes []time.Time) error {
+func writeBuiltNotes(store *fsx.Store, builtEntries map[string][]byte, changed bool) error {
 	if changed {
 		keys := make([]string, 0, len(builtEntries))
 		for ref := range builtEntries {
@@ -256,7 +385,7 @@ func writeBuiltNotes(store *fsx.Store, builtEntries map[string][]byte, changed b
 		slices.Sort(keys)
 		if _, err := fsx.WriteAtomicStream(store.Root(), model.NotesFile, fsx.FileModePrivate, true, true, func(w io.Writer) error {
 			for _, ref := range keys {
-				if _, err := w.Write(builtEntries[ref]); err != nil {
+				if _, err := w.Write(ensureTrailingNewline(builtEntries[ref])); err != nil {
 					return err
 				}
 			}
@@ -265,26 +394,16 @@ func writeBuiltNotes(store *fsx.Store, builtEntries map[string][]byte, changed b
 			return err
 		}
 	}
-	if len(failedMtimes) > 0 {
-		earliest := failedMtimes[0]
-		for _, mt := range failedMtimes[1:] {
-			if mt.Before(earliest) {
-				earliest = mt
-			}
-		}
-		backdated := earliest.Add(-time.Second)
-		_ = os.Chtimes(store.Abs(model.NotesFile), backdated, backdated)
-	}
 	return nil
 }
 
-func loadPriorNoteIndex(store *fsx.Store) (map[string]priorNoteIndex, *os.File, error) {
-	f, _, err := fsx.OpenRegularNoFollow(store.Root(), model.NotesFile, true)
+func loadPriorNoteIndex(store *fsx.Store) (prior map[string]priorNoteIndex, f *os.File, sawCorrupt bool, err error) {
+	f, _, err = fsx.OpenRegularNoFollow(store.Root(), model.NotesFile, true)
 	if err != nil {
 		if fsx.IsNotExist(err) {
-			return map[string]priorNoteIndex{}, nil, nil
+			return map[string]priorNoteIndex{}, nil, false, nil
 		}
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	out := map[string]priorNoteIndex{}
 	err = fsx.ScanJSONLLines(f, model.MaxFile, func(off int64, line []byte) error {
@@ -297,35 +416,41 @@ func loadPriorNoteIndex(store *fsx.Store) (map[string]priorNoteIndex, *os.File, 
 			SHA256 string `json:"sha256"`
 		}
 		if err := json.Unmarshal(trimmed, &row); err != nil {
+			sawCorrupt = true
 			return nil //nolint:nilerr // corrupt prior line forces recompile rather than failing build
 		}
-		if row.Ref != "" && row.SHA256 != "" {
-			out[row.Ref] = priorNoteIndex{sha: row.SHA256, offset: off, length: int64(len(line))}
+		if row.Ref == "" || row.SHA256 == "" {
+			sawCorrupt = true
+			return nil
 		}
+		out[row.Ref] = priorNoteIndex{sha: row.SHA256, offset: off, length: int64(len(line))}
 		return nil
 	})
 	if err != nil {
 		_ = f.Close()
-		return map[string]priorNoteIndex{}, nil, nil //nolint:nilerr // unreadable prior _notes.jsonl triggers clean full rebuild
+		return map[string]priorNoteIndex{}, nil, true, nil //nolint:nilerr // unreadable prior _notes.jsonl triggers clean full rebuild
 	}
-	return out, f, nil
+	return out, f, sawCorrupt, nil
 }
 
-// UnbuiltNoteRefs returns authored note paths that are missing or whose SHA-256
-// differs from memories/_notes.jsonl (read-only check for bf status and bf query).
-func UnbuiltNoteRefs(store *fsx.Store) ([]string, error) {
+// NotesNeedBuild returns authored note paths that are missing or whose SHA-256
+// differs from memories/_notes.jsonl, plus corrupt=true when _notes.jsonl contains
+// malformed JSONL lines (read-only check for bf watch auto-repair).
+func NotesNeedBuild(store *fsx.Store) (unbuilt []string, corrupt bool, err error) {
 	notes, err := markdown.AuthoredNotes(store)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	prior, f, err := loadPriorNoteIndex(store)
+	if isNotesStatCacheClean(store, notes) {
+		return nil, false, nil
+	}
+	prior, f, sawCorrupt, err := loadPriorNoteIndex(store)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if f != nil {
 		_ = f.Close()
 	}
-	var unbuilt []string
 	onDisk := make(map[string]bool, len(notes))
 	for _, ref := range notes {
 		onDisk[ref] = true
@@ -344,5 +469,12 @@ func UnbuiltNoteRefs(store *fsx.Store) ([]string, error) {
 		}
 	}
 	slices.Sort(unbuilt)
-	return unbuilt, nil
+	return unbuilt, sawCorrupt, nil
+}
+
+// UnbuiltNoteRefs returns authored note paths that are missing or whose SHA-256
+// differs from memories/_notes.jsonl (read-only check for bf status and bf query).
+func UnbuiltNoteRefs(store *fsx.Store) ([]string, error) {
+	unbuilt, _, err := NotesNeedBuild(store)
+	return unbuilt, err
 }

@@ -278,7 +278,7 @@ func FormatEvents(res state.ListEventsResult) string {
 	}
 	out := FormatTable([]string{"SEQ", "TIME", "KIND", "SOURCE", "DATA"}, rows)
 	if res.Truncated {
-		out += fmt.Sprintf("(truncated: showing %d/%d)\n", res.Count, res.Total)
+		out += fmt.Sprintf("(truncated: showing %d; pass --all or --limit)\n", res.Count)
 	}
 	return out
 }
@@ -309,7 +309,7 @@ func FormatLogs(res retrieve.LogsResult) string {
 	}
 	out := FormatTable([]string{"TIME", "LOOP", "RUN", "SEV", "EXIT", "DUR", "MESSAGE", "ERROR"}, rows)
 	if res.Truncated {
-		out += fmt.Sprintf("(truncated: showing %d/%d)\n", res.Count, res.Total)
+		out += fmt.Sprintf("(truncated: showing %d; pass --all or --limit)\n", res.Count)
 	}
 	return out
 }

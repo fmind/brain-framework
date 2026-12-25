@@ -9,11 +9,15 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
-func initialEventCursor(store *fsx.Store, cfg *config.Config) int {
-	latest := state.LatestEventSeq(store)
+func initialEventCursor(store *fsx.Store, cfg *config.Config) (int, error) {
+	latest, err := state.LatestEventSeq(store)
+	if err != nil {
+		return 0, err
+	}
 	minSeq := latest
 	for name, lp := range cfg.Loops {
 		if !lp.Enabled || !lp.HasEvents() {
@@ -27,7 +31,7 @@ func initialEventCursor(store *fsx.Store, cfg *config.Config) int {
 			minSeq = st.EventSeq
 		}
 	}
-	return minSeq
+	return minSeq, nil
 }
 
 func (e *watcherEngine) pollEvents(now time.Time) {
@@ -35,7 +39,11 @@ func (e *watcherEngine) pollEvents(now time.Time) {
 	after := e.cursorSeq
 	cfg := e.cfg
 	e.mu.Unlock()
-	evs, latest, firstSeq, sizes := state.ReadEventsWindow(e.store, after, true)
+	evs, latest, firstSeq, sizes, err := state.ReadEventsWindow(e.store, after, true)
+	if err != nil {
+		e.setNotice("events: " + err.Error())
+		return
+	}
 	if latest == after && len(evs) == 0 {
 		return
 	}
@@ -127,17 +135,6 @@ func (e *watcherEngine) pendingFor(name string) *PendingEventState {
 	return ps
 }
 
-func (e *watcherEngine) dispatchManual(ctx context.Context, wg *sync.WaitGroup, name string, now time.Time) {
-	e.mu.Lock()
-	lp, ok := e.cfg.Loops[name]
-	cfg := e.cfg
-	e.mu.Unlock()
-	if !ok {
-		return
-	}
-	e.launchLoop(ctx, wg, cfg, lp, ExecOptions{Trigger: "watch", Version: e.version, Now: now, Bus: e.bus}, nil)
-}
-
 func (e *watcherEngine) dispatchDue(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
 	e.mu.Lock()
 	if now.Before(e.wakeHoldUntil) {
@@ -191,7 +188,7 @@ func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup
 	if !hasEvents {
 		return false
 	}
-	if st != nil && BackoffRemaining(st.LastEventEnd, st.EventFailures, BackoffCap(lp), now) > 0 {
+	if st != nil && schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, schedule.BackoffCap(lp), now) > 0 {
 		return true
 	}
 	var lastEvOK time.Time
@@ -287,7 +284,7 @@ func mergeEventTriggerTiming(ps *PendingEventState, name string, ev state.Event,
 }
 
 func (e *watcherEngine) tryLaunchDue(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, now time.Time) {
-	due := DueSchedules(lp, st, now, cfg.Location)
+	due := schedule.DueSchedules(lp, st, now, cfg.Location)
 	if len(due) == 0 {
 		return
 	}
@@ -349,14 +346,6 @@ func (e *watcherEngine) releaseSlot(name string, sem *poolSem) {
 	sem.active--
 	delete(e.active, name)
 	e.mu.Unlock()
-}
-
-func (e *watcherEngine) launchLoop(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, opts ExecOptions, onDone func(ExecResult)) {
-	sem, ok := e.reserveSlot(lp)
-	if !ok {
-		return
-	}
-	e.launchReserved(ctx, wg, cfg, lp, sem, opts, onDone)
 }
 
 func (e *watcherEngine) launchReserved(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, sem *poolSem, opts ExecOptions, onDone func(ExecResult)) {

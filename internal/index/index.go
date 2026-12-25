@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	maxDeltaShifts  = 1000
-	maxDeltaDeletes = 500
+	// MaxDeltaShifts caps per-source offset shifts eligible for incremental delta updates.
+	MaxDeltaShifts = 1000
+	// MaxDeltaDeletes caps per-source deletions eligible for incremental delta updates.
+	MaxDeltaDeletes = 500
 )
 
 // SourceStat captures (mtimeNs, sizeBytes, ino, ftsIndexed) for freshness comparison.
@@ -84,7 +86,7 @@ func SyncAll(ctx context.Context, store *fsx.Store, brainName, buildSig string, 
 // SyncSourceDelta updates a single source bucket incrementally when preStat matches
 // the indexed row; returns applied=false if caller should fall back to SyncAll.
 func SyncSourceDelta(ctx context.Context, store *fsx.Store, brainName, buildSig string, searchExclude map[string]bool, delta DeltaChange, alreadyLocked bool) (bool, error) {
-	if !delta.AppendOnly && (len(delta.ShiftedOffs) > maxDeltaShifts || len(delta.DeletedRefs) > maxDeltaDeletes) {
+	if !delta.AppendOnly && (len(delta.ShiftedOffs) > MaxDeltaShifts || len(delta.DeletedRefs) > MaxDeltaDeletes) {
 		return false, nil
 	}
 	if !alreadyLocked {

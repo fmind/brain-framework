@@ -28,9 +28,10 @@ func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbe
 	lineOffs := computeLineOffsets(bodyBytes)
 	bodyLines := strings.Split(body, "\n")
 	codeLines := collectCodeLines(doc, bodyBytes)
+	fenceSpans := computeFenceSpans(doc, lineOffs, bodyLines)
 
 	var drops [][2]int
-	sections, secErr := scrubMarkdownSectionsStrict(body, doc, codeLines)
+	sections, secErr := scrubMarkdownSectionsStrict(body, codeLines)
 	if secErr != nil {
 		return nil, false, secErr
 	}
@@ -39,7 +40,7 @@ func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbe
 			drops = append(drops, [2]int{s.StartLine, s.EndLine})
 		}
 	}
-	inlineDrops, idErr := collectInlineDropRanges(doc, bodyBytes, lineOffs, bodyLines, codeLines, excludeAttrs)
+	inlineDrops, idErr := collectInlineDropRanges(doc, bodyBytes, lineOffs, bodyLines, fenceSpans, excludeAttrs)
 	if idErr != nil {
 		return nil, false, idErr
 	}
@@ -64,7 +65,7 @@ func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbe
 	return []byte(rawFM + cleanBody), false, nil
 }
 
-func scrubMarkdownSectionsStrict(body string, doc ast.Node, codeLines map[int]bool) ([]SectionSpan, error) {
+func scrubMarkdownSectionsStrict(body string, codeLines map[int]bool) ([]SectionSpan, error) {
 	secs, err := ParseMarkdownSectionsStrict(body)
 	if err != nil {
 		return nil, err
@@ -84,11 +85,10 @@ func scrubMarkdownSectionsStrict(body string, doc ast.Node, codeLines map[int]bo
 			}
 		}
 	}
-	_ = doc
 	return secs, nil
 }
 
-func collectInlineDropRanges(doc ast.Node, src []byte, lineOffs []int, lines []string, codeLines map[int]bool, excludeAttrs map[string][]string) ([][2]int, error) {
+func collectInlineDropRanges(doc ast.Node, src []byte, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int, excludeAttrs map[string][]string) ([][2]int, error) {
 	var drops [][2]int
 	err := ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -98,13 +98,13 @@ func collectInlineDropRanges(doc ast.Node, src []byte, lineOffs []int, lines []s
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
 			return ast.WalkSkipChildren, nil
 		case *ast.Blockquote:
-			bqDrops, bqErr := collectBlockquoteHeadingDrops(node, src, lineOffs, lines, codeLines, excludeAttrs)
+			bqDrops, bqErr := collectBlockquoteHeadingDrops(node, src, lineOffs, lines, fenceSpans, excludeAttrs)
 			if bqErr != nil {
 				return ast.WalkStop, bqErr
 			}
 			drops = append(drops, bqDrops...)
 		case *extast.Footnote:
-			r, drop, attrErr := footnoteDropRange(node, src, lineOffs, lines, codeLines, excludeAttrs)
+			r, drop, attrErr := footnoteDropRange(node, src, lineOffs, lines, fenceSpans, excludeAttrs)
 			if attrErr != nil {
 				return ast.WalkStop, attrErr
 			}
@@ -113,7 +113,7 @@ func collectInlineDropRanges(doc ast.Node, src []byte, lineOffs []int, lines []s
 				return ast.WalkSkipChildren, nil
 			}
 		case *ast.Heading, *ast.ListItem, *extast.TableHeader, *extast.TableRow, *ast.Paragraph:
-			r, drop, attrErr := inlineNodeDropRange(n, src, lineOffs, lines, codeLines, excludeAttrs)
+			r, drop, attrErr := inlineNodeDropRange(n, src, lineOffs, lines, fenceSpans, excludeAttrs)
 			if attrErr != nil {
 				return ast.WalkStop, attrErr
 			}
@@ -127,8 +127,8 @@ func collectInlineDropRanges(doc ast.Node, src []byte, lineOffs []int, lines []s
 	return drops, err
 }
 
-func collectBlockquoteHeadingDrops(bq *ast.Blockquote, src []byte, lineOffs []int, lines []string, codeLines map[int]bool, excludeAttrs map[string][]string) ([][2]int, error) {
-	bqRange, hasBQ := nodeLineRange(bq, lineOffs, lines, codeLines)
+func collectBlockquoteHeadingDrops(bq *ast.Blockquote, src []byte, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int, excludeAttrs map[string][]string) ([][2]int, error) {
+	bqRange, hasBQ := nodeLineRange(bq, lineOffs, lines, fenceSpans)
 	if !hasBQ {
 		return nil, nil
 	}
@@ -146,14 +146,14 @@ func collectBlockquoteHeadingDrops(bq *ast.Blockquote, src []byte, lineOffs []in
 		if !found || !AttrsMatch(attrs.Meta, excludeAttrs) {
 			continue
 		}
-		hr, ok := nodeLineRange(h, lineOffs, lines, codeLines)
+		hr, ok := nodeLineRange(h, lineOffs, lines, fenceSpans)
 		if !ok {
 			continue
 		}
 		endLine := bqRange[1]
 		for sib := h.NextSibling(); sib != nil; sib = sib.NextSibling() {
 			if nextH, isH := sib.(*ast.Heading); isH && nextH.Level <= h.Level {
-				if nr, ok := nodeLineRange(nextH, lineOffs, lines, codeLines); ok {
+				if nr, ok := nodeLineRange(nextH, lineOffs, lines, fenceSpans); ok {
 					endLine = nr[0]
 				}
 				break
@@ -164,21 +164,21 @@ func collectBlockquoteHeadingDrops(bq *ast.Blockquote, src []byte, lineOffs []in
 	return drops, nil
 }
 
-func footnoteDropRange(fn *extast.Footnote, src []byte, lineOffs []int, lines []string, codeLines map[int]bool, excludeAttrs map[string][]string) ([2]int, bool, error) {
+func footnoteDropRange(fn *extast.Footnote, src []byte, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int, excludeAttrs map[string][]string) ([2]int, bool, error) {
 	for child := fn.FirstChild(); child != nil; child = child.NextSibling() {
-		match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs)
+		match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs, true)
 		if err != nil {
 			return [2]int{}, false, err
 		}
 		if match {
-			r, ok := nodeLineRange(fn, lineOffs, lines, codeLines)
+			r, ok := nodeLineRange(fn, lineOffs, lines, fenceSpans)
 			return r, ok, nil
 		}
 	}
 	return [2]int{}, false, nil
 }
 
-func inlineNodeDropRange(node ast.Node, src []byte, lineOffs []int, lines []string, codeLines map[int]bool, excludeAttrs map[string][]string) ([2]int, bool, error) {
+func inlineNodeDropRange(node ast.Node, src []byte, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int, excludeAttrs map[string][]string) ([2]int, bool, error) {
 	match, attrErr := nodeMatchesExcludeAttrs(node, src, excludeAttrs)
 	if attrErr != nil {
 		return [2]int{}, false, attrErr
@@ -186,7 +186,7 @@ func inlineNodeDropRange(node ast.Node, src []byte, lineOffs []int, lines []stri
 	if !match {
 		return [2]int{}, false, nil
 	}
-	r, ok := nodeLineRange(node, lineOffs, lines, codeLines)
+	r, ok := nodeLineRange(node, lineOffs, lines, fenceSpans)
 	return r, ok, nil
 }
 
@@ -202,7 +202,7 @@ func nodeMatchesExcludeAttrs(node ast.Node, src []byte, excludeAttrs map[string]
 		return false, nil
 	case ast.KindListItem:
 		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-			match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs)
+			match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs, false)
 			if err != nil || match {
 				return match, err
 			}
@@ -213,15 +213,26 @@ func nodeMatchesExcludeAttrs(node ast.Node, src []byte, excludeAttrs map[string]
 	}
 }
 
-func blockMatchesExcludeAttrs(block ast.Node, src []byte, excludeAttrs map[string][]string) (bool, error) {
+func blockMatchesExcludeAttrs(block ast.Node, src []byte, excludeAttrs map[string][]string, recurseLists bool) (bool, error) {
 	switch block.Kind() {
 	case ast.KindFencedCodeBlock, ast.KindCodeBlock:
+		return false, nil
+	case ast.KindList, ast.KindListItem:
+		if !recurseLists {
+			return false, nil
+		}
+		for child := block.FirstChild(); child != nil; child = child.NextSibling() {
+			match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs, recurseLists)
+			if err != nil || match {
+				return match, err
+			}
+		}
 		return false, nil
 	case ast.KindParagraph, ast.KindTextBlock, ast.KindHeading:
 		return inlineLinesMatchExcludeAttrs(block, src, excludeAttrs)
 	default:
 		for child := block.FirstChild(); child != nil; child = child.NextSibling() {
-			match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs)
+			match, err := blockMatchesExcludeAttrs(child, src, excludeAttrs, recurseLists)
 			if err != nil || match {
 				return match, err
 			}
@@ -255,6 +266,9 @@ func inlineLinesMatchExcludeAttrs(n ast.Node, src []byte, excludeAttrs map[strin
 		return found && AttrsMatch(attrs.Meta, excludeAttrs), nil
 	}
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if _, isBacklink := c.(*extast.FootnoteBacklink); isBacklink {
+			continue
+		}
 		if t, ok := c.(*ast.Text); ok {
 			segBuf.Write(t.Segment.Value(src))
 			lastChild = c
@@ -272,11 +286,9 @@ func inlineLinesMatchExcludeAttrs(n ast.Node, src []byte, excludeAttrs map[strin
 	return checkSeg()
 }
 
-func nodeLineRange(n ast.Node, lineOffs []int, lines []string, codeLines map[int]bool) ([2]int, bool) {
+func nodeLineRange(n ast.Node, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int) ([2]int, bool) {
 	minLine, maxLine := -1, -1
-	update := func(startByte, stopByte int) {
-		s := byteToLine(lineOffs, startByte)
-		e := byteToLine(lineOffs, max(stopByte-1, startByte)) + 1
+	expand := func(s, e int) {
 		if minLine < 0 || s < minLine {
 			minLine = s
 		}
@@ -284,18 +296,16 @@ func nodeLineRange(n ast.Node, lineOffs []int, lines []string, codeLines map[int
 			maxLine = e
 		}
 	}
+	update := func(startByte, stopByte int) {
+		expand(byteToLine(lineOffs, startByte), byteToLine(lineOffs, max(stopByte-1, startByte))+1)
+	}
 	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
-		if _, isFence := c.(*ast.FencedCodeBlock); isFence {
-			fs, fe := fencedBlockLineSpan(c, lineOffs, lines, 0)
-			if minLine < 0 || fs < minLine {
-				minLine = fs
-			}
-			if fe > maxLine {
-				maxLine = fe
-			}
+		if fb, isFence := c.(*ast.FencedCodeBlock); isFence {
+			fs, fe := fenceNodeSpan(fb, lineOffs, lines, fenceSpans, max(0, minLine))
+			expand(fs, fe)
 			return ast.WalkSkipChildren, nil
 		}
 		if c.Type() == ast.TypeBlock {
@@ -309,10 +319,17 @@ func nodeLineRange(n ast.Node, lineOffs []int, lines []string, codeLines map[int
 		}
 		return ast.WalkContinue, nil
 	})
-	if minLine < 0 || codeLines[minLine] {
+	if minLine < 0 {
 		return [2]int{}, false
 	}
 	return [2]int{minLine, maxLine}, true
+}
+
+func fenceNodeSpan(fb *ast.FencedCodeBlock, lineOffs []int, lines []string, fenceSpans map[*ast.FencedCodeBlock][2]int, floor int) (start, end int) {
+	if r, ok := fenceSpans[fb]; ok {
+		return r[0], r[1]
+	}
+	return fencedBlockLineSpan(fb, lineOffs, lines, floor)
 }
 
 func mergeRanges(in [][2]int) [][2]int {

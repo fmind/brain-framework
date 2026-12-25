@@ -9,9 +9,9 @@ Agreed defaults, non-goals, and operational budgets for Brain Framework (`bf` v4
 | Runtime platform         | Linux and macOS (POSIX confinement, `CGO_ENABLED=0`, Go 1.27+)     | Module metadata (`go.mod`, `.goreleaser.yaml`)     |
 | Config format            | `bf.yaml` `version: 24` (strict YAML 1.2, no anchors or aliases)   | Claims (`CFG-*`), `internal/config`                |
 | State layout             | `.bf/state/loops/<name>.json`, `.bf/state/events.jsonl`, per-subsystem locks | Claims (`LOOP-*`, `WATCH-*`), `internal/state`     |
-| Search cache             | Disposable `.bf/cache/index.sqlite3` v6 (`?mode=ro`, rollback journal only) | Claims (`RET-*`), `internal/index`                 |
+| Search cache             | Disposable `.bf/cache/index.sqlite3` v7 (`?mode=ro`, rollback journal only) | Claims (`RET-*`), `internal/index`                 |
 | Limits                   | `256 MiB` JSONL, `16 MiB` batch, `4 MiB` note, `1 MiB` YAML/schema, `64 KiB` `.env` | Claims (`REC-*`, `STOR-*`), `internal/model`       |
-| CLI output & error contract | `json` default stdout; stderr JSON error envelope on pre-report errors in JSON mode | Claims (`CLI-*`), `internal/cli`                   |
+| CLI output & error contract | Plain text default stdout (`--json` / `--jsonl` opt-in); stderr JSON error envelope on pre-report errors in JSON mode | Claims (`CLI-*`), `internal/cli`                   |
 | Exit codes               | `0` ok, `1` fail, `2` usage, `10` skipped, `75` deferred, `130` SIGINT, `143` SIGTERM | Claims (`CLI-*`, `LOOP-*`), `cmd/bf/main_test.go` |
 | Merged coverage floors   | `>= 80%` total, `>= 70%` per production package (`GOCOVERDIR`)     | `go tool go-claims cover` (`mise run test`)        |
 

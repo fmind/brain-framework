@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
@@ -148,6 +147,7 @@ func (e *runtimeEnv) runWatchTUI(ctx context.Context, cmd *cli.Command, store *f
 
 	go func() {
 		defer close(watchDone)
+		defer close(watchCh)
 		code, err := runtime.Watch(watchCtx, store, cfg, runtime.WatchOptions{
 			Version:     e.version,
 			NoSignals:   true,
@@ -215,7 +215,7 @@ func (e *runtimeEnv) runWatchTUI(ctx context.Context, cmd *cli.Command, store *f
 	if ctx.Err() != nil {
 		return mapSignalOrOutcome(ctx, outcome)
 	}
-	if tuiErr != nil && !errors.Is(tuiErr, tea.ErrProgramKilled) {
+	if tuiErr != nil {
 		return tuiErr
 	}
 	return mapWatchOutcome(outcome)

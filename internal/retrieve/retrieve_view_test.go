@@ -225,7 +225,7 @@ sources:
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	note := "---\ntype: concept\nstatus: stable\nupdated: 2026-06-01\n---\n\n# Guide\n\n## Intro\n\nMentions cloud briefly. " + strings.Repeat("filler words ", 40) + "\n\n## YouTube OAuth {#oauth}\n\nConfigure the YouTube OAuth client example-workspace-cli for automation.\n"
+	note := "---\ntype: concept\nstatus: stable\nupdated: 2026-06-01\n---\n\n# Guide\n\n## Intro\n\nMentions cloud briefly. " + strings.Repeat("filler words ", 40) + "\n\n## Calendar OAuth {#oauth}\n\nConfigure the Calendar OAuth client example-workspace-cli for automation.\n"
 	if _, err := fsx.WriteAtomic(store.Root(), "concepts/guide.md", []byte(note), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
@@ -249,12 +249,12 @@ sources:
 		t.Fatalf("scoped --all-sources: %+v err=%v", sres, err)
 	}
 	// Unscoped query picks the later ## section matching all terms and surfaces its snippet.
-	nres, err := retrieve.Query(ctx, store, cfg, retrieve.QueryOptions{Query: "cloud YouTube OAuth client"})
+	nres, err := retrieve.Query(ctx, store, cfg, retrieve.QueryOptions{Query: "cloud Calendar OAuth client"})
 	if err != nil || nres.Total != 1 {
 		t.Fatalf("section query: %+v err=%v", nres, err)
 	}
 	it := nres.Items[0]
-	if it.Anchor != "oauth" || !strings.Contains(it.Snippet, "YouTube") || !strings.Contains(it.Snippet, "example-workspace-cli") {
+	if it.Anchor != "oauth" || !strings.Contains(it.Snippet, "Calendar") || !strings.Contains(it.Snippet, "example-workspace-cli") {
 		t.Fatalf("expected #oauth snippet, got anchor=%q snippet=%q", it.Anchor, it.Snippet)
 	}
 }

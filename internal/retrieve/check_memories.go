@@ -157,6 +157,7 @@ func validateMemoryRow(
 		Ref:     model.StringField(rawMap, "ref"),
 		Source:  model.StringField(rawMap, "source"),
 		Kind:    model.StringField(rawMap, "kind"),
+		Entity:  model.StringField(rawMap, "entity"),
 		Aliases: model.StringSlice(rawMap, "aliases"),
 	}
 	if rawLinks, ok := rawMap["links"].([]any); ok {

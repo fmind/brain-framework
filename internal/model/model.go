@@ -5,7 +5,6 @@ package model
 
 import (
 	"errors"
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -327,17 +326,6 @@ func StringField(m map[string]any, key string) string {
 	return ""
 }
 
-// BoolField extracts a bool value from m.
-func BoolField(m map[string]any, key string) bool {
-	if m == nil {
-		return false
-	}
-	if b, ok := m[key].(bool); ok {
-		return b
-	}
-	return false
-}
-
 // StringSlice extracts string elements from a []any or []string field.
 func StringSlice(m map[string]any, key string) []string {
 	if m == nil {
@@ -357,17 +345,4 @@ func StringSlice(m map[string]any, key string) []string {
 	default:
 		return nil
 	}
-}
-
-// EffectiveRecordTS returns updated -> created for a dynamic record map.
-func EffectiveRecordTS(rec map[string]any) string {
-	if upd := StringField(rec, "updated"); upd != "" {
-		return upd
-	}
-	return StringField(rec, "created")
-}
-
-// Errorf creates a runtime AppError formatted with fmt.Sprintf.
-func Errorf(code string, err error, format string, args ...any) *AppError {
-	return NewRuntimeError(code, fmt.Sprintf(format, args...), err)
 }

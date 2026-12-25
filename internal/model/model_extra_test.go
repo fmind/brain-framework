@@ -37,11 +37,6 @@ func TestModelHelpersPrettyCodeWrapAndDuration(t *testing.T) {
 		t.Fatalf("ErrorCodeOf plain: %q %q", code, hint)
 	}
 
-	wrapped := model.Errorf("wrap_code", errors.New("root"), "context %d", 42)
-	if wrapped.Code != "wrap_code" || wrapped.Message != "context 42" || wrapped.Unwrap().Error() != "root" {
-		t.Fatalf("Errorf mismatch: %+v", wrapped)
-	}
-
 	var nilRed *model.Redactor
 	if nilRed.MaxSecretLen() != 0 {
 		t.Fatal("expected 0 for nil redactor")
@@ -49,22 +44,6 @@ func TestModelHelpersPrettyCodeWrapAndDuration(t *testing.T) {
 	red := model.NewRedactor([]string{"short", "super-secret-value"})
 	if red.MaxSecretLen() != len("super-secret-value") {
 		t.Fatalf("MaxSecretLen = %d, want %d", red.MaxSecretLen(), len("super-secret-value"))
-	}
-
-	cases := []struct {
-		d    time.Duration
-		want string
-	}{
-		{-5 * time.Second, "0s"},
-		{45 * time.Second, "45s"},
-		{12 * time.Minute, "12m"},
-		{3 * time.Hour, "3h"},
-		{4 * 24 * time.Hour, "4d"},
-	}
-	for _, tc := range cases {
-		if got := model.FormatCoarseDuration(tc.d); got != tc.want {
-			t.Fatalf("FormatCoarseDuration(%v) = %q, want %q", tc.d, got, tc.want)
-		}
 	}
 
 	if got := string(model.TrimIncompleteUTF8([]byte("ok\xc3"))); got != "ok" {

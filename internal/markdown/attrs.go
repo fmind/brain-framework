@@ -43,13 +43,22 @@ func SplitTrailingAttrs(text string) (clean string, attrs ParsedAttrs, found boo
 }
 
 func splitOneTrailingAttr(cur string) (openIdx int, parsed ParsedAttrs, ok bool, err error) {
-	openIdx = findMatchingOpenBrace(cur)
+	openIdx, err = findTrailingOpenBrace(cur)
+	if err != nil {
+		return -1, ParsedAttrs{}, false, err
+	}
 	if openIdx < 0 {
 		return -1, ParsedAttrs{}, false, nil
 	}
-	inner := strings.TrimSpace(cur[openIdx+1 : len(cur)-1])
-	inner = strings.TrimSpace(strings.TrimPrefix(inner, ":"))
-	if inner == "" || !looksLikeAttrBlock(inner) {
+	rawInner := strings.TrimSpace(cur[openIdx+1 : len(cur)-1])
+	hasColon := strings.HasPrefix(rawInner, ":")
+	inner := rawInner
+	if hasColon {
+		inner = strings.TrimSpace(strings.TrimPrefix(rawInner, ":"))
+		if inner == "" {
+			return -1, ParsedAttrs{}, false, model.NewRuntimeError("invalid_attr", "empty attribute block {: }", nil)
+		}
+	} else if inner == "" || !looksLikeAttrBlock(inner) {
 		return -1, ParsedAttrs{}, false, nil
 	}
 	parsed, err = ParseAttrTokens(inner)
@@ -57,6 +66,9 @@ func splitOneTrailingAttr(cur string) (openIdx int, parsed ParsedAttrs, ok bool,
 		return -1, ParsedAttrs{}, false, err
 	}
 	if !parsed.HasAny {
+		if hasColon {
+			return -1, ParsedAttrs{}, false, model.NewRuntimeError("invalid_attr", "empty attribute block {: }", nil)
+		}
 		return -1, ParsedAttrs{}, false, nil
 	}
 	return openIdx, parsed, true, nil
@@ -86,28 +98,105 @@ func mergeTrailingAttr(dst *ParsedAttrs, src ParsedAttrs, rawAttr string, openId
 	}
 }
 
-func findMatchingOpenBrace(s string) int {
+func findTrailingOpenBrace(s string) (int, error) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			i = skipBacktickSpan(s, i)
+			continue
+		}
+		if s[i] != '{' {
+			continue
+		}
+		openIdx, nextIdx, matched, err := inspectOpenBrace(s, i)
+		if err != nil {
+			return -1, err
+		}
+		if matched {
+			return openIdx, nil
+		}
+		i = nextIdx
+	}
+	return -1, nil
+}
+
+func inspectOpenBrace(s string, i int) (openIdx, nextIdx int, matched bool, err error) {
+	hasSpaceBefore := i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n'
+	isColon := strings.HasPrefix(strings.TrimLeft(s[i+1:], " \t"), ":")
+	afterClose := i > 0 && s[i-1] == '}'
+	if !hasSpaceBefore && !isColon && !afterClose {
+		return -1, i, false, nil
+	}
+	closeIdx, unclosedQuote := scanBraceClose(s, i)
+	if unclosedQuote {
+		if isColon || looksLikeAttrBlock(strings.TrimSpace(s[i+1:len(s)-1])) {
+			return -1, i, false, model.NewRuntimeError("invalid_attr", "unclosed quote in attribute", nil)
+		}
+		return -1, i, false, nil
+	}
+	if closeIdx < 0 {
+		return -1, i, false, nil
+	}
+	inner := strings.TrimSpace(s[i+1 : closeIdx])
+	if closeIdx == len(s)-1 {
+		if !isColon && !looksLikeAttrBlock(inner) {
+			// Earlier unmatched '{' absorbed the trailing '}'; continue so the real trailing attr block is checked.
+			return -1, i, false, nil
+		}
+		if !hasSpaceBefore {
+			return -1, i, false, model.NewRuntimeError("invalid_attr", "attribute block must be preceded by whitespace", nil)
+		}
+		return i, closeIdx, true, nil
+	}
+	if afterClose && (isColon || looksLikeAttrBlock(inner)) {
+		return -1, i, false, model.NewRuntimeError("invalid_attr", "attribute block must be preceded by whitespace", nil)
+	}
+	return -1, closeIdx, false, nil
+}
+
+func skipBacktickSpan(s string, start int) int {
+	n := 0
+	for start+n < len(s) && s[start+n] == '`' {
+		n++
+	}
+	for k := start + n; k < len(s); k++ {
+		if s[k] != '`' {
+			continue
+		}
+		run := 0
+		for k+run < len(s) && s[k+run] == '`' {
+			run++
+		}
+		if run == n {
+			return k + run - 1
+		}
+		k += run - 1
+	}
+	return start + n - 1
+}
+
+func scanBraceClose(s string, openIdx int) (closeIdx int, unclosedQuote bool) {
 	inQuote := byte(0)
-	for i := len(s) - 2; i >= 0; i-- {
-		ch := s[i]
+	for j := openIdx + 1; j < len(s); j++ {
+		ch := s[j]
 		if inQuote != 0 {
-			if ch == inQuote && (i == 0 || s[i-1] != '\\') {
+			if ch == '\\' && j+1 < len(s) {
+				j++
+				continue
+			}
+			if ch == inQuote {
 				inQuote = 0
 			}
 			continue
 		}
-		if ch == '"' || ch == '\'' {
+		if (ch == '"' || ch == '\'') && j > openIdx+1 && s[j-1] == '=' {
 			inQuote = ch
 			continue
 		}
-		if ch == '{' {
-			if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n' {
-				return i
-			}
-			return -1
+		if ch == '}' {
+			return j, false
 		}
 	}
-	return -1
+	return -1, inQuote != 0
 }
 
 func looksLikeAttrBlock(inner string) bool {
@@ -168,12 +257,18 @@ func consumeAttrToken(res *ParsedAttrs, classes *[]string, inner string, i int) 
 		if strings.Contains(tok, "?") {
 			return 0, model.NewRuntimeError("invalid_attr", fmt.Sprintf("malformed anchor attribute %q; separate attributes with spaces", tok), nil)
 		}
+		if strings.ContainsAny(tok, "{}") {
+			return 0, model.NewRuntimeError("invalid_attr", fmt.Sprintf("unquoted brace in anchor attribute %q", tok), nil)
+		}
 		res.ID, res.HasAny = tok, true
 		return next, nil
 	case '.':
 		tok, next := scanBareToken(inner, i+1)
 		if tok == "" {
 			return 0, model.NewRuntimeError("invalid_attr", "empty .class attribute", nil)
+		}
+		if strings.ContainsAny(tok, "{}") {
+			return 0, model.NewRuntimeError("invalid_attr", fmt.Sprintf("unquoted brace in class attribute %q", tok), nil)
 		}
 		*classes = append(*classes, tok)
 		res.HasAny = true
@@ -242,6 +337,9 @@ func scanKeyValue(s string, start int) (key, val string, next int, err error) {
 		return key, b.String(), i, nil
 	}
 	val, next = scanBareToken(s, i)
+	if strings.ContainsAny(val, "{}") {
+		return "", "", 0, model.NewRuntimeError("invalid_attr", fmt.Sprintf("unquoted brace in attribute %q", key), nil)
+	}
 	return key, val, next, nil
 }
 

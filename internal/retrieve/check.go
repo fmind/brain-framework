@@ -135,7 +135,6 @@ func Check(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Check
 		auditFSState(store, issues)
 		checkDotEnv(store, issues)
 		checkDeclaredSources(cfg, validators, issues)
-		checkLegacyV40State(store, cfg, issues)
 	}
 	if scopeSet["loops"] {
 		checkLoops(store, cfg, validators, issues)
@@ -219,6 +218,9 @@ func checkDotEnv(store *fsx.Store, issues *issueCollector) {
 func loadAllSchemaValidators(store *fsx.Store, out map[string]*jsonschema.Resolved, issues *issueCollector) {
 	entries, err := readDirSafe(store, "schemas")
 	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err("schema", "schemas", "schemas: "+err.Error(), "")
+		}
 		return
 	}
 	for _, e := range entries {
@@ -336,16 +338,19 @@ func auditActionIO(store *fsx.Store, rel string, depth int, issues *issueCollect
 	}
 	entries, err := readDirSafe(store, rel)
 	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err("config", rel, rel+": "+err.Error(), "")
+		}
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
 		child := rel + "/" + name
 		info, err := store.Root().Lstat(child)
 		if err != nil {
+			if !fsx.IsNotExist(err) {
+				issues.err("config", child, child+": "+err.Error(), "")
+			}
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -357,27 +362,34 @@ func auditActionIO(store *fsx.Store, rel string, depth int, issues *issueCollect
 		}
 		lower := strings.ToLower(name)
 		if depth >= 1 && (lower == "inputs" || lower == "outputs") {
-			auditPrivateDirRecursive(store, child, issues)
+			auditPrivateDirRecursive(store, child, depth+1, issues)
 			continue
 		}
 		auditActionIO(store, child, depth+1, issues)
 	}
 }
 
-func auditPrivateDirRecursive(store *fsx.Store, rel string, issues *issueCollector) {
+func auditPrivateDirRecursive(store *fsx.Store, rel string, depth int, issues *issueCollector) {
+	if depth > maxAuditDepth {
+		issues.err("config", rel, rel+": directory depth exceeds limit", "")
+		return
+	}
 	auditPrivateDir(store, rel, issues)
 	entries, err := readDirSafe(store, rel)
 	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err("config", rel, rel+": "+err.Error(), "")
+		}
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
 		child := rel + "/" + name
 		info, err := store.Root().Lstat(child)
 		if err != nil {
+			if !fsx.IsNotExist(err) {
+				issues.err("config", child, child+": "+err.Error(), "")
+			}
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -385,28 +397,12 @@ func auditPrivateDirRecursive(store *fsx.Store, rel string, issues *issueCollect
 			continue
 		}
 		if info.IsDir() {
-			auditPrivateDirRecursive(store, child, issues)
+			auditPrivateDirRecursive(store, child, depth+1, issues)
 			continue
 		}
 		if info.Mode().IsRegular() {
 			warnModeInfo(info, child, "0600", "config", issues)
 		}
-	}
-}
-
-func checkLegacyV40State(store *fsx.Store, cfg *config.Config, issues *issueCollector) {
-	names := make(map[string]bool, len(cfg.Loops))
-	for name := range cfg.Loops {
-		names[name] = true
-	}
-	legacyStates, legacyLock := state.DetectLegacyV40Artifacts(store, names)
-	if legacyLock {
-		issues.err("legacy_state", ".bf/watch.lock", "a legacy v40 bf watch supervisor is still holding .bf/watch.lock", "Stop the running v40 bf watch process before starting v41.")
-	}
-	if len(legacyStates) > 0 {
-		issues.err("legacy_state", ".bf/state",
-			fmt.Sprintf("unmigrated v40 loop state detected (%d file(s): %s)", len(legacyStates), strings.Join(legacyStates[:min(5, len(legacyStates))], ", ")),
-			"Copy .bf/state/<loop>.json to .bf/state/loops/<loop>.json and remove legacy files after verifying.")
 	}
 }
 

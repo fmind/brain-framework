@@ -10,10 +10,10 @@ Confinement via os.Root, symlink rejection, private 0700/0600 permissions, and r
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                      | Source                                              |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| [implemented] | [STOR-CONFINEMENT: Symlinks inside note folders and SQLite WAL sidecars fail closed](#stor-confinement-symlinks-inside-note-folders-and-sqlite-wal-sidecars-fail-closed)                                   | [`claim_storage_test.go`](../claim_storage_test.go) |
-| [implemented] | [STOR-V41-REGRESSIONS: View export scrubbing, table search, citations, logs -n, and legacy state guard](#stor-v41-regressions-view-export-scrubbing-table-search-citations-logs--n-and-legacy-state-guard) | [`claim_storage_test.go`](../claim_storage_test.go) |
+| Status        | Claim                                                                                                                                                                    | Source                                              |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| [implemented] | [STOR-CONFINEMENT: Symlinks inside note folders and SQLite WAL sidecars fail closed](#stor-confinement-symlinks-inside-note-folders-and-sqlite-wal-sidecars-fail-closed) | [`claim_storage_test.go`](../claim_storage_test.go) |
+| [implemented] | [STOR-V41-REGRESSIONS: View export scrubbing, table search, citations, and logs -n](#stor-v41-regressions-view-export-scrubbing-table-search-citations-and-logs--n)      | [`claim_storage_test.go`](../claim_storage_test.go) |
 
 ## STOR-CONFINEMENT: Symlinks inside note folders and SQLite WAL sidecars fail closed
 
@@ -31,18 +31,17 @@ Metadata:
 - Source: [`claim_storage_test.go`](../claim_storage_test.go)
 - Tags: `security` `storage`
 
-## STOR-V41-REGRESSIONS: View export scrubbing, table search, citations, logs -n, and legacy state guard
+## STOR-V41-REGRESSIONS: View export scrubbing, table search, citations, and logs -n
 
 Status: [implemented]
 
-Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, logs -n respects its bound, and legacy v40 state fails closed.
+Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, and logs -n respects its bound.
 
 Steps:
 
 - [x] Verify concepts/index.md compiled and table cells stay separated in FTS5
 - [x] Verify view export drops private section below ../ link
 - [x] Verify bf logs -n 2 returns at most 2 entries
-- [x] Verify legacy v40 loop state fails closed on run and check
 
 Metadata:
 

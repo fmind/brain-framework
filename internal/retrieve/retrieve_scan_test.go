@@ -84,7 +84,7 @@ func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
 		t.Fatalf("status attention log fallback: %+v err=%v", st, err)
 	}
 	// ReadLogs merged with --since ISO timestamp and --errors.
-	if lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Since: "2020-01-01", ErrorsOnly: true}); err != nil || lg.Total == 0 {
+	if lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Since: "2020-01-01", ErrorsOnly: true}); err != nil || lg.Total == nil || *lg.Total == 0 {
 		t.Fatalf("logs iso since errors: %+v err=%v", lg, err)
 	}
 }

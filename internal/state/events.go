@@ -2,10 +2,7 @@ package state
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -81,7 +78,7 @@ type ListEventsResult struct {
 	EventsSeq      int      `json:"events_seq"`
 	FirstSeq       int      `json:"first_seq"`
 	Count          int      `json:"count"`
-	Total          int      `json:"total"`
+	Total          *int     `json:"total,omitempty"`
 	Truncated      bool     `json:"truncated,omitzero"`
 	ExcludedKinds  []string `json:"excluded_kinds,omitempty"`
 	ExcludedEvents int      `json:"excluded_events,omitzero"`
@@ -99,13 +96,14 @@ type EventBus struct {
 	store *fsx.Store
 	log   fsx.JSONLLog
 
-	mu          sync.Mutex
-	useCache    bool
-	cacheLoaded bool
-	cacheIno    uint64
-	cacheSize   int64
-	dedupeOrder []dedupeKey
-	dedupeCache map[dedupeKey]Event
+	mu           sync.Mutex
+	useCache     bool
+	cacheLoaded  bool
+	cacheMtimeNs int64
+	cacheIno     uint64
+	cacheSize    int64
+	dedupeOrder  []dedupeKey
+	dedupeCache  map[dedupeKey]Event
 }
 
 // NewEventBus constructs an EventBus bound to store.
@@ -148,8 +146,14 @@ func (b *EventBus) EmitBatch(source string, entries []EventEntry, opts EmitOptio
 		return nil, false, err
 	}
 	if opts.DryRun {
-		_, latest := eventBoundsFile(b.store)
-		existing := b.findDedupeHits(wanted)
+		_, latest, err := eventBoundsFile(b.store)
+		if err != nil {
+			return nil, false, err
+		}
+		existing, err := b.findDedupeHits(wanted)
+		if err != nil {
+			return nil, false, err
+		}
 		evs, _, didDedupe, err := planEvents(latest, existing, source, prepared, opts)
 		return evs, didDedupe, err
 	}
@@ -158,8 +162,14 @@ func (b *EventBus) EmitBatch(source string, entries []EventEntry, opts EmitOptio
 		return nil, false, err
 	}
 	defer func() { _ = lk.Release() }()
-	_, latest := eventBoundsFile(b.store)
-	existing := b.findDedupeHits(wanted)
+	_, latest, err := eventBoundsFile(b.store)
+	if err != nil {
+		return nil, false, err
+	}
+	existing, err := b.findDedupeHits(wanted)
+	if err != nil {
+		return nil, false, err
+	}
 	evs, lines, didDedupe, err := planEvents(latest, existing, source, prepared, opts)
 	if err != nil {
 		return nil, false, err
@@ -168,7 +178,7 @@ func (b *EventBus) EmitBatch(source string, entries []EventEntry, opts EmitOptio
 		if err := b.log.Append(b.store.Root(), lines, true); err != nil {
 			return nil, false, err
 		}
-		b.recordDedupeCache(evs)
+		b.recordDedupeCache(evs, len(wanted) > 0)
 	}
 	return evs, didDedupe, nil
 }
@@ -232,41 +242,50 @@ func ParseEmittedEvent(raw []byte, defaultKind, label string) (EventEntry, error
 }
 
 // EventBounds returns (firstSeq, latestSeq) of surviving events read-only.
-func EventBounds(store *fsx.Store) (firstSeq, latestSeq int) {
+func EventBounds(store *fsx.Store) (firstSeq, latestSeq int, err error) {
 	return eventBoundsFile(store)
 }
 
 // LatestEventSeq returns the highest valid seq in .bf/state/events.jsonl (0 if absent/empty).
-func LatestEventSeq(store *fsx.Store) int {
-	_, latest := eventBoundsFile(store)
-	return latest
+func LatestEventSeq(store *fsx.Store) (int, error) {
+	_, latest, err := eventBoundsFile(store)
+	return latest, err
 }
 
 // ReadEventsWindow reads valid events strictly newer than afterSeq on one fd,
-// returning (events, latestSeq, firstSeq, lineByteSizes).
-func ReadEventsWindow(store *fsx.Store, afterSeq int, healCursor bool) (events []Event, latestSeq, firstSeq int, sizes []int) {
+// returning (events, latestSeq, firstSeq, lineByteSizes, err).
+func ReadEventsWindow(store *fsx.Store, afterSeq int, healCursor bool) (events []Event, latestSeq, firstSeq int, sizes []int, err error) {
 	f, info, err := fsx.OpenRegularNoFollow(store.Root(), EventsRel, true)
 	if err != nil {
-		return nil, 0, 0, nil
+		if fsx.IsNotExist(err) {
+			return nil, 0, 0, nil, nil
+		}
+		return nil, 0, 0, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	size := info.Size()
 	if size <= 0 {
-		return nil, 0, 0, nil
+		return nil, 0, 0, nil, nil
 	}
-	firstSeq, latestSeq = boundsFD(f, size)
+	firstSeq, latestSeq, err = boundsFD(f, size)
+	if err != nil {
+		return nil, 0, 0, nil, err
+	}
 	if latestSeq <= 0 {
-		return nil, 0, 0, nil
+		return nil, 0, 0, nil, nil
 	}
 	floor := afterSeq
 	if healCursor && afterSeq > latestSeq {
 		floor = 0
 	}
 	if floor >= latestSeq {
-		return nil, latestSeq, firstSeq, nil
+		return nil, latestSeq, firstSeq, nil, nil
 	}
-	events, sizes = scanEventsBackward(f, size, floor)
-	return events, latestSeq, firstSeq, sizes
+	events, sizes, err = scanEventsBackward(f, size, floor)
+	if err != nil {
+		return nil, 0, 0, nil, err
+	}
+	return events, latestSeq, firstSeq, sizes, nil
 }
 
 // ListEvents performs strictly read-only inspection of .bf/state/events.jsonl.
@@ -286,8 +305,11 @@ func ListEvents(store *fsx.Store, brainName string, opts ListEventsOptions) (Lis
 	if opts.HasSince {
 		after = opts.Since
 	}
-	scan := scanFilteredEvents(store, after, opts, excl)
-	filtered, latest, first, excludedEvents, total, truncated := scan.selected, scan.latest, scan.first, scan.excludedEvents, scan.total, scan.truncated
+	scan, err := scanFilteredEvents(store, after, opts, excl)
+	if err != nil {
+		return ListEventsResult{}, err
+	}
+	filtered, latest, first, excludedEvents, truncated := scan.selected, scan.latest, scan.first, scan.excludedEvents, scan.truncated
 	items := make([]Event, len(filtered))
 	for i, e := range filtered {
 		e.Data = redactMap(e.Data)
@@ -299,6 +321,11 @@ func ListEvents(store *fsx.Store, brainName string, opts ListEventsOptions) (Lis
 			exclSlice = append(exclSlice, k)
 		}
 		slices.Sort(exclSlice)
+	}
+	var total *int
+	if !truncated {
+		n := len(items)
+		total = &n
 	}
 	return ListEventsResult{
 		OK:             true,
@@ -320,50 +347,38 @@ type eventScanResult struct {
 	latest         int
 	first          int
 	excludedEvents int
-	total          int
 	truncated      bool
 }
 
-func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, excl map[string]bool) eventScanResult {
+func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, excl map[string]bool) (eventScanResult, error) {
 	f, info, err := fsx.OpenRegularNoFollow(store.Root(), EventsRel, true)
 	if err != nil {
-		return eventScanResult{}
+		if fsx.IsNotExist(err) {
+			return eventScanResult{}, nil
+		}
+		return eventScanResult{}, err
 	}
 	defer func() { _ = f.Close() }()
 	size := info.Size()
 	if size <= 0 {
-		return eventScanResult{}
+		return eventScanResult{}, nil
 	}
-	first, latest := boundsFD(f, size)
+	first, latest, err := boundsFD(f, size)
+	if err != nil {
+		return eventScanResult{}, err
+	}
 	if latest <= 0 || after >= latest {
-		return eventScanResult{latest: latest, first: first}
+		return eventScanResult{latest: latest, first: first}, nil
 	}
 	stopEarly := !opts.All && !opts.HasSince
 	var rev []Event
-	var excludedEvents, total int
+	var excludedEvents int
 	var truncated bool
-	iterBackwardSegments(f, size, func(seg []byte) bool {
-		lines := bytes.Split(seg, []byte{'\n'})
-		for _, ln := range slices.Backward(lines) {
-			ev, ok := parseEventLine(ln)
-			if !ok {
-				continue
-			}
-			if ev.Seq <= after {
-				return false
-			}
-			if !matchesEventFilters(ev, opts, excl, &excludedEvents) {
-				continue
-			}
-			total++
-			if stopEarly && len(rev) >= opts.Limit {
-				truncated = true
-				continue
-			}
-			rev = append(rev, ev)
-		}
-		return true
-	})
+	if err := iterBackwardSegments(f, size, func(seg []byte) bool {
+		return scanFilteredSegment(seg, after, opts, excl, stopEarly, &rev, &excludedEvents, &truncated)
+	}); err != nil {
+		return eventScanResult{}, err
+	}
 	slices.Reverse(rev)
 	if !opts.All && opts.HasSince && len(rev) > opts.Limit {
 		truncated = true
@@ -374,9 +389,30 @@ func scanFilteredEvents(store *fsx.Store, after int, opts ListEventsOptions, exc
 		latest:         latest,
 		first:          first,
 		excludedEvents: excludedEvents,
-		total:          total,
 		truncated:      truncated,
+	}, nil
+}
+
+func scanFilteredSegment(seg []byte, after int, opts ListEventsOptions, excl map[string]bool, stopEarly bool, rev *[]Event, excludedEvents *int, truncated *bool) bool {
+	lines := bytes.Split(seg, []byte{'\n'})
+	for _, ln := range slices.Backward(lines) {
+		ev, ok := parseEventLine(ln)
+		if !ok {
+			continue
+		}
+		if ev.Seq <= after {
+			return false
+		}
+		if !matchesEventFilters(ev, opts, excl, excludedEvents) {
+			continue
+		}
+		if stopEarly && len(*rev) >= opts.Limit {
+			*truncated = true
+			return false
+		}
+		*rev = append(*rev, ev)
 	}
+	return true
 }
 
 func matchesEventFilters(ev Event, opts ListEventsOptions, excl map[string]bool, excludedEvents *int) bool {
@@ -498,323 +534,4 @@ func planEvents(
 		}
 	}
 	return written, lines, didDedupe, nil
-}
-
-func (b *EventBus) findDedupeHits(wanted map[dedupeKey]bool) map[dedupeKey]Event {
-	hits := map[dedupeKey]Event{}
-	if len(wanted) == 0 {
-		return hits
-	}
-	b.mu.Lock()
-	if b.useCache {
-		var curIno uint64
-		var curSize int64
-		if info, err := b.store.Root().Lstat(EventsRel); err == nil {
-			_, curSize, curIno = fsx.FileStat(info)
-		}
-		if !b.cacheLoaded || curIno != b.cacheIno || curSize != b.cacheSize {
-			b.preloadDedupeCacheLocked(curIno, curSize)
-		}
-		for k := range wanted {
-			if ev, ok := b.dedupeCache[k]; ok {
-				hits[k] = ev
-			}
-		}
-		b.mu.Unlock()
-		return hits
-	}
-	b.mu.Unlock()
-	return scanDedupeHitsBackward(b.store, wanted)
-}
-
-func (b *EventBus) preloadDedupeCacheLocked(ino uint64, size int64) {
-	b.dedupeCache = make(map[dedupeKey]Event)
-	b.dedupeOrder = nil
-	b.cacheLoaded = true
-	b.cacheIno = ino
-	b.cacheSize = size
-	evs := readEventsAll(b.store)
-	for _, ev := range evs {
-		if id, ok := ev.Data["id"].(string); ok && id != "" {
-			b.putDedupeLocked(dedupeKey{source: ev.Source, kind: ev.Kind, id: id}, ev)
-		}
-	}
-}
-
-func (b *EventBus) recordDedupeCache(evs []Event) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.useCache {
-		return
-	}
-	if info, err := b.store.Root().Lstat(EventsRel); err == nil {
-		_, b.cacheSize, b.cacheIno = fsx.FileStat(info)
-	}
-	for _, ev := range evs {
-		if id, ok := ev.Data["id"].(string); ok && id != "" {
-			b.putDedupeLocked(dedupeKey{source: ev.Source, kind: ev.Kind, id: id}, ev)
-		}
-	}
-}
-
-func (b *EventBus) putDedupeLocked(k dedupeKey, ev Event) {
-	if _, exists := b.dedupeCache[k]; !exists {
-		b.dedupeOrder = append(b.dedupeOrder, k)
-		for len(b.dedupeOrder) > dedupeCap {
-			oldest := b.dedupeOrder[0]
-			b.dedupeOrder = b.dedupeOrder[1:]
-			delete(b.dedupeCache, oldest)
-		}
-	}
-	b.dedupeCache[k] = ev
-}
-
-func scanDedupeHitsBackward(store *fsx.Store, wanted map[dedupeKey]bool) map[dedupeKey]Event {
-	hits := map[dedupeKey]Event{}
-	f, info, err := fsx.OpenRegularNoFollow(store.Root(), EventsRel, true)
-	if err != nil || info.Size() <= 0 {
-		if f != nil {
-			_ = f.Close()
-		}
-		return hits
-	}
-	defer func() { _ = f.Close() }()
-	ids := map[string]bool{}
-	for k := range wanted {
-		ids[k.id] = true
-	}
-	iterBackwardSegments(f, info.Size(), func(seg []byte) bool {
-		lines := bytes.Split(seg, []byte{'\n'})
-		for _, ln := range slices.Backward(lines) {
-			ev, ok := parseEventLine(ln)
-			if !ok {
-				continue
-			}
-			id, _ := ev.Data["id"].(string)
-			if !ids[id] {
-				continue
-			}
-			dk := dedupeKey{source: ev.Source, kind: ev.Kind, id: id}
-			if wanted[dk] {
-				if _, seen := hits[dk]; !seen {
-					hits[dk] = ev
-					if len(hits) == len(wanted) {
-						return false
-					}
-				}
-			}
-		}
-		return true
-	})
-	return hits
-}
-
-func eventBoundsFile(store *fsx.Store) (firstSeq, latestSeq int) {
-	f, info, err := fsx.OpenRegularNoFollow(store.Root(), EventsRel, true)
-	if err != nil {
-		return 0, 0
-	}
-	defer func() { _ = f.Close() }()
-	return boundsFD(f, info.Size())
-}
-
-func boundsFD(f *os.File, size int64) (firstSeq, latestSeq int) {
-	if size <= 0 {
-		return 0, 0
-	}
-	latestSeq = latestSeqFD(f, size)
-	if latestSeq <= 0 {
-		return 0, 0
-	}
-	firstSeq = firstSeqFD(f, size)
-	if firstSeq <= 0 {
-		firstSeq = latestSeq
-	}
-	return firstSeq, latestSeq
-}
-
-func latestSeqFD(f *os.File, size int64) int {
-	for _, span := range []int64{eventsReadChunk, MaxEventsFileBytes} {
-		off := max(int64(0), size-span)
-		raw, err := fsx.PreadExact(f, off, size-off)
-		if err != nil {
-			return 0
-		}
-		if off > 0 {
-			_, after, ok := bytes.Cut(raw, []byte{'\n'})
-			if !ok {
-				raw = nil
-			} else {
-				raw = after
-			}
-		}
-		lines := bytes.Split(raw, []byte{'\n'})
-		for _, ln := range slices.Backward(lines) {
-			if ev, ok := parseEventLine(ln); ok {
-				return ev.Seq
-			}
-		}
-		if off == 0 {
-			break
-		}
-	}
-	return 0
-}
-
-func firstSeqFD(f *os.File, size int64) int {
-	minOff := max(int64(0), size-MaxEventsFileBytes)
-	for _, span := range []int64{eventsReadChunk, MaxEventsFileBytes} {
-		readLen := min(size-minOff, span)
-		raw, err := fsx.PreadExact(f, minOff, readLen)
-		if err != nil {
-			return 0
-		}
-		if minOff > 0 {
-			_, after, ok := bytes.Cut(raw, []byte{'\n'})
-			if !ok {
-				raw = nil
-			} else {
-				raw = after
-			}
-		}
-		for ln := range bytes.SplitSeq(raw, []byte{'\n'}) {
-			if ev, ok := parseEventLine(ln); ok {
-				return ev.Seq
-			}
-		}
-		if size-minOff <= span {
-			break
-		}
-	}
-	return 0
-}
-
-func iterBackwardSegments(f *os.File, size int64, fn func(seg []byte) bool) {
-	minOff := max(int64(0), size-MaxEventsFileBytes)
-	pos := size
-	var carry []byte
-	for pos > minOff {
-		step := min(int64(eventsReadChunk), pos-minOff)
-		pos -= step
-		chunk, err := fsx.PreadExact(f, pos, step)
-		if err != nil {
-			return
-		}
-		buf := make([]byte, len(chunk)+len(carry))
-		copy(buf, chunk)
-		copy(buf[len(chunk):], carry)
-		var seg []byte
-		carry, seg = splitBackwardBuf(buf, pos, minOff)
-		if len(seg) > 0 && !fn(seg) {
-			return
-		}
-	}
-}
-
-func splitBackwardBuf(buf []byte, pos, minOff int64) (carry, seg []byte) {
-	if pos > minOff {
-		before, after, ok := bytes.Cut(buf, []byte{'\n'})
-		if !ok {
-			return buf, nil
-		}
-		return before, after
-	}
-	if minOff > 0 {
-		_, after, ok := bytes.Cut(buf, []byte{'\n'})
-		if !ok {
-			return nil, nil
-		}
-		return nil, after
-	}
-	return nil, buf
-}
-
-func readEventsAll(store *fsx.Store) []Event {
-	evs, _, _, _ := ReadEventsWindow(store, 0, false) //nolint:dogsled // preload only needs event slice
-	return evs
-}
-
-func scanEventsBackward(f *os.File, size int64, floor int) ([]Event, []int) {
-	var revEvs []Event
-	var revSizes []int
-	iterBackwardSegments(f, size, func(seg []byte) bool {
-		lines := bytes.Split(seg, []byte{'\n'})
-		for _, ln := range slices.Backward(lines) {
-			ev, ok := parseEventLine(ln)
-			if !ok {
-				continue
-			}
-			if ev.Seq <= floor {
-				return false
-			}
-			revEvs = append(revEvs, ev)
-			revSizes = append(revSizes, len(ln)+1)
-		}
-		return true
-	})
-	slices.Reverse(revEvs)
-	slices.Reverse(revSizes)
-	return revEvs, revSizes
-}
-
-func parseEventLine(raw []byte) (Event, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.IndexByte(trimmed, 0) >= 0 {
-		return Event{}, false
-	}
-	obj, err := model.DecodeJSONObjectStrict(trimmed, EventsRel, false)
-	if err != nil {
-		return Event{}, false
-	}
-	seq, ok := asPositiveInt(obj["seq"])
-	if !ok {
-		return Event{}, false
-	}
-	data, _ := obj["data"].(map[string]any)
-	if data == nil {
-		data = map[string]any{}
-	}
-	return Event{
-		Seq:    seq,
-		ID:     model.StringField(obj, "id"),
-		Time:   model.StringField(obj, "time"),
-		Kind:   model.StringField(obj, "kind"),
-		Source: model.StringField(obj, "source"),
-		Data:   data,
-	}, true
-}
-
-func asPositiveInt(v any) (int, bool) {
-	switch n := v.(type) {
-	case int64:
-		return int(n), n > 0
-	case int:
-		return n, n > 0
-	case float64:
-		return int(n), n > 0 && n == float64(int(n))
-	default:
-		return 0, false
-	}
-}
-
-func redactMap(m map[string]any) map[string]any {
-	return redactMapWithSecrets(m, nil)
-}
-
-func redactMapWithSecrets(m map[string]any, secrets []string) map[string]any {
-	if len(m) == 0 {
-		return map[string]any{}
-	}
-	if safe, ok := model.NewRedactor(secrets).RedactValue(m).(map[string]any); ok {
-		return safe
-	}
-	return map[string]any{}
-}
-
-func randHex4() string {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "00000000"
-	}
-	return hex.EncodeToString(b[:])
 }

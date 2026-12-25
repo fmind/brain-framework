@@ -61,6 +61,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, version s
 	if err := root.Run(ctx, normArgs); err != nil {
 		return env.handleError(ctx, normArgs, err)
 	}
+	if errors.Is(context.Cause(ctx), ErrSIGINT) {
+		return model.ExitSIGINT
+	}
+	if errors.Is(context.Cause(ctx), ErrSIGTERM) {
+		return model.ExitSIGTERM
+	}
 	return model.ExitOK
 }
 
@@ -212,12 +218,14 @@ func rewriteBareWatchFlag(args []string) []string {
 		if out[i] != "--watch" {
 			continue
 		}
-		if i+1 == len(out) || strings.HasPrefix(out[i+1], "-") {
+		if i+1 == len(out) {
 			out[i] = "--watch=2"
 			continue
 		}
-		if _, err := strconv.Atoi(out[i+1]); err != nil {
-			out[i] = "--watch=2"
+		if strings.HasPrefix(out[i+1], "-") {
+			if _, err := strconv.Atoi(out[i+1]); err != nil {
+				out[i] = "--watch=2"
+			}
 		}
 	}
 	return out
@@ -378,7 +386,13 @@ func (e *runtimeEnv) writeText(s string) error {
 }
 
 func forbidActiveView(cmd *cli.Command) error {
-	if strings.TrimSpace(os.Getenv("BF_VIEW")) == "" {
+	activeView := strings.TrimSpace(os.Getenv("BF_VIEW"))
+	source := "BF_VIEW"
+	if activeView == "" {
+		activeView = strings.TrimSpace(cmd.String("view"))
+		source = "--view"
+	}
+	if activeView == "" {
 		return nil
 	}
 	name := cmd.Name
@@ -386,12 +400,12 @@ func forbidActiveView(cmd *cli.Command) error {
 	case "query", "read", "review":
 		return nil
 	case "status":
-		if cmd.Int("watch") > 0 || cmd.Bool("loops") || cmd.Bool("failed") || cmd.String("pool") != "" {
-			return model.NewUsageError("BF_VIEW forbids status --watch, --loops, --failed, and --pool")
+		if cmd.IsSet("watch") || cmd.Bool("loops") || cmd.Bool("failed") || cmd.String("group") != "" || cmd.String("pool") != "" {
+			return model.NewUsageError(source + " forbids status --watch, --loops, --failed, --group, and --pool")
 		}
 		return nil
 	default:
-		return model.NewUsageError(fmt.Sprintf("command %q is forbidden while BF_VIEW is active", name))
+		return model.NewUsageError(fmt.Sprintf("command %q is forbidden while %s is active", name, source))
 	}
 }
 

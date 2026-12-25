@@ -54,10 +54,6 @@
             {
               "status": "passed",
               "title": "Verify bf logs -n 2 returns at most 2 entries"
-            },
-            {
-              "status": "passed",
-              "title": "Verify legacy v40 loop state fails closed on run and check"
             }
           ]
         }
@@ -71,13 +67,13 @@
         "path": "claim_storage_test.go"
       },
       "status": "implemented",
-      "summary": "Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, logs -n respects its bound, and legacy v40 state fails closed.",
+      "summary": "Exporting a view scrubs private sections below ../ links, table cells stay searchable, underscore citations parse cleanly, concepts/index.md compiles, and logs -n respects its bound.",
       "tags": [
         "regression",
         "security",
         "storage"
       ],
-      "title": "View export scrubbing, table search, citations, logs -n, and legacy state guard"
+      "title": "View export scrubbing, table search, citations, and logs -n"
     }
   ],
   "counts": {

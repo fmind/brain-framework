@@ -159,7 +159,7 @@ func TestCLIExportedViewSelfLocksUnderBFView(t *testing.T) {
 		"    description: Items",
 		"views:",
 		"  shared:",
-		"    description: Shared shared view",
+		"    description: Shared view",
 		"    exclude_attrs:",
 		"      scope: private",
 		"    notes:",

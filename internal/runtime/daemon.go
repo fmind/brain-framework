@@ -17,6 +17,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/config"
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -176,7 +177,7 @@ func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config,
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(JitteredBackoff(backoff)):
+		case <-time.After(schedule.JitteredBackoff(backoff)):
 		}
 		backoff = min(daemonMaxBackoff, backoff*2)
 	}
@@ -205,7 +206,7 @@ func (s *DaemonSupervisor) runOnce(ctx context.Context, cfg *config.Config, lp c
 	if err != nil {
 		return false, 1, "", nil, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitPipesOrKill handles graceful SIGTERM->SIGKILL on process group
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
 	cmd.Dir = s.store.RootPath()
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -234,8 +235,7 @@ func (s *DaemonSupervisor) runOnce(ctx context.Context, cfg *config.Config, lp c
 		wg.Wait()
 		close(pipesDone)
 	}()
-	_ = waitPipesOrKill(ctx, cmd.Process, pipesDone)
-	waitErr := cmd.Wait()
+	waitErr, _ := waitCmdAndPipes(ctx, cmd, pipesDone)
 	healthy = time.Since(started) >= daemonHealthAfter
 	if waitErr != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](waitErr); ok {

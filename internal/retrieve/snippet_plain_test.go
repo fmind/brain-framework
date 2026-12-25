@@ -36,7 +36,7 @@ status: stable
 
 ## Monthly report {#monthly-report}
 
-Northwind Consulting request ([September request](mail-archive:0000000000000001)) stays tracked next to AcmeCorp billing rules.
+Northwind Consulting request ([September request](mail:0000000000000001)) stays tracked next to AcmeCorp billing rules.
 
 ## Later section {#later-section}
 
@@ -62,7 +62,7 @@ AcmeCorp billing summary.
 	if item.Anchor != "monthly-report" {
 		t.Fatalf("expected earliest matching anchor #monthly-report, got #%s", item.Anchor)
 	}
-	if strings.Contains(item.Snippet, "mail-archive:") {
+	if strings.Contains(item.Snippet, "mail:") {
 		t.Fatalf("snippet leaked raw markdown link target: %q", item.Snippet)
 	}
 	if !strings.Contains(item.Snippet, "AcmeCorp") {

@@ -46,16 +46,16 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 	st := retrieve.StatusResult{
 		OK:          true,
 		Brain:       "demo-brain",
-		Description: "Personal brain \x1b[31mspoof\x1b[0m",
-		Root:        "/home/u/demo-brain",
-		Notes:       22,
-		Records:     4134,
+		Description: "Sample brain \x1b[31mspoof\x1b[0m",
+		Root:        "/tmp/demo-brain",
+		Notes:       18,
+		Records:     420,
 		Sources:     sources,
-		EventsSeq:   5014,
+		EventsSeq:   120,
 		Loops: []retrieve.LoopStatusRow{
 			{
 				Name:                "alpha-digest",
-				Group:               "shared",
+				Group:               "core",
 				Pool:                "default",
 				Mode:                "cycle",
 				Enabled:             true,
@@ -71,7 +71,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 				Error:               "snapshot failed token=sk-1234567890abcdefghijklmnop \x1b[31mboom",
 			},
 			{
-				Name:        "shared",
+				Name:        "inbox-watcher",
 				Mode:        "cycle",
 				Enabled:     true,
 				Status:      "idle",
@@ -91,14 +91,14 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 				Error:     "previous run timed out",
 			},
 			{
-				Name:        "sync-drive",
+				Name:        "docs-sync",
 				Mode:        "cycle",
 				Pool:        "workers",
 				Enabled:     true,
 				Status:      "running",
 				LastStart:   "2026-12-25T08:50:00Z",
 				Trigger:     "every 6h0m0s · on notes.built",
-				Description: "Sync Drive documents",
+				Description: "Sync documentation",
 			},
 			{
 				Name:       "metrics-poll",
@@ -187,7 +187,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 		Time:         now,
 		Brain:        "demo-brain",
 		Online:       true,
-		EventsSeq:    5015,
+		EventsSeq:    121,
 		Pools:        []runtime.PoolUsage{{Name: "default", Active: 0, Limit: 4}, {Name: "workers", Active: 2, Limit: 4}},
 		RecentNotice: "team-chat: running \x1b[33mwarn",
 	}
@@ -196,7 +196,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 	if !snap.WatchMode || !snap.Online || snap.OK || !snap.HasAttention || !snap.HasRunning {
 		t.Fatalf("unexpected flags: watch=%v online=%v ok=%v attn=%v run=%v", snap.WatchMode, snap.Online, snap.OK, snap.HasAttention, snap.HasRunning)
 	}
-	if snap.EventsSeq != 5015 || len(snap.Sources) != 53 {
+	if snap.EventsSeq != 121 || len(snap.Sources) != 53 {
 		t.Fatalf("eventsSeq=%d sources=%d", snap.EventsSeq, len(snap.Sources))
 	}
 	if snap.Sources[0].Source != "mail-archive" || snap.Sources[1].Source != "docs-catalog" {
@@ -231,7 +231,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 	if got := tui.FilterLoops(snap.Loops, "", "attention", "all", "all", "all"); len(got) != snap.AttentionCount {
 		t.Fatalf("attention filter count=%d want %d", len(got), snap.AttentionCount)
 	}
-	if got := tui.FilterLoops(snap.Loops, "alpha", "all", "shared", "cycle", "default"); len(got) != 1 || got[0].Name != "alpha-digest" {
+	if got := tui.FilterLoops(snap.Loops, "alpha", "all", "core", "cycle", "default"); len(got) != 1 || got[0].Name != "alpha-digest" {
 		t.Fatalf("combined filter mismatch: %+v", got)
 	}
 	if got := tui.FilterLoops(snap.Loops, "", "paused", "all", "all", "all"); len(got) != 1 || got[0].Name != "paused-loop" {
@@ -258,7 +258,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 	if snap.StateCounts.All != len(snap.Loops) || snap.StateCounts.Attention != snap.AttentionCount || snap.StateCounts.Running != 2 || snap.StateCounts.OK != 1 || snap.StateCounts.Paused != 1 || snap.StateCounts.Disabled != 1 {
 		t.Fatalf("unexpected StateCounts: %+v", snap.StateCounts)
 	}
-	if len(snap.EventSources) != 2 || snap.EventSources[0] != "team-chat" || snap.EventSources[1] != "metrics-poll" {
+	if len(snap.EventSources) != 2 || snap.EventSources[0] != "metrics-poll" || snap.EventSources[1] != "team-chat" {
 		t.Fatalf("unexpected EventSources: %+v", snap.EventSources)
 	}
 	if got := tui.FilterLogs(snap.LogItems, "snapshot", "alpha-digest", true); len(got) != 1 {
@@ -269,8 +269,8 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 		if lp.Name == "alpha-digest" && lp.Trigger != "every 24h" {
 			t.Fatalf("alpha-digest trigger = %q, want %q", lp.Trigger, "every 24h")
 		}
-		if lp.Name == "sync-drive" && lp.Trigger != "every 6h · on notes.built" {
-			t.Fatalf("sync-drive trigger = %q, want %q", lp.Trigger, "every 6h · on notes.built")
+		if lp.Name == "docs-sync" && lp.Trigger != "every 6h · on notes.built" {
+			t.Fatalf("docs-sync trigger = %q, want %q", lp.Trigger, "every 6h · on notes.built")
 		}
 	}
 }
@@ -334,5 +334,51 @@ func TestFormatHelpersAndUnicodeTruncation(t *testing.T) {
 	}
 	if got := tui.TruncateDisplay("abcdef", 1); got != "…" {
 		t.Fatalf("TruncateDisplay width=1 = %q", got)
+	}
+}
+
+func TestCompactDurationAndLogKeyStabilityAndTZSort(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	st := retrieve.StatusResult{
+		OK:    true,
+		Brain: "demo-brain",
+		Loops: []retrieve.LoopStatusRow{
+			{Name: "t10s", Enabled: true, Mode: "cycle", Trigger: "every 10s"},
+			{Name: "t30s", Enabled: true, Mode: "cycle", Trigger: "every 30s"},
+			{Name: "t1m0s", Enabled: true, Mode: "cycle", Trigger: "every 1m0s"},
+			{Name: "t1m30s", Enabled: true, Mode: "cycle", Trigger: "every 1m30s"},
+			{Name: "t24h0m0s", Enabled: true, Mode: "cycle", Trigger: "every 24h0m0s"},
+		},
+	}
+	wantTriggers := map[string]string{
+		"t10s":     "every 10s",
+		"t30s":     "every 30s",
+		"t1m0s":    "every 1m",
+		"t1m30s":   "every 1m30s",
+		"t24h0m0s": "every 24h",
+	}
+	logs1 := retrieve.LogsResult{
+		Items: []map[string]any{
+			{"time": "2026-12-25T10:00:00+02:00", "loop": "alpha", "run": "r1", "message": "older-utc"},
+			{"time": "2026-12-25T09:00:00Z", "loop": "alpha", "run": "r2", "message": "newer-utc"},
+		},
+	}
+	snap1 := tui.BuildSnapshot(st, state.ListEventsResult{}, logs1, nil, now)
+	for _, lp := range snap1.Loops {
+		if lp.Trigger != wantTriggers[lp.Name] {
+			t.Fatalf("%s trigger = %q, want %q", lp.Name, lp.Trigger, wantTriggers[lp.Name])
+		}
+	}
+	if len(snap1.LogItems) != 2 || snap1.LogItems[0].RunID != "r2" || snap1.LogItems[1].RunID != "r1" {
+		t.Fatalf("logs not sorted by instant: %+v", snap1.LogItems)
+	}
+	oldKey := snap1.LogItems[0].Key
+	logs2 := retrieve.LogsResult{
+		Items: append(logs1.Items, map[string]any{"time": "2026-12-25T09:30:00Z", "loop": "alpha", "run": "r3", "message": "newest"}),
+	}
+	snap2 := tui.BuildSnapshot(st, state.ListEventsResult{}, logs2, nil, now)
+	if snap2.LogItems[1].Key != oldKey {
+		t.Fatalf("LogItem.Key shifted after prepend: %q vs %q", snap2.LogItems[1].Key, oldKey)
 	}
 }

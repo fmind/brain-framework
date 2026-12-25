@@ -12,6 +12,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/records"
 	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -37,24 +38,24 @@ func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
 		},
 	}
 	st := &state.LoopState{Name: "sync", LastSuccess: now.Add(-2 * time.Hour).Format(time.RFC3339), ScheduleLast: map[string]string{"10m": now.Add(-time.Hour).Format(time.RFC3339)}}
-	if !runtime.IsScheduleOverdue(lp, st, now, time.UTC) {
+	if !schedule.IsScheduleOverdue(lp, st, now, time.UTC) {
 		t.Fatal("expected schedule overdue")
 	}
-	if due := runtime.DueSchedules(lp, st, now, time.UTC); len(due) != 1 {
+	if due := schedule.DueSchedules(lp, st, now, time.UTC); len(due) != 1 {
 		t.Fatalf("expected 1 due schedule, got %+v", due)
 	}
-	if start, end := runtime.ComputeWindow(lp, &lp.Schedules[0], st, now); start == "" || end == "" {
+	if start, end := schedule.ComputeWindow(lp, &lp.Schedules[0], st, now); start == "" || end == "" {
 		t.Fatalf("ComputeWindow: %q %q", start, end)
 	}
-	if runtime.BackoffRemaining(now.Add(-5*time.Second).Format(time.RFC3339), 2, runtime.BackoffCap(lp), now) <= 0 {
+	if schedule.BackoffRemaining(now.Add(-5*time.Second).Format(time.RFC3339), 2, schedule.BackoffCap(lp), now) <= 0 {
 		t.Fatal("expected active backoff")
 	}
-	if runtime.JitteredBackoff(time.Second) <= 0 {
+	if schedule.JitteredBackoff(time.Second) <= 0 {
 		t.Fatal("expected positive jittered backoff")
 	}
 	defLP := config.LoopSpec{Name: "ev", Mode: "cycle", Enabled: true}
 	defSt := &state.LoopState{Status: "deferred", DeferredSince: now.Add(-25 * time.Hour).Format(time.RFC3339)}
-	if !runtime.IsDeferredOverdue(defLP, defSt, now) {
+	if !schedule.IsDeferredOverdue(defLP, defSt, now) {
 		t.Fatal("expected deferred overdue")
 	}
 
@@ -86,11 +87,15 @@ func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
 	sup := runtime.NewDaemonSupervisor(store, bus, nil)
 	sup.Reconcile(ctx, cfg, time.Now().UTC())
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && state.LatestEventSeq(store) == 0 {
+	for time.Now().Before(deadline) {
+		seq, err := state.LatestEventSeq(store)
+		if err == nil && seq > 0 {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	sup.StopAll()
-	if state.LatestEventSeq(store) < 1 {
-		t.Fatal("expected daemon to emit at least 1 event")
+	if seq, err := state.LatestEventSeq(store); err != nil || seq < 1 {
+		t.Fatalf("expected daemon to emit at least 1 event: seq=%d err=%v", seq, err)
 	}
 }

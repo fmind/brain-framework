@@ -582,7 +582,7 @@ func expandAliasesFromScan(store *fsx.Store, cfg *config.Config, view *config.Vi
 			return
 		}
 		add(rec.Ref)
-		for _, a := range rec.Aliases {
+		for _, a := range rec.CombinedAliases() {
 			add(a)
 		}
 	}
@@ -594,7 +594,7 @@ func recordMatchesAliasSeed(rec model.Record, seed map[string]bool) bool {
 	if seed[rec.Ref] {
 		return true
 	}
-	return slices.ContainsFunc(rec.Aliases, func(a string) bool { return seed[a] })
+	return slices.ContainsFunc(rec.CombinedAliases(), func(a string) bool { return seed[a] })
 }
 
 func scanNoteAliases(store *fsx.Store, view *config.ViewSpec, onMatch func(model.Record)) {

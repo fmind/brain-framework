@@ -75,21 +75,6 @@ func ParseDuration(raw, label string, allowZero bool) (time.Duration, error) {
 	return time.Duration(secs) * time.Second, nil
 }
 
-// FormatCoarseDuration renders a compact human duration (e.g. "5s", "12m", "3h", "4d").
-func FormatCoarseDuration(d time.Duration) string {
-	secs := max(int64(d/time.Second), 0)
-	switch {
-	case secs < 60:
-		return fmt.Sprintf("%ds", secs)
-	case secs < 3600:
-		return fmt.Sprintf("%dm", secs/60)
-	case secs < 86400:
-		return fmt.Sprintf("%dh", secs/3600)
-	default:
-		return fmt.Sprintf("%dd", secs/86400)
-	}
-}
-
 // NormalizeDate validates a calendar YYYY-MM-DD date (excluding sentinel 0001-01-01 / 9999-12-31).
 func NormalizeDate(value, label string) (string, error) {
 	if len(value) != 10 {

@@ -121,6 +121,12 @@ func ValidateReadOptions(opts *ReadOptions) error {
 	if opts.Format == "raw" && len(opts.Targets) > 1 {
 		return model.NewUsageError("--raw supports only a single target")
 	}
+	if opts.Budget < 0 {
+		return model.NewUsageError("--budget must be >= 256 bytes")
+	}
+	if opts.MaxBytes < 0 {
+		return model.NewUsageError("--max-bytes must be > 0")
+	}
 	if opts.Budget > 0 && opts.MaxBytes > 0 {
 		return model.NewUsageError("--budget and --max-bytes are mutually exclusive")
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/markdown"
 	"github.com/fmind/brain-framework/v41/internal/model"
 	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/schedule"
 	"github.com/fmind/brain-framework/v41/internal/state"
 )
 
@@ -99,8 +99,8 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
 		return StatusResult{}, err
 	}
-	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Pool != "") {
-		return StatusResult{}, model.NewUsageError("--loops, --failed, and --pool cannot be combined with --view")
+	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Group != "" || opts.Pool != "") {
+		return StatusResult{}, model.NewUsageError("--loops, --failed, --group, and --pool cannot be combined with --view")
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -119,11 +119,9 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 	indexStale := !rdr.Available() || !fresh
 
 	notesCount, recCount, srcCounts := countCorpus(ctx, store, cfg, rdr, fresh, opts.View)
-	var firstSeq, latestSeq int
-	watchRunning := false
-	if opts.View == nil {
-		firstSeq, latestSeq = state.EventBounds(store)
-		watchRunning, _ = fsx.IsLockHeld(store.Root(), runtime.WatchLockRel)
+	firstSeq, latestSeq, watchRunning, err := readStatusEventAndWatch(store, opts.View)
+	if err != nil {
+		return StatusResult{}, err
 	}
 
 	res := StatusResult{
@@ -159,13 +157,6 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 		res.Orphans = state.ListOrphans(store, knownLoops, knownSources, knownViews)
 
 		attention, loops, probs := inspectLoops(store, cfg, opts, firstSeq, now)
-		legacyStates, legacyLock := state.DetectLegacyV40Artifacts(store, knownLoops)
-		if legacyLock {
-			probs = append(probs, "legacy v40 bf watch supervisor is holding .bf/watch.lock")
-		}
-		if len(legacyStates) > 0 {
-			probs = append(probs, fmt.Sprintf("unmigrated v40 loop state detected (%d file(s): %s)", len(legacyStates), strings.Join(legacyStates[:min(5, len(legacyStates))], ", ")))
-		}
 		res.Attention = attention
 		if opts.Loops || opts.Verbose || opts.FailedOnly || opts.Pool != "" || opts.Group != "" {
 			res.Loops = loops
@@ -305,7 +296,7 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		evMissed = st.PendingEventsMissed + liveMissed
 	}
 	degraded, _ := st.LastRun["incomplete"].(bool)
-	overdue := !pausedNow && (runtime.IsScheduleOverdue(lp, st, now, loc) || runtime.IsDeferredOverdue(lp, st, now))
+	overdue := !pausedNow && (schedule.IsScheduleOverdue(lp, st, now, loc) || schedule.IsDeferredOverdue(lp, st, now))
 	var reasons []string
 	if lp.Enabled && !pausedNow {
 		reasons = computeReasons(st.Status, st.ConsecutiveFailures, st.DeadLettered, evMissed, crashed, degraded, overdue)
@@ -354,6 +345,18 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 	return row, prob
 }
 
+func readStatusEventAndWatch(store *fsx.Store, view *config.ViewSpec) (firstSeq, latestSeq int, watchRunning bool, err error) {
+	if view != nil {
+		return 0, 0, false, nil
+	}
+	firstSeq, latestSeq, err = state.EventBounds(store)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	watchRunning, _ = fsx.IsLockHeld(store.Root(), state.WatchLockRel)
+	return firstSeq, latestSeq, watchRunning, nil
+}
+
 func computeReasons(status string, consec, deadLettered, evMissed int, crashed, degraded, overdue bool) []string {
 	flags := map[string]bool{
 		"failed":        status == "failed" || consec > 0,
@@ -376,9 +379,9 @@ func computeBackoffUntil(lp config.LoopSpec, st *state.LoopState, pausedNow bool
 	if !lp.Enabled || pausedNow || lp.Mode == "daemon" {
 		return ""
 	}
-	capDur := runtime.BackoffCap(lp)
-	schedRem := runtime.BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, capDur, now)
-	evRem := runtime.BackoffRemaining(st.LastEventEnd, st.EventFailures, capDur, now)
+	capDur := schedule.BackoffCap(lp)
+	schedRem := schedule.BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, capDur, now)
+	evRem := schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, capDur, now)
 	rem := max(schedRem, evRem)
 	if rem <= 0 {
 		return ""

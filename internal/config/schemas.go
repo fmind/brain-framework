@@ -14,9 +14,9 @@ import (
 
 const (
 	// BFSchemaURL is the pinned canonical $id for bf.schema.json.
-	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/bf.schema.json"
+	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json"
 	// RecordSchemaURL is the pinned canonical $id for record.schema.json.
-	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/record.schema.json"
+	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/record.schema.json"
 )
 
 //go:embed schemas/bf.schema.json schemas/record.schema.json
@@ -62,20 +62,25 @@ func compileBFSchema() (*jsonschema.Resolved, error) {
 
 // ValidateConfigDoc validates a parsed bf.yaml object against the embedded bf.schema.json.
 func ValidateConfigDoc(obj map[string]any) error {
+	_, err := validateConfigDocBytes(obj)
+	return err
+}
+
+func validateConfigDocBytes(obj map[string]any) ([]byte, error) {
 	sch, err := compileBFSchema()
 	if err != nil {
-		return model.NewRuntimeError("config_error", "compile embedded bf.schema.json: "+err.Error(), err)
+		return nil, model.NewRuntimeError("config_error", "compile embedded bf.schema.json: "+err.Error(), err)
 	}
 	raw, err := model.EncodeJSON(obj)
 	if err != nil {
-		return model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
+		return nil, model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
 	var inst any
 	if err := json.Unmarshal(raw, &inst); err != nil {
-		return model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
+		return nil, model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
 	if err := sch.Validate(inst); err != nil {
-		return model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
+		return nil, model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
 	}
-	return nil
+	return raw, nil
 }

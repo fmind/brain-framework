@@ -1,7 +1,6 @@
-// Package runtime implements scheduling (cron, active_hours, DST, backoff),
-// event matching/debounce/cooldown, isolated loop subprocess execution,
-// daemon supervision, and fsnotify-driven bf watch orchestration.
-package runtime
+// Package schedule evaluates loop cron and interval triggers, active_hours
+// windows, DST handling, time windows, exponential backoff, and overdue checks.
+package schedule
 
 import (
 	"math"
@@ -139,7 +138,8 @@ func ScheduleKey(sc config.ScheduleTrigger) string {
 	return sc.Raw
 }
 
-func legacyScheduleKey(sc config.ScheduleTrigger) string {
+// LegacyScheduleKey returns the pre-v41 schedule_last persistence key for migration cleanup.
+func LegacyScheduleKey(sc config.ScheduleTrigger) string {
 	if sc.Every > 0 {
 		return "every:" + strconv.FormatInt(int64(sc.Every/time.Second), 10)
 	}
@@ -269,7 +269,7 @@ func scheduleLastISO(sc config.ScheduleTrigger, st *state.LoopState) string {
 		if v := st.ScheduleLast[ScheduleKey(sc)]; v != "" {
 			return v
 		}
-		if legacy := legacyScheduleKey(sc); legacy != "" {
+		if legacy := LegacyScheduleKey(sc); legacy != "" {
 			if v := st.ScheduleLast[legacy]; v != "" {
 				return v
 			}

@@ -1,6 +1,6 @@
 # Example brain
 
-One minimal, offline brain showcasing every core `bf` feature: 3x3 notes (flat files and an `index.md` bundle), heading `#id` anchors, aliases, typed links, an optional domain JSON Schema, continuous loops (`sensors/`, `routines/` including a passive `daemon`, and a scheduled plus event-driven agent in `agents/`), and a Python retrieval eval.
+One minimal, offline brain showcasing every core `bf` feature: 3x3 notes (flat files and an `index.md` bundle), heading `#id` anchors, aliases, typed links, an optional domain JSON Schema, continuous loops (`sensors/`, `routines/` including a passive `daemon`, and a scheduled plus event-driven agent in `agents/`), and a shell retrieval eval.
 
 ## Run on a disposable copy
 

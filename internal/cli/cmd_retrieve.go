@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
@@ -134,6 +132,12 @@ func (e *runtimeEnv) runReadCommand(ctx context.Context, cmd *cli.Command) error
 	proj, err := selectReadProjection(cmd)
 	if err != nil {
 		return err
+	}
+	if cmd.IsSet("max-bytes") && cmd.Int("max-bytes") <= 0 {
+		return model.NewUsageError("--max-bytes must be > 0")
+	}
+	if cmd.IsSet("budget") && cmd.Int("budget") <= 0 {
+		return model.NewUsageError("--budget must be > 0")
 	}
 	opts := retrieve.ReadOptions{
 		Targets:    cmd.Args().Slice(),
@@ -332,57 +336,71 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 			&cli.IntFlag{Name: "watch", Usage: "poll read-only status every N seconds (default 2 when bare)"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			watchSec := cmd.Int("watch")
-			if watchSec > 0 && cmd.String("view") != "" {
-				return model.NewUsageError("--watch cannot be combined with --view")
-			}
-			if err := forbidActiveView(cmd); err != nil {
-				return err
-			}
-			opts := retrieve.StatusOptions{
-				Loops:      cmd.Bool("loops"),
-				FailedOnly: cmd.Bool("failed"),
-				Group:      cmd.String("group"),
-				Pool:       cmd.String("pool"),
-				Verbose:    cmd.Bool("verbose"),
-				Check:      cmd.Bool("check"),
-			}
-			if watchSec > 0 {
-				every := time.Duration(watchSec) * time.Second
-				if !cmd.Bool("json") && e.isInteractiveTTY() {
-					return e.runStatusWatchTUI(ctx, cmd, opts, every)
-				}
-				return e.pollStatusReadOnly(ctx, cmd, opts, every)
-			}
-			store, cfg, inside, err := openBrain(cmd)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = store.Close() }()
-			view, err := resolveView(cmd, cfg)
-			if err != nil {
-				return err
-			}
-			opts.View = view
-			opts.InsideBrain = inside
-			res, err := retrieve.Status(ctx, store, cfg, opts)
-			if err != nil {
-				return err
-			}
-			if cmd.Bool("json") {
-				err = e.writeJSON(res)
-			} else {
-				err = e.writeText(render.FormatStatus(res, e.colorProfile(cmd)))
-			}
-			if err != nil {
-				return err
-			}
-			if opts.Check && !res.OK {
-				return exitCodeError{code: model.ExitFail}
-			}
-			return nil
+			return e.runStatusCommand(ctx, cmd)
 		},
 	}
+}
+
+func (e *runtimeEnv) runStatusCommand(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Args().Len() > 0 {
+		return model.NewUsageError("bf status does not accept positional arguments")
+	}
+	watchSet := cmd.IsSet("watch")
+	watchSec := cmd.Int("watch")
+	if watchSet && watchSec <= 0 {
+		return model.NewUsageError("--watch must be a positive integer")
+	}
+	if watchSet && cmd.Bool("check") {
+		return model.NewUsageError("--watch cannot be combined with --check")
+	}
+	if watchSet && cmd.String("view") != "" {
+		return model.NewUsageError("--watch cannot be combined with --view")
+	}
+	if err := forbidActiveView(cmd); err != nil {
+		return err
+	}
+	opts := retrieve.StatusOptions{
+		Loops:      cmd.Bool("loops"),
+		FailedOnly: cmd.Bool("failed"),
+		Group:      cmd.String("group"),
+		Pool:       cmd.String("pool"),
+		Verbose:    cmd.Bool("verbose"),
+		Check:      cmd.Bool("check"),
+	}
+	if watchSet {
+		every := time.Duration(watchSec) * time.Second
+		if !cmd.Bool("json") && e.isInteractiveTTY() {
+			return e.runStatusWatchTUI(ctx, cmd, opts, every)
+		}
+		return e.pollStatusReadOnly(ctx, cmd, opts, every)
+	}
+	store, cfg, inside, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	view, err := resolveView(cmd, cfg)
+	if err != nil {
+		return err
+	}
+	opts.View = view
+	opts.InsideBrain = inside
+	res, err := retrieve.Status(ctx, store, cfg, opts)
+	if err != nil {
+		return err
+	}
+	if cmd.Bool("json") {
+		err = e.writeJSON(res)
+	} else {
+		err = e.writeText(render.FormatStatus(res, e.colorProfile(cmd)))
+	}
+	if err != nil {
+		return err
+	}
+	if opts.Check && !res.OK {
+		return exitCodeError{code: model.ExitFail}
+	}
+	return nil
 }
 
 func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, opts retrieve.StatusOptions, every time.Duration) error {
@@ -420,7 +438,7 @@ func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, op
 	if ctx.Err() != nil {
 		return mapSignalOrOutcome(ctx, watchOutcome{})
 	}
-	if tuiErr != nil && !errors.Is(tuiErr, tea.ErrProgramKilled) {
+	if tuiErr != nil {
 		return tuiErr
 	}
 	return nil
@@ -457,7 +475,7 @@ func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, o
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return mapSignalOrOutcome(ctx, watchOutcome{})
 		case <-ticker.C:
 		}
 	}

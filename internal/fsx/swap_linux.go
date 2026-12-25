@@ -39,6 +39,10 @@ func SwapDirAtomic(parentDir, stageName, destName string) error {
 	}
 	defer func() { _ = parentRoot.Close() }()
 
+	if err := verifySameParentDir(parentFD, parentRoot, parentDir); err != nil {
+		return err
+	}
+
 	destInfo, destErr := parentRoot.Lstat(destName)
 	destExists := destErr == nil
 	if destErr != nil && !errors.Is(destErr, os.ErrNotExist) {
@@ -46,6 +50,11 @@ func SwapDirAtomic(parentDir, stageName, destName string) error {
 	}
 	if destExists && (destInfo.Mode()&os.ModeSymlink != 0 || !destInfo.IsDir()) {
 		return fmt.Errorf("%w: %s", ErrNonRegular, destName)
+	}
+	if destExists {
+		if err := CheckOwnerInfo(destInfo, destName); err != nil {
+			return err
+		}
 	}
 
 	if !destExists {

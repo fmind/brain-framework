@@ -224,10 +224,10 @@ func (m Model) renderConfigErrorBanner(w int) string {
 
 func (m Model) renderFooter(w int) string {
 	helpView := m.help.View(m.keys)
-	if m.loadErr == nil || m.help.ShowAll {
+	if m.loadErrText == "" || m.help.ShowAll {
 		return helpView
 	}
-	errMsg := m.theme.ErrStyle.Render("refresh: " + TruncateDisplay(m.loadErr.Error(), max(12, w/3)))
+	errMsg := m.theme.ErrStyle.Render("refresh: " + TruncateDisplay(m.loadErrText, max(12, w/3)))
 	return joinLeftRight(helpView, errMsg, w)
 }
 
@@ -259,6 +259,9 @@ func (m Model) renderTitledBox(title, rightMeta, body string, width, outerHeight
 	b.WriteByte('\n')
 	side := bStyle.Render("│")
 	for _, ln := range contentLines {
+		if lipgloss.Width(ln) > innerW {
+			ln = truncateANSIOrPlain(ln, innerW)
+		}
 		lw := lipgloss.Width(ln)
 		pad := ""
 		if lw < innerW {

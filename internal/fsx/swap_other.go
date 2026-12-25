@@ -4,7 +4,9 @@ package fsx
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"syscall"
 )
 
@@ -17,16 +19,27 @@ func SwapDirAtomic(parentDir, stageName, destName string) error {
 	if err := ValidateRel(destName); err != nil {
 		return err
 	}
+	if strings.Contains(stageName, "/") || strings.Contains(destName, "/") {
+		return fmt.Errorf("swap names must be single directory segments: %q, %q", stageName, destName)
+	}
 	parentRoot, err := os.OpenRoot(parentDir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = parentRoot.Close() }()
 
-	_, destErr := parentRoot.Lstat(destName)
+	destInfo, destErr := parentRoot.Lstat(destName)
 	destExists := destErr == nil
 	if destErr != nil && !errors.Is(destErr, os.ErrNotExist) {
 		return destErr
+	}
+	if destExists && (destInfo.Mode()&os.ModeSymlink != 0 || !destInfo.IsDir()) {
+		return fmt.Errorf("%w: %s", ErrNonRegular, destName)
+	}
+	if destExists {
+		if err := CheckOwnerInfo(destInfo, destName); err != nil {
+			return err
+		}
 	}
 	if !destExists {
 		if err := parentRoot.Rename(stageName, destName); err != nil {

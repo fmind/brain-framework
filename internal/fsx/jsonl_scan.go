@@ -165,11 +165,11 @@ func consumeReverseChunk(chunk []byte, hasMore bool, limit int, keep func([]byte
 		if len(line) == 0 {
 			continue
 		}
-		if limit > 0 && len(out) >= limit {
-			return out, carry, true
-		}
 		if keep != nil && !keep(line) {
 			continue
+		}
+		if limit > 0 && len(out) >= limit {
+			return out, carry, true
 		}
 		out = append(out, slices.Clone(line))
 	}

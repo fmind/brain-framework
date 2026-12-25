@@ -1,6 +1,7 @@
 package retrieve_test
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,8 +211,25 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "loop.deferred", "exit_code": 75, "severity": "WARN"}, nil)
 	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "loop.failed", "exit_code": 1, "severity": "ERROR", "error": "boom"}, nil)
 	lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", ErrorsOnly: true})
-	if err != nil || lg.Total != 1 || lg.Items[0]["error"] != "boom" {
+	if err != nil || lg.Total == nil || *lg.Total != 1 || lg.Items[0]["error"] != "boom" {
 		t.Fatalf("logs --errors: %+v err=%v", lg, err)
+	}
+	// Truncated logs omit total; untruncated empty logs keep "total":0.
+	truncLg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", Limit: 2})
+	if err != nil || !truncLg.Truncated || truncLg.Total != nil || truncLg.Count != 2 {
+		t.Fatalf("truncated ReadLogs: %+v err=%v", truncLg, err)
+	}
+	truncLgRaw, err := json.Marshal(truncLg)
+	if err != nil || strings.Contains(string(truncLgRaw), `"total"`) {
+		t.Fatalf("truncated ReadLogs JSON must omit total: %s err=%v", truncLgRaw, err)
+	}
+	emptyLg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", RunID: "missing-run", Limit: 2})
+	if err != nil || emptyLg.Truncated || emptyLg.Total == nil || *emptyLg.Total != 0 {
+		t.Fatalf("empty ReadLogs: %+v err=%v", emptyLg, err)
+	}
+	emptyLgRaw, err := json.Marshal(emptyLg)
+	if err != nil || !strings.Contains(string(emptyLgRaw), `"total":0`) {
+		t.Fatalf("empty ReadLogs JSON must include total:0: %s err=%v", emptyLgRaw, err)
 	}
 
 	// Status reports corpus counts and loop row including ingest_mode.

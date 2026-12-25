@@ -34,7 +34,7 @@ type LogsResult struct {
 	Root      string           `json:"root"`
 	Loop      string           `json:"loop,omitempty"`
 	Count     int              `json:"count"`
-	Total     int              `json:"total"`
+	Total     *int             `json:"total,omitempty"`
 	Truncated bool             `json:"truncated,omitzero"`
 	Items     []map[string]any `json:"items"`
 }
@@ -56,12 +56,14 @@ func ReadLogs(store *fsx.Store, cfg *config.Config, opts LogsOptions) (LogsResul
 		perLimit = 0
 	}
 	var selected []map[string]any
-	var total int
 	var truncated bool
 	if lp != "" {
-		selected, total, truncated = readOneLogFile(store, lp, opts.ErrorsOnly, rid, cutoff, perLimit)
+		selected, truncated, err = readOneLogFile(store, lp, opts.ErrorsOnly, rid, cutoff, perLimit)
 	} else {
-		selected, total, truncated = readAllLogFiles(store, opts.ErrorsOnly, rid, cutoff, perLimit)
+		selected, truncated, err = readAllLogFiles(store, opts.ErrorsOnly, rid, cutoff, perLimit)
+	}
+	if err != nil {
+		return LogsResult{}, err
 	}
 	redactor := model.NewRedactor(nil)
 	items := make([]map[string]any, 0, len(selected))
@@ -69,6 +71,11 @@ func ReadLogs(store *fsx.Store, cfg *config.Config, opts LogsOptions) (LogsResul
 		if safe, ok := redactor.RedactValue(it).(map[string]any); ok {
 			items = append(items, safe)
 		}
+	}
+	var total *int
+	if !truncated {
+		n := len(items)
+		total = &n
 	}
 	return LogsResult{
 		OK:        true,
@@ -142,10 +149,13 @@ type rankedLogEntry struct {
 	item map[string]any
 }
 
-func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, total int, truncated bool) {
+func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {
 	entries, err := readDirSafe(store, state.LogsDirRel)
 	if err != nil {
-		return nil, 0, false
+		if fsx.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
 	var multi []rankedLogEntry
 	for _, e := range entries {
@@ -157,14 +167,16 @@ func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff tim
 		if !model.NameRe.MatchString(stem) {
 			continue
 		}
-		rows, fileTotal, fileTrunc := readOneLogFile(store, stem, errorsOnly, runID, cutoff, limit)
-		total += fileTotal
+		rows, fileTrunc, rerr := readOneLogFile(store, stem, errorsOnly, runID, cutoff, limit)
+		if rerr != nil {
+			return nil, false, rerr
+		}
 		if fileTrunc {
 			truncated = true
 		}
 		for i, item := range rows {
 			multi = append(multi, rankedLogEntry{
-				ts:   model.StringField(item, "time"),
+				ts:   model.TSKey(model.StringField(item, "time"), true),
 				loop: stem,
 				idx:  i,
 				item: item,
@@ -188,20 +200,23 @@ func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff tim
 	for i, r := range multi {
 		out[i] = r.item
 	}
-	return out, total, truncated
+	return out, truncated, nil
 }
 
-func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, total int, truncated bool) {
+func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {
 	rel := state.LogRel(loopName)
 	f, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
 	if err != nil {
-		return nil, 0, false
+		if fsx.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
 	defer func() { _ = f.Close() }()
 	// Push filters and bounded limit straight into ReadLinesReverse so default --limit 20
 	// avoids decoding full 32 MiB log histories.
 	var matched []map[string]any
-	rawLines, fileTrunc, err := fsx.ReadLinesReverse(f, maxLogReadBytes, limit, func(ln []byte) bool {
+	_, fileTrunc, err := fsx.ReadLinesReverse(f, maxLogReadBytes, limit, func(ln []byte) bool {
 		trimmed := bytes.TrimSpace(ln)
 		if len(trimmed) == 0 {
 			return false
@@ -226,12 +241,15 @@ func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID st
 		return true
 	})
 	if err != nil {
-		return nil, 0, false
+		return nil, false, err
 	}
-	_ = rawLines
+	// ReadLinesReverse invokes keep on the (limit+1)-th matching line to detect truncation.
+	if limit > 0 && len(matched) > limit {
+		matched = matched[:limit]
+	}
 	// ReadLinesReverse yields newest-first; reverse matched to chronological order.
 	slices.Reverse(matched)
-	return matched, len(matched), fileTrunc
+	return matched, fileTrunc, nil
 }
 
 func entryMatchesSince(entry map[string]any, cutoff time.Time) bool {

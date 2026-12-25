@@ -246,8 +246,55 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.0.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
+	}
+}
+
+func TestConfigRefactorHardening(t *testing.T) {
+	t.Parallel()
+	rejected := []string{
+		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
+		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
+		"version: 24\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
+		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
+	}
+	for _, y := range rejected {
+		if _, err := config.ParseBytes([]byte(y)); err == nil {
+			t.Errorf("expected rejection for:\n%s", y)
+		}
+	}
+	// Also confirm the raw JSON Schema itself rejects {every, cron} without max_delay.
+	if err := config.ValidateConfigDoc(map[string]any{
+		"version": 24,
+		"name":    "demo",
+		"loops": map[string]any{
+			"a": map[string]any{
+				"when": []any{map[string]any{"every": "1h", "cron": "0 * * * *"}},
+			},
+		},
+	}); err == nil {
+		t.Error("expected bf.schema.json ValidateConfigDoc to reject {every, cron}")
+	}
+
+	// Case-colliding exclude_attrs keys merge deterministically in sorted order.
+	mergeYAML := `
+version: 24
+name: demo
+views:
+  pub:
+    notes: [concepts]
+    exclude_attrs:
+      Sensitivity: secret
+      sensitivity: [internal, secret]
+`
+	cfg, err := config.ParseBytes([]byte(mergeYAML))
+	if err != nil {
+		t.Fatalf("ParseBytes merge exclude_attrs: %v", err)
+	}
+	vals := cfg.Views["pub"].ExcludeAttrs["sensitivity"]
+	if len(vals) != 2 || vals[0] != "internal" || vals[1] != "secret" {
+		t.Fatalf("exclude_attrs[sensitivity] = %v, want [internal secret]", vals)
 	}
 }
