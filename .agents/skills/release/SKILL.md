@@ -25,6 +25,7 @@ Never move a published tag or publish manually.
 - Confirm `version` in [plugin.json](../../../plugin.json) matches target release `X.Y.Z`.
 - Confirm `compatibility:` in [skills/bf/SKILL.md](../../../skills/bf/SKILL.md) matches major `X`.
 - Confirm `docs/bf.schema.json` matches any breaking `bf.yaml` version bump.
+- Confirm `HOMEBREW_TAP_TOKEN` exists in the `release` environment (`gh secret list --env release`).
 
 ### 2. Verify locally
 
@@ -37,11 +38,11 @@ Never move a published tag or publish manually.
 
 ### 4. Tag to publish
 
-- Create and push an annotated tag carrying the release notes.
+- Create and push a signed annotated tag carrying the release notes (`--cleanup=verbatim` preserves `#` headings).
 - For major releases, list manual migration steps under `### Breaking changes`.
 
 ```bash
-git tag -a vX.Y.Z -m vX.Y.Z
+git tag -s --cleanup=verbatim vX.Y.Z -m vX.Y.Z
 git push origin refs/tags/vX.Y.Z
 ```
 
