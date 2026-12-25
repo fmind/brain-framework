@@ -2,11 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
@@ -17,6 +21,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/retrieve"
 	"github.com/fmind/brain-framework/v41/internal/runtime"
 	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v41/internal/tui"
 )
 
 func (e *runtimeEnv) cmdRun() *cli.Command {
@@ -83,18 +88,18 @@ func (e *runtimeEnv) cmdWatch() *cli.Command {
 }
 
 func (e *runtimeEnv) runWatchCommand(ctx context.Context, cmd *cli.Command) error {
-	mode, err := resolveWatchMode(cmd.Bool("json"), cmd.Bool("jsonl"), cmd.Bool("no-tui"), e.isTTY())
+	mode, err := resolveWatchMode(cmd.Bool("json"), cmd.Bool("jsonl"), cmd.Bool("no-tui"), e.isInteractiveTTY())
 	if err != nil {
 		return err
 	}
-	store, cfg, _, err := openBrain(cmd)
+	store, cfg, inside, err := openBrain(cmd)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = store.Close() }()
 
-	if mode == "ansi" {
-		return e.runWatchANSI(ctx, cmd, store, cfg)
+	if mode == "tui" {
+		return e.runWatchTUI(ctx, cmd, store, cfg, inside)
 	}
 	code, err := runtime.Watch(ctx, store, cfg, runtime.WatchOptions{
 		Version: e.version,
@@ -121,25 +126,134 @@ func resolveWatchMode(jsonFlag, jsonlFlag, noTUI, isTTY bool) (string, error) {
 	if noTUI || !isTTY {
 		return "text", nil
 	}
-	return "ansi", nil
+	return "tui", nil
 }
 
-func (e *runtimeEnv) runWatchANSI(ctx context.Context, cmd *cli.Command, store *fsx.Store, cfg *config.Config) error {
-	prof := e.colorProfile(cmd)
-	code, err := runtime.Watch(ctx, store, cfg, runtime.WatchOptions{
-		Version: e.version,
-		OnSnapshot: func(s runtime.WatchSnapshot) {
-			st, _ := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Now: s.Time, InsideBrain: true})
-			_ = e.writeText("\x1b[H\x1b[2J" + render.FormatWatchANSI(s, st, prof))
-		},
-	})
-	if err != nil {
-		return err
+type watchOutcome struct {
+	code int
+	err  error
+}
+
+func (e *runtimeEnv) runWatchTUI(ctx context.Context, cmd *cli.Command, store *fsx.Store, cfg *config.Config, inside bool) error {
+	watchCtx, cancelWatch := context.WithCancelCause(ctx)
+	tuiCtx, cancelTUI := context.WithCancelCause(ctx)
+	defer cancelWatch(nil)
+	defer cancelTUI(nil)
+
+	watchCh := make(chan runtime.WatchSnapshot, 1)
+	firstSnap := make(chan runtime.WatchSnapshot, 1)
+	var once sync.Once
+	var outcome watchOutcome
+	watchDone := make(chan struct{})
+
+	go func() {
+		defer close(watchDone)
+		code, err := runtime.Watch(watchCtx, store, cfg, runtime.WatchOptions{
+			Version:     e.version,
+			NoSignals:   true,
+			KeepSIGUSR1: true,
+			OnSnapshot: func(s runtime.WatchSnapshot) {
+				once.Do(func() { firstSnap <- s })
+				pushLatestWatch(watchCh, s)
+			},
+		})
+		outcome = watchOutcome{code: code, err: err}
+	}()
+
+	var initial runtime.WatchSnapshot
+	select {
+	case initial = <-firstSnap:
+	case <-watchDone:
+		return mapWatchOutcome(outcome)
+	case <-ctx.Done():
+		cancelWatch(context.Cause(ctx))
+		<-watchDone
+		return mapSignalOrOutcome(ctx, outcome)
 	}
-	if code != 0 {
-		return exitCodeError{code: code}
+
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		select {
+		case <-watchDone:
+			cancelTUI(nil)
+		case <-tuiCtx.Done():
+		}
+	}()
+
+	envVars := os.Environ()
+	noColor := e.colorProfile(cmd) == render.ColorNone
+	reason, tuiErr := tui.Run(tuiCtx, tui.Options{
+		Title:        "bf watch · " + cfg.Name,
+		WatchMode:    true,
+		Source:       tui.NewWatchSource(store, cfg, inside),
+		WatchCh:      watchCh,
+		InitialWatch: &initial,
+		AltScreen:    true,
+		Dark:         tui.DetectInitialDark(envVars),
+		NoColor:      noColor,
+		Input:        e.tuiInput(),
+		Output:       e.stdout,
+		Env:          envVars,
+	})
+	cancelTUI(nil)
+	<-bridgeDone
+
+	switch {
+	case reason == tui.ExitInterrupt:
+		cancelWatch(ErrSIGINT)
+	case ctx.Err() != nil:
+		cancelWatch(context.Cause(ctx))
+	default:
+		cancelWatch(nil)
+	}
+	<-watchDone
+
+	if reason == tui.ExitInterrupt {
+		return exitCodeError{code: model.ExitSIGINT}
+	}
+	if ctx.Err() != nil {
+		return mapSignalOrOutcome(ctx, outcome)
+	}
+	if tuiErr != nil && !errors.Is(tuiErr, tea.ErrProgramKilled) {
+		return tuiErr
+	}
+	return mapWatchOutcome(outcome)
+}
+
+func pushLatestWatch(ch chan runtime.WatchSnapshot, snap runtime.WatchSnapshot) {
+	select {
+	case ch <- snap:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- snap:
+		default:
+		}
+	}
+}
+
+func mapWatchOutcome(res watchOutcome) error {
+	if res.err != nil {
+		return res.err
+	}
+	if res.code != 0 {
+		return exitCodeError{code: res.code}
 	}
 	return nil
+}
+
+func mapSignalOrOutcome(ctx context.Context, res watchOutcome) error {
+	if errors.Is(context.Cause(ctx), ErrSIGTERM) {
+		return exitCodeError{code: model.ExitSIGTERM}
+	}
+	if errors.Is(context.Cause(ctx), ErrSIGINT) {
+		return exitCodeError{code: model.ExitSIGINT}
+	}
+	return mapWatchOutcome(res)
 }
 
 func (e *runtimeEnv) cmdPause() *cli.Command {

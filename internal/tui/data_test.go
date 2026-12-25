@@ -1,0 +1,338 @@
+package tui_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v41/internal/tui"
+)
+
+func TestDetectInitialDark(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		env  []string
+		want bool
+	}{
+		{"empty", nil, true},
+		{"light white bg", []string{"COLORFGBG=0;15"}, false},
+		{"light triple", []string{"COLORFGBG=0;default;7"}, false},
+		{"dark black bg", []string{"COLORFGBG=15;0"}, true},
+		{"dark bright black", []string{"COLORFGBG=15;8"}, true},
+		{"invalid", []string{"COLORFGBG=foo;bar"}, true},
+	}
+	for _, tc := range cases {
+		if got := tui.DetectInitialDark(tc.env); got != tc.want {
+			t.Fatalf("%s: DetectInitialDark(%v) = %v, want %v", tc.name, tc.env, got, tc.want)
+		}
+	}
+}
+
+func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 8, 50, 39, 0, time.UTC)
+	sources := make([]retrieve.SourceCount, 0, 53)
+	for i := range 53 {
+		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("src-%02d", i), Records: (i % 7) + 1})
+	}
+	sources[12] = retrieve.SourceCount{Source: "mail-archive", Records: 1108}
+	sources[20] = retrieve.SourceCount{Source: "docs-catalog", Records: 963}
+
+	st := retrieve.StatusResult{
+		OK:          true,
+		Brain:       "demo-brain",
+		Description: "Personal brain \x1b[31mspoof\x1b[0m",
+		Root:        "/home/u/demo-brain",
+		Notes:       22,
+		Records:     4134,
+		Sources:     sources,
+		EventsSeq:   5014,
+		Loops: []retrieve.LoopStatusRow{
+			{
+				Name:                "alpha-digest",
+				Group:               "shared",
+				Pool:                "default",
+				Mode:                "cycle",
+				Enabled:             true,
+				Status:              "failed",
+				Reasons:             []string{"failed"},
+				ConsecutiveFailures: 2,
+				Failures:            4,
+				Runs:                10,
+				DurationMs:          1420,
+				LastEnd:             "2026-12-25T08:45:00Z",
+				BackoffUntil:        "2026-12-25T08:55:39Z",
+				Trigger:             "every 24h0m0s",
+				Error:               "snapshot failed token=sk-1234567890abcdefghijklmnop \x1b[31mboom",
+			},
+			{
+				Name:        "shared",
+				Mode:        "cycle",
+				Enabled:     true,
+				Status:      "idle",
+				Reasons:     []string{"overdue"},
+				Trigger:     "4 schedules · on loop.message",
+				Description: "Message coordinator",
+			},
+			{
+				Name:      "notes-sync",
+				Mode:      "cycle",
+				Pool:      "workers",
+				Enabled:   true,
+				Status:    "running",
+				Reasons:   []string{"failed", "overdue"},
+				LastStart: "2026-12-25T08:50:19Z",
+				Trigger:   "every 6h0m0s",
+				Error:     "previous run timed out",
+			},
+			{
+				Name:        "sync-drive",
+				Mode:        "cycle",
+				Pool:        "workers",
+				Enabled:     true,
+				Status:      "running",
+				LastStart:   "2026-12-25T08:50:00Z",
+				Trigger:     "every 6h0m0s · on notes.built",
+				Description: "Sync Drive documents",
+			},
+			{
+				Name:       "metrics-poll",
+				Mode:       "cycle",
+				Enabled:    true,
+				Status:     "ok",
+				Runs:       24,
+				DurationMs: 850,
+				LastEnd:    "2026-12-25T08:49:00Z",
+				LastRun:    map[string]any{"added": float64(3), "updated": float64(1)},
+				Trigger:    "every 15m",
+			},
+			{
+				Name:        "paused-loop",
+				Mode:        "cycle",
+				Enabled:     true,
+				Paused:      true,
+				PausedUntil: "2026-12-25T09:50:39Z",
+				Status:      "paused",
+				Trigger:     "every 1h",
+			},
+			{
+				Name:        "disabled-loop",
+				Mode:        "cycle",
+				Enabled:     false,
+				Status:      "idle",
+				Description: "Turned off",
+			},
+			{
+				Name:    "crashed-loop",
+				Mode:    "daemon",
+				Enabled: true,
+				Status:  "crashed",
+				Reasons: []string{"crashed"},
+				Trigger: "daemon",
+			},
+			{
+				Name:         "dead-loop",
+				Mode:         "cycle",
+				Enabled:      true,
+				Status:       "idle",
+				Reasons:      []string{"dead_lettered"},
+				DeadLettered: 2,
+			},
+			{
+				Name:         "missed-loop",
+				Mode:         "cycle",
+				Enabled:      true,
+				Status:       "idle",
+				Reasons:      []string{"events_missed"},
+				EventsMissed: 5,
+			},
+			{
+				Name:    "degraded-loop",
+				Mode:    "cycle",
+				Enabled: true,
+				Status:  "ok",
+				Reasons: []string{"degraded"},
+				LastRun: map[string]any{"incomplete": true, "incomplete_missed": float64(2)},
+			},
+			{
+				Name:    "deferred-loop",
+				Mode:    "cycle",
+				Enabled: true,
+				Status:  "deferred",
+				Error:   "offline",
+			},
+		},
+		UnbuiltNotes: []string{"concepts/draft.md"},
+		Orphans:      state.OrphanSet{States: []string{"old-loop"}},
+		Problems:     []string{"problem \x1b[32mgreen"},
+	}
+	evs := state.ListEventsResult{
+		Items: []state.Event{
+			{Seq: 1, ID: "e1", Time: "2026-12-25T08:40:00Z", Kind: "loop.message", Source: "team-chat", Data: map[string]any{"text": "hi \x1b[31mred", "api_key": "secret-value"}},
+			{Seq: 2, ID: "e2", Time: "2026-12-25T08:49:00Z", Kind: "records.ingested", Source: "metrics-poll", Data: map[string]any{"count": 4}},
+		},
+	}
+	logsRes := retrieve.LogsResult{
+		Items: []map[string]any{
+			{"time": "2026-12-25T08:40:00Z", "loop": "metrics-poll", "severity": "INFO", "exit_code": int64(0), "duration_ms": int64(850), "message": "ok"},
+			{"time": "2026-12-25T08:45:00Z", "loop": "alpha-digest", "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(1420), "message": "loop.failed", "error": "snapshot error \x1b[31mred"},
+		},
+	}
+	ws := &runtime.WatchSnapshot{
+		Time:         now,
+		Brain:        "demo-brain",
+		Online:       true,
+		EventsSeq:    5015,
+		Pools:        []runtime.PoolUsage{{Name: "default", Active: 0, Limit: 4}, {Name: "workers", Active: 2, Limit: 4}},
+		RecentNotice: "team-chat: running \x1b[33mwarn",
+	}
+
+	snap := tui.BuildSnapshot(st, evs, logsRes, ws, now)
+	if !snap.WatchMode || !snap.Online || snap.OK || !snap.HasAttention || !snap.HasRunning {
+		t.Fatalf("unexpected flags: watch=%v online=%v ok=%v attn=%v run=%v", snap.WatchMode, snap.Online, snap.OK, snap.HasAttention, snap.HasRunning)
+	}
+	if snap.EventsSeq != 5015 || len(snap.Sources) != 53 {
+		t.Fatalf("eventsSeq=%d sources=%d", snap.EventsSeq, len(snap.Sources))
+	}
+	if snap.Sources[0].Source != "mail-archive" || snap.Sources[1].Source != "docs-catalog" {
+		t.Fatalf("sources not sorted desc: %+v", snap.Sources[:3])
+	}
+	if strings.Contains(snap.Description, "\x1b[") || strings.Contains(snap.RecentNotice, "\x1b[") || strings.Contains(snap.Problems[0], "\x1b[") {
+		t.Fatalf("raw ANSI leaked into snapshot fields: desc=%q notice=%q probs=%v", snap.Description, snap.RecentNotice, snap.Problems)
+	}
+	// Events and logs must be newest-first.
+	if len(snap.EventItems) != 2 || snap.EventItems[0].Seq != 2 {
+		t.Fatalf("events not newest-first: %+v", snap.EventItems)
+	}
+	if len(snap.LogItems) != 2 || !snap.LogItems[0].IsError || snap.LogItems[0].Loop != "alpha-digest" {
+		t.Fatalf("logs not newest-first: %+v", snap.LogItems)
+	}
+	if strings.Contains(snap.EventItems[1].Preview, "\x1b[") || strings.Contains(snap.LogItems[0].Preview, "\x1b[") {
+		t.Fatalf("raw ANSI leaked into event/log preview: ev=%q log=%q", snap.EventItems[1].Preview, snap.LogItems[0].Preview)
+	}
+
+	// Verify urgency order and all filters/sorts.
+	ordered := tui.SortLoops(snap.Loops, "urgency", false)
+	if ordered[0].Name != "alpha-digest" || ordered[len(ordered)-1].Name != "disabled-loop" {
+		t.Fatalf("unexpected urgency order: first=%s last=%s", ordered[0].Name, ordered[len(ordered)-1].Name)
+	}
+	for _, key := range []string{"name", "recent", "duration", "failures"} {
+		asc := tui.SortLoops(snap.Loops, key, false)
+		desc := tui.SortLoops(snap.Loops, key, true)
+		if len(asc) != len(desc) || asc[0].Name == desc[0].Name {
+			t.Fatalf("sort key %s reverse did not reorder: %s vs %s", key, asc[0].Name, desc[0].Name)
+		}
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "attention", "all", "all", "all"); len(got) != snap.AttentionCount {
+		t.Fatalf("attention filter count=%d want %d", len(got), snap.AttentionCount)
+	}
+	if got := tui.FilterLoops(snap.Loops, "alpha", "all", "shared", "cycle", "default"); len(got) != 1 || got[0].Name != "alpha-digest" {
+		t.Fatalf("combined filter mismatch: %+v", got)
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "paused", "all", "all", "all"); len(got) != 1 || got[0].Name != "paused-loop" {
+		t.Fatalf("paused filter mismatch: %+v", got)
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "ok", "all", "all", "all"); len(got) != 1 || got[0].Name != "metrics-poll" {
+		t.Fatalf("ok filter mismatch: %+v", got)
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "running", "all", "all", "all"); len(got) != 2 {
+		t.Fatalf("running filter count=%d want 2", len(got))
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "disabled", "all", "all", "all"); len(got) != 1 {
+		t.Fatalf("disabled filter count=%d want 1", len(got))
+	}
+	if got := tui.FilterLoops(snap.Loops, "", "idle", "all", "all", "all"); len(got) != 0 {
+		t.Fatalf("idle filter count=%d want 0", len(got))
+	}
+	if got := tui.FilterEvents(snap.EventItems, "metrics-poll", "records.ingested", "metrics-poll"); len(got) != 1 {
+		t.Fatalf("FilterEvents mismatch: %+v", got)
+	}
+	if got := tui.FilterEvents(snap.EventItems, "", "all", "team-chat"); len(got) != 1 || got[0].Seq != 1 {
+		t.Fatalf("FilterEvents source mismatch: %+v", got)
+	}
+	if snap.StateCounts.All != len(snap.Loops) || snap.StateCounts.Attention != snap.AttentionCount || snap.StateCounts.Running != 2 || snap.StateCounts.OK != 1 || snap.StateCounts.Paused != 1 || snap.StateCounts.Disabled != 1 {
+		t.Fatalf("unexpected StateCounts: %+v", snap.StateCounts)
+	}
+	if len(snap.EventSources) != 2 || snap.EventSources[0] != "team-chat" || snap.EventSources[1] != "metrics-poll" {
+		t.Fatalf("unexpected EventSources: %+v", snap.EventSources)
+	}
+	if got := tui.FilterLogs(snap.LogItems, "snapshot", "alpha-digest", true); len(got) != 1 {
+		t.Fatalf("FilterLogs mismatch: %+v", got)
+	}
+	// Verify compactTrigger cleaned redundant zero units.
+	for _, lp := range snap.Loops {
+		if lp.Name == "alpha-digest" && lp.Trigger != "every 24h" {
+			t.Fatalf("alpha-digest trigger = %q, want %q", lp.Trigger, "every 24h")
+		}
+		if lp.Name == "sync-drive" && lp.Trigger != "every 6h · on notes.built" {
+			t.Fatalf("sync-drive trigger = %q, want %q", lp.Trigger, "every 6h · on notes.built")
+		}
+	}
+}
+
+func TestFormatHelpersAndUnicodeTruncation(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	if got := tui.FormatCoarseDuration(-5); got != "0s" {
+		t.Fatalf("FormatCoarseDuration(-5) = %q", got)
+	}
+	if got := tui.FormatCoarseDuration(90_000); got != "1d" {
+		t.Fatalf("FormatCoarseDuration(90000) = %q", got)
+	}
+	if got := tui.FormatCoarseDuration(7200); got != "2h" {
+		t.Fatalf("FormatCoarseDuration(7200) = %q", got)
+	}
+	if got := tui.FormatCoarseDuration(180); got != "3m" {
+		t.Fatalf("FormatCoarseDuration(180) = %q", got)
+	}
+	if got := tui.FormatAge("2026-12-25T09:59:58Z", now, false); got != "now" {
+		t.Fatalf("FormatAge now = %q", got)
+	}
+	if got := tui.FormatAge("2026-12-25T09:59:40Z", now, true); got != "up 20s" {
+		t.Fatalf("FormatAge live = %q", got)
+	}
+	if got := tui.FormatAge("invalid", now, false); got != "-" {
+		t.Fatalf("FormatAge invalid = %q", got)
+	}
+	if got := tui.FormatUntil("2026-12-25T10:15:00Z", now); got != "15m left" {
+		t.Fatalf("FormatUntil = %q", got)
+	}
+	if got := tui.FormatMillis(0); got != "-" {
+		t.Fatalf("FormatMillis(0) = %q", got)
+	}
+	if got := tui.FormatMillis(450); got != "450ms" {
+		t.Fatalf("FormatMillis(450) = %q", got)
+	}
+	if got := tui.FormatMillis(1500); got != "1.5s" {
+		t.Fatalf("FormatMillis(1500) = %q", got)
+	}
+	if got := tui.FormatMillis(125_000); got != "2m05s" {
+		t.Fatalf("FormatMillis(125000) = %q", got)
+	}
+	if got := tui.FormatMillis(23_917_534); got != "6h38m" {
+		t.Fatalf("FormatMillis(23917534) = %q, want 6h38m", got)
+	}
+	if got := tui.FormatMillis(93_600_000); got != "1d02h" {
+		t.Fatalf("FormatMillis(93600000) = %q, want 1d02h", got)
+	}
+	if got := tui.FormatCommaInt(4134); got != "4,134" {
+		t.Fatalf("FormatCommaInt(4134) = %q", got)
+	}
+	if got := tui.FormatCommaInt(-1234567); got != "-1,234,567" {
+		t.Fatalf("FormatCommaInt(-1234567) = %q", got)
+	}
+	if got := tui.TruncateDisplay("日本語テスト", 7); got != "日本語…" {
+		t.Fatalf("TruncateDisplay CJK = %q", got)
+	}
+	if got := tui.TruncateDisplay("café", 4); got != "café" {
+		t.Fatalf("TruncateDisplay accented = %q", got)
+	}
+	if got := tui.TruncateDisplay("abcdef", 1); got != "…" {
+		t.Fatalf("TruncateDisplay width=1 = %q", got)
+	}
+}

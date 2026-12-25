@@ -7,19 +7,19 @@ Once your [loops](loops.md) work with `bf run`, hand them to `bf watch` for cont
 `bf watch` uses event-driven filesystem watching (`fsnotify` with a `150ms` debounce and `30s` reconciliation sweep) to supervise note rebuilds, schedules, events, and always-on daemons in one process:
 
 ```bash
-# Read-only live ANSI status view on a TTY (plain text when piped or --no-tui)
+# Read-only live TUI cockpit on a TTY (plain text when piped or --no-tui)
 bf watch
 
 # Headless structured telemetry for systemd or launchd
 bf watch --jsonl
 
-# Attach a strictly read-only live view from another terminal
+# Attach the same read-only live cockpit from another terminal
 bf status --watch 2
 ```
 
-On an interactive terminal, `bf watch` renders a compact, read-only ANSI status view combining pool telemetry with attention-first loop health. Control mutations stay explicit on the CLI (`bf pause`, `bf resume`, `bf run`, `bf state reset`).
+On an interactive terminal, `bf watch` opens a read-only **Bubble Tea v2** cockpit (`Loops`, `Events`, `Logs`, `Health`) with an adaptive light/dark theme, live pool gauges, wrapped error details, recent-run history indicators, automatic side-by-side layout on wide terminals (`>= 150` cols), and multi-column source counts. Navigate with `1`-`4` or `Tab`/`Shift+Tab`, `j`/`k` (or arrows), `/` to search, `a` to toggle attention loops, `L`/`E` to jump from a loop to its logs or events, `f`/`g`/`m` to filter (`group`/`source`/`loop`), `s`/`o` to sort, `Enter` to zoom the detail card, `d` to toggle details, `[`/`]` (or `PgUp`/`PgDn`) to scroll details, `r` to refresh, `p` to pause refresh, `t` to toggle theme, `?` for help, and `q` to quit. Control mutations stay explicit on the CLI (`bf pause`, `bf resume`, `bf run`, `bf state reset`).
 
-`bf status --watch N` stays strictly read-only and refreshes in place on a TTY.
+`bf status --watch N` attaches the same strictly read-only cockpit on an interactive TTY (plain text when piped, `TERM=dumb`, or `--json`).
 
 For 24/7 operation, run `bf watch --jsonl --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` detects wall-clock wake jumps, applies `watch.wake_settle`, runs periodic recovery sweeps, and responds to `SIGUSR1` (POSIX).
 

@@ -185,7 +185,7 @@ loops:
           source: chat
 ```
 
-Use `bf run triage --dry-run` to preview, `bf watch` for the read-only live ANSI status view, `bf pause` to mute jobs, and `bf status --watch 2` to monitor read-only.
+Use `bf run triage --dry-run` to preview, `bf watch` for the read-only live TUI cockpit, `bf pause` to mute jobs, and `bf status --watch 2` to monitor read-only.
 
 ### Comparison
 

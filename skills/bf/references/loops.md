@@ -54,7 +54,7 @@ bf run --due                                     # Dispatch due event-driven and
 bf run --failed --dry-run                        # Preview/rerun failed scheduled/manual loops
 bf pause <loop> --for 2h && bf resume <loop>     # Mute without editing bf.yaml (accepts globs or --all)
 bf emit loop.wake --data '{"id":"w1"}'           # Append deduplicated event
-bf watch                                         # Read-only live ANSI status view (TTY default)
+bf watch                                         # Read-only live TUI cockpit (TTY default)
 bf watch --no-tui                                # Headless plain text snapshot stream (also default when piped)
 bf watch --jsonl                                 # Headless streaming JSONL telemetry
 ```

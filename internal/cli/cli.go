@@ -40,6 +40,7 @@ func (e exitCodeError) Error() string {
 func (e exitCodeError) Unwrap() error { return e.err }
 
 type runtimeEnv struct {
+	stdin       io.Reader
 	stdout      io.Writer
 	stderr      io.Writer
 	version     string
@@ -327,6 +328,17 @@ func (e *runtimeEnv) isTTY() bool {
 		return render.IsTerminalFD(f.Fd())
 	}
 	return false
+}
+
+func (e *runtimeEnv) isInteractiveTTY() bool {
+	return e.isTTY() && !strings.EqualFold(os.Getenv("TERM"), "dumb")
+}
+
+func (e *runtimeEnv) tuiInput() io.Reader {
+	if e.stdin != nil {
+		return e.stdin
+	}
+	return os.Stdin
 }
 
 func (e *runtimeEnv) colorProfile(cmd *cli.Command) render.ColorProfile {

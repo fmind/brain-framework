@@ -86,7 +86,7 @@ Enter
 Wait+Screen@5s /newer_evidence/
 Sleep 2.4s
 
-# Act 3: Read-only ANSI status view with live failure-first supervision.
+# Act 3: Read-only Bubble Tea v2 cockpit with live failure-first supervision.
 Hide
 Type@0ms `clear`
 Enter
@@ -99,7 +99,9 @@ Enter
 Wait+Screen@10s /gmail-sync/
 Wait+Screen@10s /github-issues/
 Wait+Screen@10s /failed/
-Sleep 3.2s
+Sleep 2.6s
+Type `4`
+Sleep 1.8s
 Type `q`
 Wait+Screen@5s /\$/
 Sleep 800ms

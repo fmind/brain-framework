@@ -43,6 +43,7 @@ type SourceCount struct {
 // LoopStatusRow summarizes one loop for bf status --loops / attention.
 type LoopStatusRow struct {
 	Name                string         `json:"name"`
+	Description         string         `json:"description,omitempty"`
 	Group               string         `json:"group,omitempty"`
 	Pool                string         `json:"pool,omitempty"`
 	Mode                string         `json:"mode"`
@@ -52,7 +53,9 @@ type LoopStatusRow struct {
 	PausedUntil         string         `json:"paused_until,omitempty"`
 	Status              string         `json:"status"`
 	Reasons             []string       `json:"reasons,omitempty"`
+	Failures            int            `json:"failures,omitzero"`
 	ConsecutiveFailures int            `json:"consecutive_failures,omitzero"`
+	EventSeq            int            `json:"event_seq,omitzero"`
 	DeadLettered        int            `json:"dead_lettered,omitzero"`
 	EventsMissed        int            `json:"events_missed,omitzero"`
 	FirstFailedAt       string         `json:"first_failed_at,omitempty"`
@@ -71,6 +74,7 @@ type LoopStatusRow struct {
 type StatusResult struct {
 	OK           bool            `json:"ok"`
 	Brain        string          `json:"brain"`
+	Description  string          `json:"description,omitempty"`
 	Root         string          `json:"root"`
 	InsideBrain  bool            `json:"inside_brain,omitzero"`
 	WatchRunning bool            `json:"watch_running,omitzero"`
@@ -125,6 +129,7 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 	res := StatusResult{
 		OK:           true,
 		Brain:        cfg.Name,
+		Description:  cfg.Description,
 		Root:         store.RootPath(),
 		InsideBrain:  opts.InsideBrain,
 		WatchRunning: watchRunning,
@@ -312,6 +317,7 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 	backoffUntil := computeBackoffUntil(lp, st, pausedNow, now)
 	row := LoopStatusRow{
 		Name:                name,
+		Description:         lp.Description,
 		Group:               lp.Group,
 		Pool:                lp.Pool,
 		Mode:                lp.Mode,
@@ -320,7 +326,9 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		PausedUntil:         st.PausedUntil,
 		Status:              st.Status,
 		Reasons:             reasons,
+		Failures:            st.Failures,
 		ConsecutiveFailures: st.ConsecutiveFailures,
+		EventSeq:            st.EventSeq,
 		DeadLettered:        st.DeadLettered,
 		EventsMissed:        evMissed,
 		FirstFailedAt:       st.FirstFailedAt,

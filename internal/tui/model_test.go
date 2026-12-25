@@ -1,0 +1,699 @@
+package tui_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image/color"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+
+	"github.com/fmind/brain-framework/v41/internal/config"
+	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v41/internal/records"
+	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v41/internal/tui"
+)
+
+func syntheticCockpitSnapshot() tui.CockpitSnapshot {
+	now := time.Date(2026, 12, 25, 8, 50, 39, 0, time.UTC)
+	sources := make([]retrieve.SourceCount, 0, 53)
+	names := []string{
+		"mail-archive", "docs-catalog", "drive-binary-documents",
+		"google-calendar-events", "google-drive-folders", "google-contacts-people",
+		"shared", "workspace-documents", "team-calendar", "integrations-radar-feed",
+		"google-takeout", "google-tasks-items", "energy-consumption", "google-gmail-settings",
+		"meeting-transcripts", "drive-index", "google-calendar-agenda", "private-brief",
+		"google-home", "device-node", "google-calendar-personal", "asset-ledger",
+		"maj", "metrics-poll", "statement-extract", "sensor-hvac",
+	}
+	for i, nm := range names {
+		sources = append(sources, retrieve.SourceCount{Source: nm, Records: 1108 - i*37})
+	}
+	for len(sources) < 53 {
+		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("sensor-%02d", len(sources)), Records: 1})
+	}
+	st := retrieve.StatusResult{
+		OK:          true,
+		Brain:       "demo-brain",
+		Description: "Sample project brain.",
+		Notes:       22,
+		Records:     4134,
+		Sources:     sources,
+		EventsSeq:   5014,
+		Loops: []retrieve.LoopStatusRow{
+			{
+				Name:                "alpha-digest",
+				Group:               "finance",
+				Pool:                "default",
+				Mode:                "cycle",
+				Enabled:             true,
+				Status:              "failed",
+				Reasons:             []string{"failed"},
+				ConsecutiveFailures: 2,
+				Failures:            3,
+				Runs:                12,
+				DurationMs:          2300,
+				LastEnd:             "2026-12-25T08:40:00Z",
+				BackoffUntil:        "2026-12-25T09:00:00Z",
+				Trigger:             "every 24h0m0s",
+				Error:               "snapshot for alpha-digest would remove 1 of 1 existing records; pass --allow-removal to confirm",
+			},
+			{
+				Name:        "shared",
+				Group:       "home",
+				Mode:        "cycle",
+				Enabled:     true,
+				Status:      "idle",
+				Reasons:     []string{"overdue"},
+				Trigger:     "4 schedules · on loop.message",
+				Description: "Message coordinator",
+			},
+			{
+				Name:      "notes-sync",
+				Group:     "sensors",
+				Pool:      "workers",
+				Mode:      "cycle",
+				Enabled:   true,
+				Status:    "running",
+				Reasons:   []string{"failed", "overdue"},
+				LastStart: "2026-12-25T08:50:19Z",
+				Runs:      44,
+				Failures:  2,
+				Trigger:   "every 6h0m0s",
+				Error:     "upstream 503",
+			},
+			{
+				Name:      "sync-drive",
+				Group:     "sensors",
+				Pool:      "workers",
+				Mode:      "cycle",
+				Enabled:   true,
+				Status:    "running",
+				LastStart: "2026-12-25T08:50:00Z",
+				Runs:      98,
+				Trigger:   "every 6h0m0s · on notes.built",
+			},
+			{
+				Name:       "metrics-poll",
+				Group:      "sensors",
+				Mode:       "cycle",
+				Enabled:    true,
+				Status:     "ok",
+				Runs:       312,
+				DurationMs: 410,
+				LastEnd:    "2026-12-25T08:49:30Z",
+				LastRun:    map[string]any{"added": float64(4)},
+				Trigger:    "every 15m",
+			},
+		},
+	}
+	evs := state.ListEventsResult{
+		Items: []state.Event{
+			{Seq: 5013, ID: "e1", Time: "2026-12-25T08:49:30Z", Kind: "records.ingested", Source: "metrics-poll", Data: map[string]any{"added": 4}},
+			{Seq: 5014, ID: "e2", Time: "2026-12-25T08:50:10Z", Kind: "loop.message", Source: "team-chat", Data: map[string]any{"channel": "telegram"}},
+		},
+	}
+	logsRes := retrieve.LogsResult{
+		Items: []map[string]any{
+			{"time": "2026-12-25T08:49:30Z", "loop": "metrics-poll", "severity": "INFO", "exit_code": int64(0), "duration_ms": int64(410), "message": "ingested 4 records"},
+			{"time": "2026-12-25T08:40:00Z", "loop": "alpha-digest", "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(2300), "message": "loop.failed", "error": "snapshot for alpha-digest would remove 1 of 1 existing records; pass --allow-removal to confirm"},
+		},
+	}
+	ws := &runtime.WatchSnapshot{
+		Time:   now,
+		Brain:  "demo-brain",
+		Online: true,
+		Pools: []runtime.PoolUsage{
+			{Name: "default", Active: 0, Limit: 4},
+			{Name: "interactive", Active: 0, Limit: 2},
+			{Name: "workers", Active: 2, Limit: 4},
+		},
+		RecentNotice: "team-chat: running",
+		EventsSeq:    5014,
+	}
+	return tui.BuildSnapshot(st, evs, logsRes, ws, now)
+}
+
+func TestModelTabsFiltersSearchZoomAndSizes(t *testing.T) {
+	t.Parallel()
+	snap := syntheticCockpitSnapshot()
+	src := func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+		return snap, nil
+	}
+
+	var m tea.Model = tui.NewModel(tui.Options{
+		Title:     "bf watch · demo-brain",
+		WatchMode: true,
+		Source:    src,
+		AltScreen: true,
+		Dark:      true,
+	})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	var cmd tea.Cmd
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if cmd == nil {
+		t.Fatal("r must trigger refresh cmd")
+	}
+	m, _ = m.Update(cmd())
+
+	// Tab 1 (Loops): full error text visible in detail card.
+	v := m.View()
+	if !strings.Contains(v.Content, "alpha-digest") || !strings.Contains(v.Content, "pass --allow-removal to confirm") {
+		t.Fatalf("Loops view missing loop/full error:\n%s", v.Content)
+	}
+	if v.WindowTitle != "bf watch · demo-brain" || !v.AltScreen {
+		t.Fatalf("unexpected View meta: title=%q alt=%v", v.WindowTitle, v.AltScreen)
+	}
+
+	// Cursor navigation, zoom, detail toggle, search, filters, sort, theme, pause, help.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(m.View().Content, "zoom") {
+		t.Fatalf("zoom mode missing indicator:\n%s", m.View().Content)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: '[', Text: "["})
+	m, _ = m.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	// Search flow: focus, type, confirm, clear via esc.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Tabs 2 (Events), 3 (Logs), 4 (Health).
+	m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	if !strings.Contains(m.View().Content, "loop.message") {
+		t.Fatalf("Events tab missing event kind:\n%s", m.View().Content)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !strings.Contains(m.View().Content, "alpha-digest") {
+		t.Fatalf("Logs tab missing error log:\n%s", m.View().Content)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+	healthOut := m.View().Content
+	if !strings.Contains(healthOut, "mail-archive") || !strings.Contains(healthOut, "53 sources") {
+		t.Fatalf("Health tab missing sources breakdown:\n%s", healthOut)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+
+	// Theme toggle, background color message, pause, help, narrow & compact sizes.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	m, _ = m.Update(tea.BackgroundColorMsg{Color: color.White})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if !strings.Contains(m.View().Content, "PAUSED") {
+		t.Fatalf("pause toggle missing PAUSED badge:\n%s", m.View().Content)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	_ = m.View()
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 34, Height: 10})
+	if !strings.Contains(m.View().Content, "Resize terminal") {
+		t.Fatalf("compact fallback missing resize hint:\n%s", m.View().Content)
+	}
+
+	// Clean quit and interrupt.
+	m, qCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if qCmd == nil {
+		t.Fatal("q must emit quit cmd")
+	}
+	got, ok := m.(tui.Model)
+	if !ok || got.ExitReason() != tui.ExitQuit {
+		t.Fatalf("expected ExitQuit, got %v", got.ExitReason())
+	}
+	m, iCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if iCmd == nil {
+		t.Fatal("ctrl+c must emit quit cmd")
+	}
+	got, ok = m.(tui.Model)
+	if !ok || got.ExitReason() != tui.ExitInterrupt {
+		t.Fatalf("expected ExitInterrupt, got %v", got.ExitReason())
+	}
+}
+
+func TestRunRespectsNoColorCancelAndKeys(t *testing.T) {
+	t.Parallel()
+	snap := syntheticCockpitSnapshot()
+	src := func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+		return snap, nil
+	}
+
+	var out bytes.Buffer
+	reason, err := tui.Run(t.Context(), tui.Options{
+		Title:     "bf watch · demo-brain",
+		WatchMode: true,
+		Source:    src,
+		AltScreen: false,
+		NoColor:   true,
+		Input:     strings.NewReader("2341q"),
+		Output:    &out,
+		Env:       []string{"TERM=xterm-256color", "CLICOLOR_FORCE=1", "NO_COLOR=1"},
+	})
+	if err != nil {
+		t.Fatalf("Run error = %v", err)
+	}
+	if reason != tui.ExitQuit {
+		t.Fatalf("reason = %v, want ExitQuit", reason)
+	}
+	if strings.Contains(out.String(), "\x1b[38;") || strings.Contains(out.String(), "\x1b[48;") {
+		t.Fatalf("NoColor output leaked RGB color escapes: %q", out.String())
+	}
+	// Double-check ASCII downsampler strips color from a colored View too.
+	v := tui.NewModel(tui.Options{Title: "Demo", WatchMode: true}).View()
+	var asciiBuf bytes.Buffer
+	w := colorprofile.NewWriter(&asciiBuf, []string{"NO_COLOR=1"})
+	w.Profile = colorprofile.ASCII
+	if _, err := w.WriteString(v.Content); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(asciiBuf.String(), "\x1b[38;") || strings.Contains(asciiBuf.String(), "\x1b[48;") {
+		t.Fatalf("ASCII output contains color escapes: %q", asciiBuf.String())
+	}
+
+	// ctrl+c returns ExitInterrupt.
+	out.Reset()
+	reason, err = tui.Run(t.Context(), tui.Options{
+		Title:     "Demo",
+		Source:    src,
+		AltScreen: false,
+		NoColor:   true,
+		Input:     strings.NewReader("\x03"),
+		Output:    &out,
+		Env:       []string{"TERM=dumb", "NO_COLOR=1"},
+	})
+	if err != nil || reason != tui.ExitInterrupt {
+		t.Fatalf("ctrl+c Run = (%v, %v), want (ExitInterrupt, nil)", reason, err)
+	}
+
+	// Canceled context returns tea.ErrProgramKilled.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out.Reset()
+	_, err = tui.Run(ctx, tui.Options{
+		Title:  "Canceled",
+		Source: src,
+		Input:  strings.NewReader(""),
+		Output: &out,
+		Env:    []string{"TERM=dumb", "NO_COLOR=1"},
+	})
+	if !errors.Is(err, tea.ErrProgramKilled) {
+		t.Fatalf("canceled Run err = %v, want ErrProgramKilled", err)
+	}
+}
+
+func TestLoadersAndWatchChannel(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(t.Context(), dir, "tuibrain", "TUI test brain", "41.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := &runtime.WatchSnapshot{
+		Time:   time.Now().UTC(),
+		Brain:  cfg.Name,
+		Online: true,
+		Pools:  []runtime.PoolUsage{{Name: "default", Active: 0, Limit: 4}},
+		Config: cfg,
+	}
+	wSrc := tui.NewWatchSource(store, cfg, true)
+	snap, err := wSrc(t.Context(), ws)
+	if err != nil {
+		t.Fatalf("NewWatchSource: %v", err)
+	}
+	if snap.Brain != "tuibrain" || !snap.WatchMode || snap.Description != "TUI test brain" {
+		t.Fatalf("unexpected watch snap: %+v", snap)
+	}
+
+	sSrc := tui.NewStatusSource(func() (*fsx.Store, *config.Config, bool, error) {
+		s, err := fsx.OpenStore(dir)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		c, err := config.Load(s)
+		if err != nil {
+			_ = s.Close()
+			return nil, nil, false, err
+		}
+		return s, c, false, nil
+	})
+	stSnap, err := sSrc(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("NewStatusSource: %v", err)
+	}
+	if stSnap.Brain != "tuibrain" || stSnap.WatchMode {
+		t.Fatalf("unexpected status snap: %+v", stSnap)
+	}
+
+	// Ensure WatchCh updates are applied cleanly via Model.Init/Update.
+	ch := make(chan runtime.WatchSnapshot, 1)
+	ch <- *ws
+	close(ch)
+	var m tea.Model = tui.NewModel(tui.Options{
+		Title:        "bf watch",
+		WatchMode:    true,
+		Source:       wSrc,
+		WatchCh:      ch,
+		InitialWatch: ws,
+	})
+	if initCmd := m.Init(); initCmd != nil {
+		// Drain top-level batch safely without blocking on tea.Tick.
+		if _, ok := initCmd().(tea.BatchMsg); !ok {
+			t.Fatalf("expected BatchMsg from Init")
+		}
+	}
+	if os.Getenv("BF_PRINT_TUI_PREVIEW") == "1" {
+		var pm tea.Model = tui.NewModel(tui.Options{
+			Title:     "bf watch · demo-brain",
+			WatchMode: true,
+			Source: func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+				return syntheticCockpitSnapshot(), nil
+			},
+			Dark: true,
+		})
+		pm, _ = pm.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+		pm, cmd := pm.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+		pm, _ = pm.Update(cmd())
+		t.Logf("\n=== TAB 1: LOOPS ===\n%s", pm.View().Content)
+		pm, _ = pm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		t.Logf("\n=== TAB 2: EVENTS ===\n%s", pm.View().Content)
+		pm, _ = pm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+		t.Logf("\n=== TAB 3: LOGS ===\n%s", pm.View().Content)
+		pm, _ = pm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+		t.Logf("\n=== TAB 4: HEALTH ===\n%s", pm.View().Content)
+	}
+}
+
+func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	longLoop := "google-calendar-sync-job" // 24 chars
+	longSrc := "drive-binary-docs-source"  // 24 chars
+	sources := make([]retrieve.SourceCount, 0, 53)
+	sources = append(sources, retrieve.SourceCount{Source: longSrc, Records: 12345})
+	for len(sources) < 53 {
+		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("source-%02d", len(sources)), Records: 42})
+	}
+	st := retrieve.StatusResult{
+		OK:        true,
+		Brain:     "demo-brain",
+		Notes:     22,
+		Records:   14529,
+		Sources:   sources,
+		EventsSeq: 5014,
+		Loops: []retrieve.LoopStatusRow{
+			{
+				Name:                longLoop,
+				Group:               "sensor",
+				Pool:                "workers",
+				Mode:                "cycle",
+				Enabled:             true,
+				Status:              "failed",
+				Reasons:             []string{"failed"},
+				ConsecutiveFailures: 249,
+				Failures:            249,
+				Runs:                249,
+				DurationMs:          23_917_534,
+				LastEnd:             "2026-12-25T09:50:00Z",
+				Trigger:             "every 6h0m0s · on notes.built",
+				Error:               "remote API timeout",
+			},
+			{
+				Name:       "recovered-loop",
+				Group:      "routine",
+				Mode:       "cycle",
+				Enabled:    true,
+				Status:     "ok",
+				Failures:   151,
+				Runs:       184,
+				DurationMs: 129_260,
+				LastEnd:    "2026-12-25T09:55:00Z",
+				Trigger:    "every 24h0m0s",
+			},
+			{
+				Name:       "healthy-loop",
+				Group:      "agent",
+				Mode:       "cycle",
+				Enabled:    true,
+				Status:     "ok",
+				Runs:       817,
+				DurationMs: 64_494,
+				LastEnd:    "2026-12-25T09:59:00Z",
+				Trigger:    "every 15m0s",
+			},
+		},
+	}
+	evs := state.ListEventsResult{
+		Items: []state.Event{
+			{Seq: 5014, ID: "e1", Time: "2026-12-25T09:59:00Z", Kind: "records.ingested", Source: longSrc, Data: map[string]any{"added": 3}},
+		},
+	}
+	logsRes := retrieve.LogsResult{
+		Items: []map[string]any{
+			{"time": "2026-12-25T09:50:00Z", "loop": longLoop, "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(23_917_534), "message": "timeout"},
+		},
+	}
+	ws := &runtime.WatchSnapshot{
+		Time:      now,
+		Brain:     "demo-brain",
+		Online:    true,
+		Pools:     []runtime.PoolUsage{{Name: "workers", Active: 2, Limit: 4}},
+		EventsSeq: 5014,
+	}
+	snap := tui.BuildSnapshot(st, evs, logsRes, ws, now)
+	src := func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+		return snap, nil
+	}
+
+	for _, w := range []int{80, 100, 120, 160} {
+		var m tea.Model = tui.NewModel(tui.Options{
+			Title:     "bf watch · demo-brain",
+			WatchMode: true,
+			Source:    src,
+			Dark:      true,
+		})
+		m, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 34})
+		m, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+		m, _ = m.Update(cmd())
+
+		// Tab 1: Loops.
+		loopsOut := m.View().Content
+		for _, want := range []string{"RUNS/F", "249/249", "184/151", "817/0", "6h38m"} {
+			if !strings.Contains(loopsOut, want) {
+				t.Fatalf("width=%d Loops missing %q:\n%s", w, want, loopsOut)
+			}
+		}
+		if w >= 120 && (!strings.Contains(loopsOut, longLoop) || !strings.Contains(loopsOut, "every 6h")) {
+			t.Fatalf("width=%d Loops truncated loop/trigger:\n%s", w, loopsOut)
+		}
+		assertMaxLineWidth(t, w, "Loops", loopsOut)
+
+		// Tab 2: Events.
+		m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		evOut := m.View().Content
+		if w >= 120 && !strings.Contains(evOut, longSrc) {
+			t.Fatalf("width=%d Events truncated source %q:\n%s", w, longSrc, evOut)
+		}
+		assertMaxLineWidth(t, w, "Events", evOut)
+
+		// Tab 3: Logs.
+		m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+		logOut := m.View().Content
+		if w >= 120 && !strings.Contains(logOut, longLoop) {
+			t.Fatalf("width=%d Logs truncated loop %q:\n%s", w, longLoop, logOut)
+		}
+		assertMaxLineWidth(t, w, "Logs", logOut)
+
+		// Tab 4: Health.
+		m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+		healthOut := m.View().Content
+		if !strings.Contains(healthOut, "12,345") {
+			t.Fatalf("width=%d Health truncated 12,345:\n%s", w, healthOut)
+		}
+		assertMaxLineWidth(t, w, "Health", healthOut)
+	}
+}
+
+func assertMaxLineWidth(t *testing.T, maxW int, tab, content string) {
+	t.Helper()
+	for i, ln := range strings.Split(content, "\n") {
+		if got := lipgloss.Width(ln); got > maxW {
+			t.Fatalf("width=%d tab=%s line=%d overflowed: got=%d > %d: %q", maxW, tab, i+1, got, maxW, ln)
+		}
+	}
+}
+
+func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	st := retrieve.StatusResult{
+		OK:    true,
+		Brain: "demo-brain",
+		Notes: 10,
+		Loops: []retrieve.LoopStatusRow{
+			{
+				Name:                "alpha-digest",
+				Group:               "finance",
+				Mode:                "cycle",
+				Enabled:             true,
+				Status:              "failed",
+				Reasons:             []string{"failed"},
+				ConsecutiveFailures: 2,
+				Failures:            2,
+				Runs:                5,
+				Trigger:             "every 24h0m0s",
+				Error:               "snapshot removal blocked",
+			},
+			{
+				Name:    "quiet-loop",
+				Group:   "home",
+				Mode:    "cycle",
+				Enabled: true,
+				Status:  "ok",
+				Runs:    3,
+				Trigger: "every 1h0m0s",
+			},
+		},
+	}
+	evs := state.ListEventsResult{
+		Items: []state.Event{
+			{Seq: 1, ID: "e1", Time: "2026-12-25T09:50:00Z", Kind: "loop.failed", Source: "alpha-digest", Data: map[string]any{"code": 1}},
+			{Seq: 2, ID: "e2", Time: "2026-12-25T09:55:00Z", Kind: "loop.succeeded", Source: "quiet-loop", Data: map[string]any{"ok": true}},
+		},
+	}
+	logsRes := retrieve.LogsResult{
+		Items: []map[string]any{
+			{"time": "2026-12-25T09:10:00Z", "loop": "alpha-digest", "run": "r1", "severity": "INFO", "exit_code": int64(0), "message": "ok"},
+			{"time": "2026-12-25T09:20:00Z", "loop": "alpha-digest", "run": "r2", "severity": "INFO", "exit_code": int64(10), "message": "loop.skipped"},
+			{"time": "2026-12-25T09:30:00Z", "loop": "alpha-digest", "run": "r3", "severity": "WARN", "exit_code": int64(75), "message": "loop.deferred"},
+			// Two lines sharing run r4 (INFO + ERROR) must deduplicate to one failed dot.
+			{"time": "2026-12-25T09:40:00Z", "loop": "alpha-digest", "run": "r4", "severity": "INFO", "exit_code": int64(0), "message": "started"},
+			{"time": "2026-12-25T09:41:00Z", "loop": "alpha-digest", "run": "r4", "severity": "ERROR", "exit_code": int64(1), "message": "loop.failed"},
+		},
+	}
+	snap := tui.BuildSnapshot(st, evs, logsRes, nil, now)
+	src := func(_ context.Context, _ *runtime.WatchSnapshot) (tui.CockpitSnapshot, error) {
+		return snap, nil
+	}
+
+	var m tea.Model = tui.NewModel(tui.Options{Title: "bf watch · demo-brain", WatchMode: true, Source: src, Dark: true})
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m, _ = m.Update(cmd())
+
+	// Split layout at 160 cols puts table header and detail box top border on the same row.
+	splitOut := m.View().Content
+	assertMaxLineWidth(t, 160, "split-160", splitOut)
+	hasSideBySide := false
+	for ln := range strings.SplitSeq(splitOut, "\n") {
+		if strings.Contains(ln, "alpha-digest") && strings.Contains(ln, "│") {
+			hasSideBySide = true
+			break
+		}
+	}
+	if !hasSideBySide {
+		t.Fatalf("expected side-by-side table and detail pane at 160 cols:\n%s", splitOut)
+	}
+	// Run history sparkline deduplicates r4 and renders oldest -> latest (✓ – ↻ ✗).
+	plainSplit := stripANSI(splitOut)
+	if !strings.Contains(plainSplit, "history: ✓ – ↻ ✗") {
+		t.Fatalf("expected deduplicated run history sparkline '✓ – ↻ ✗':\n%s", plainSplit)
+	}
+	// State summary counts appear in Loops filter strip.
+	if !strings.Contains(plainSplit, "state: all (2)") {
+		t.Fatalf("expected state count in filter strip:\n%s", plainSplit)
+	}
+
+	// 'a' toggles attention filter on and off; esc resets active filters.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	attnOut := stripANSI(m.View().Content)
+	if !strings.Contains(attnOut, "state: attention (1)") || strings.Contains(attnOut, "quiet-loop") {
+		t.Fatalf("expected 'a' to isolate attention loop:\n%s", attnOut)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if !strings.Contains(stripANSI(m.View().Content), "quiet-loop") {
+		t.Fatalf("expected second 'a' to restore all loops")
+	}
+
+	// 'L' jumps from selected loop (alpha-digest) to Logs filtered to that loop.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'L', Text: "L"})
+	logsOut := stripANSI(m.View().Content)
+	if !strings.Contains(logsOut, "loop: alpha-digest") {
+		t.Fatalf("expected 'L' to open Logs filtered to alpha-digest:\n%s", logsOut)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(stripANSI(m.View().Content), "loop: all") {
+		t.Fatalf("expected esc to reset Logs loop filter")
+	}
+
+	// Jumping with 'L' to a loop with 0 logs retains the filter instead of resetting to all.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'L', Text: "L"})
+	if !strings.Contains(stripANSI(m.View().Content), "loop: quiet-loop") {
+		t.Fatalf("expected 'L' to keep filter on 0-log loop:\n%s", stripANSI(m.View().Content))
+	}
+
+	// 'E' jumps from selected loop (quiet-loop) to Events filtered to source=quiet-loop, 'g' cycles source, esc resets.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'E', Text: "E"})
+	evOut := stripANSI(m.View().Content)
+	if !strings.Contains(evOut, "source: quiet-loop") {
+		t.Fatalf("expected 'E' to open Events filtered to quiet-loop:\n%s", evOut)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if !strings.Contains(stripANSI(m.View().Content), "source: all") {
+		t.Fatalf("expected 'g' on Events to cycle source filter:\n%s", stripANSI(m.View().Content))
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(stripANSI(m.View().Content), "source: all") {
+		t.Fatalf("expected esc to reset Events source filter")
+	}
+
+	// Verify exact boundary width 150 also stays strictly within width.
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	assertMaxLineWidth(t, 150, "split-150", m.View().Content)
+}
+
+var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string {
+	return testANSIRe.ReplaceAllString(s, "")
+}

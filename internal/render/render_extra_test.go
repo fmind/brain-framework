@@ -132,10 +132,6 @@ func TestAllFormattersAndWatchStream(t *testing.T) {
 	if err := render.FormatWatchSnapshot(&buf, "jsonl", snap); err != nil || !strings.Contains(buf.String(), `"online":false`) {
 		t.Fatalf("FormatWatchSnapshot jsonl: %v %q", err, buf.String())
 	}
-	ansi := render.FormatWatchANSI(snap, retrieve.StatusResult{OK: true, Brain: "b", Notes: 2, Records: 5}, pColor)
-	if !strings.Contains(ansi, "bf watch") || !strings.Contains(ansi, "offline") || !strings.Contains(ansi, "notes=2") {
-		t.Fatalf("FormatWatchANSI: %q", ansi)
-	}
 
 	if render.ResolveColorProfile("never", false, true) != render.ColorNone {
 		t.Fatal("expected never -> ColorNone")

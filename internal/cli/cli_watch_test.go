@@ -11,14 +11,16 @@ import (
 
 	urfave "github.com/urfave/cli/v3"
 
+	"github.com/fmind/brain-framework/v41/internal/fsx"
 	"github.com/fmind/brain-framework/v41/internal/model"
 	"github.com/fmind/brain-framework/v41/internal/records"
 	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/runtime"
 )
 
 func TestResolveWatchModeAndExitCodeError(t *testing.T) {
 	t.Parallel()
-	if got, err := resolveWatchMode(false, false, false, true); err != nil || got != "ansi" {
+	if got, err := resolveWatchMode(false, false, false, true); err != nil || got != "tui" {
 		t.Fatalf("tty default = %q err=%v", got, err)
 	}
 	if got, err := resolveWatchMode(false, false, false, false); err != nil || got != "text" {
@@ -114,10 +116,22 @@ func TestRunWatchCommandTextAndJSONLStopOnCancel(t *testing.T) {
 			t.Fatalf("runWatchCommand %s: got %q want %q", tc.name, out.String(), tc.want)
 		}
 	}
+}
+
+func TestRunWatchTUICleanQuitBusyAndStatusTUI(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(t.Context(), dir, "watchtui", "Watch TUI", "41.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	// Clean start + 'q' quits cleanly and releases watch.lock.
 	var out, errBuf bytes.Buffer
-	env := &runtimeEnv{version: "41.0.0", stdout: &out, stderr: &errBuf}
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer cancel()
+	env := &runtimeEnv{
+		version: "41.0.0",
+		stdin:   strings.NewReader("q"),
+		stdout:  &out,
+		stderr:  &errBuf,
+	}
 	app := &urfave.Command{
 		Flags: []urfave.Flag{
 			&urfave.StringFlag{Name: "brain"},
@@ -125,18 +139,56 @@ func TestRunWatchCommandTextAndJSONLStopOnCancel(t *testing.T) {
 			&urfave.BoolFlag{Name: "no-color"},
 		},
 		Action: func(cctx context.Context, cmd *urfave.Command) error {
-			store, cfg, _, err := openBrain(cmd)
+			store, cfg, inside, err := openBrain(cmd)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = store.Close() }()
-			return env.runWatchANSI(cctx, cmd, store, cfg)
+			return env.runWatchTUI(cctx, cmd, store, cfg, inside)
 		},
 	}
-	if err := app.Run(ctx, []string{"bf", "--brain", dir, "--no-color"}); err != nil {
-		t.Fatalf("runWatchANSI: %v", err)
+	if err := app.Run(t.Context(), []string{"bf", "--brain", dir, "--no-color"}); err != nil {
+		t.Fatalf("runWatchTUI clean quit: %v", err)
 	}
-	if !strings.Contains(out.String(), "bf watch") || !strings.Contains(out.String(), "watchcmd") {
-		t.Fatalf("runWatchANSI unexpected output: %q", out.String())
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if held, _ := fsx.IsLockHeld(store.Root(), runtime.WatchLockRel); held {
+		t.Fatal("watch.lock still held after runWatchTUI quit")
+	}
+
+	// Lock contention fails immediately without launching the TUI.
+	lk, err := fsx.AcquireLock(store.Root(), runtime.WatchLockRel, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	busyErr := app.Run(t.Context(), []string{"bf", "--brain", dir, "--no-color"})
+	_ = lk.Release()
+	if busyErr == nil || !strings.Contains(busyErr.Error(), "already running") {
+		t.Fatalf("expected watch_busy error, got %v", busyErr)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected empty stdout on watch_busy, got %q", out.String())
+	}
+
+	// Read-only status --watch TUI exits cleanly on 'q'.
+	out.Reset()
+	env.stdin = strings.NewReader("q")
+	statusApp := &urfave.Command{
+		Flags: []urfave.Flag{
+			&urfave.StringFlag{Name: "brain"},
+			&urfave.StringFlag{Name: "view"},
+			&urfave.StringFlag{Name: "color"},
+			&urfave.BoolFlag{Name: "no-color"},
+		},
+		Action: func(cctx context.Context, cmd *urfave.Command) error {
+			return env.runStatusWatchTUI(cctx, cmd, retrieve.StatusOptions{FailedOnly: true}, time.Second)
+		},
+	}
+	if err := statusApp.Run(t.Context(), []string{"bf", "--brain", dir, "--no-color"}); err != nil {
+		t.Fatalf("runStatusWatchTUI clean quit: %v", err)
 	}
 }

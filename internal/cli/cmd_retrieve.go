@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 
 	"github.com/fmind/brain-framework/v41/internal/config"
@@ -13,6 +16,7 @@ import (
 	"github.com/fmind/brain-framework/v41/internal/records"
 	"github.com/fmind/brain-framework/v41/internal/render"
 	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v41/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {
@@ -344,7 +348,11 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 				Check:      cmd.Bool("check"),
 			}
 			if watchSec > 0 {
-				return e.pollStatusReadOnly(ctx, cmd, opts, time.Duration(watchSec)*time.Second)
+				every := time.Duration(watchSec) * time.Second
+				if !cmd.Bool("json") && e.isInteractiveTTY() {
+					return e.runStatusWatchTUI(ctx, cmd, opts, every)
+				}
+				return e.pollStatusReadOnly(ctx, cmd, opts, every)
 			}
 			store, cfg, inside, err := openBrain(cmd)
 			if err != nil {
@@ -375,6 +383,47 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 			return nil
 		},
 	}
+}
+
+func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, opts retrieve.StatusOptions, every time.Duration) error {
+	store, cfg, _, err := openBrain(cmd)
+	if err != nil {
+		return err
+	}
+	brainName := cfg.Name
+	_ = store.Close()
+
+	stateFilter := "all"
+	if opts.FailedOnly {
+		stateFilter = "attention"
+	}
+	envVars := os.Environ()
+	noColor := e.colorProfile(cmd) == render.ColorNone
+	reason, tuiErr := tui.Run(ctx, tui.Options{
+		Title:              "bf status · " + brainName,
+		WatchMode:          false,
+		Source:             tui.NewStatusSource(func() (*fsx.Store, *config.Config, bool, error) { return openBrain(cmd) }),
+		RefreshInterval:    every,
+		InitialStateFilter: stateFilter,
+		InitialGroupFilter: opts.Group,
+		InitialPoolFilter:  opts.Pool,
+		AltScreen:          true,
+		Dark:               tui.DetectInitialDark(envVars),
+		NoColor:            noColor,
+		Input:              e.tuiInput(),
+		Output:             e.stdout,
+		Env:                envVars,
+	})
+	if reason == tui.ExitInterrupt {
+		return exitCodeError{code: model.ExitSIGINT}
+	}
+	if ctx.Err() != nil {
+		return mapSignalOrOutcome(ctx, watchOutcome{})
+	}
+	if tuiErr != nil && !errors.Is(tuiErr, tea.ErrProgramKilled) {
+		return tuiErr
+	}
+	return nil
 }
 
 func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, opts retrieve.StatusOptions, every time.Duration) error {
