@@ -28,7 +28,7 @@ GOTOOLCHAIN = "local"
 [tools]
 arbitre = { version = "3.1.0", os = ["linux", "macos"] }
 betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
-dprint = { version = "0.67.1", os = ["linux", "macos"] }
+dprint = { version = "0.67.2", os = ["linux", "macos"] }
 go = "1.27.5"
 golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
 goreleaser = { version = "2.20.6", os = ["linux", "macos"] }
