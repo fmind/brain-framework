@@ -4,7 +4,9 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/textinput"
+	"charm.land/lipgloss/v2"
 )
 
 func (m *Model) currentInterval() time.Duration {
@@ -42,20 +44,37 @@ func (m Model) chromeHeaderHeight() int {
 	return h
 }
 
+func (m Model) filterStripVisible(tab TabID) bool {
+	if tab == TabHealth || m.detailZoomed {
+		return false
+	}
+	switch tab {
+	case TabLoops:
+		return m.stateFilter != "all" || m.groupFilter != "all" || m.modeFilter != "all" || m.poolFilter != "all" || m.sortKey != "urgency" || m.sortReverse
+	case TabEvents:
+		return m.eventKind != "all" || m.eventSource != "all" || m.eventSortKey != "recent" || m.eventSortReverse
+	case TabLogs:
+		return m.logErrorsOnly || m.logLoop != "all" || m.logSortKey != "recent" || m.logSortReverse
+	case TabHealth:
+		return false
+	}
+	return false
+}
+
 func (m Model) isSplitLayout() bool {
 	return m.tab != TabHealth && !m.detailHidden && !m.detailZoomed && m.width >= splitLayoutMinWidth
 }
 
 func (m Model) detailOuterWidth() int {
 	if m.isSplitLayout() {
-		return clampWidth(m.width*35/100, 44, 72)
+		return clampWidth(m.width*35/100, 44, 68)
 	}
 	return m.width
 }
 
 func (m Model) tablePaneWidth() int {
 	if m.isSplitLayout() {
-		return max(40, m.width-m.detailOuterWidth()-1)
+		return max(40, m.width-m.detailOuterWidth()-2)
 	}
 	return m.width
 }
@@ -66,13 +85,12 @@ func (m Model) detailOuterHeight() int {
 	}
 	avail := m.height - m.chromeHeaderHeight() - m.footerHeight()
 	if m.detailZoomed || m.isSplitLayout() {
-		return max(3, avail)
+		return max(2, avail)
 	}
-	h := min(detailCardHeight, max(5, avail/3))
-	if avail < 10 {
+	if avail < 9 {
 		return 0
 	}
-	return h
+	return min(detailCardHeight, max(4, avail/3))
 }
 
 func (m Model) tableBodyHeight() int {
@@ -80,7 +98,9 @@ func (m Model) tableBodyHeight() int {
 	if m.tab == TabHealth || m.detailZoomed {
 		return 0
 	}
-	avail-- // filter strip
+	if m.filterStripVisible(m.tab) {
+		avail--
+	}
 	if m.searchBarVisible() {
 		avail--
 	}
@@ -97,9 +117,13 @@ func (m *Model) resizeInputsAndViewports() {
 		m.search[i].SetWidth(inW)
 	}
 	detOuter := m.detailOuterHeight()
-	if detOuter > 2 {
-		m.detailVP.SetWidth(max(1, m.detailOuterWidth()-4))
-		m.detailVP.SetHeight(max(1, detOuter-2))
+	if detOuter > 1 {
+		detW := max(1, m.detailOuterWidth()-2)
+		if m.isSplitLayout() {
+			detW = max(1, m.detailOuterWidth()-1)
+		}
+		m.detailVP.SetWidth(detW)
+		m.detailVP.SetHeight(max(1, detOuter-1))
 	}
 	healthH := max(1, m.height-m.chromeHeaderHeight()-m.footerHeight())
 	m.healthVP.SetWidth(max(1, m.width))
@@ -120,6 +144,19 @@ func (m *Model) syncViewportContent() {
 	}
 }
 
+func helpStyles(th Theme) help.Styles {
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(th.Primary)
+	return help.Styles{
+		Ellipsis:       th.MutedStyle,
+		ShortKey:       keyStyle,
+		ShortDesc:      th.MutedStyle,
+		ShortSeparator: th.BorderStyle,
+		FullKey:        keyStyle,
+		FullDesc:       th.MutedStyle,
+		FullSeparator:  th.BorderStyle,
+	}
+}
+
 func textInputStyles(isDark bool, th Theme) textinput.Styles {
 	st := textinput.DefaultStyles(isDark)
 	st.Focused.Prompt = th.AccentStyle
@@ -128,6 +165,6 @@ func textInputStyles(isDark bool, th Theme) textinput.Styles {
 	st.Blurred.Prompt = th.MutedStyle
 	st.Blurred.Text = th.TextStyle
 	st.Blurred.Placeholder = th.MutedStyle
-	st.Cursor.Color = th.Primary
+	st.Cursor.Color = th.Focus
 	return st
 }

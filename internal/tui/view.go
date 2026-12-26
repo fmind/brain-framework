@@ -56,12 +56,16 @@ func (m Model) renderCompactFallback(w, h int) string {
 	if m.opts.WatchMode {
 		title = "bf watch"
 	}
-	status := "HEALTHY"
+	status := "healthy"
 	if !m.snap.OK {
-		status = fmt.Sprintf("ATTN (%d)", m.snap.AttentionCount)
+		status = fmt.Sprintf("attn (%d)", m.snap.AttentionCount)
+	}
+	head := m.theme.BoldStyle.Render(title)
+	if m.snap.Brain != "" {
+		head += m.theme.MutedStyle.Render(" · ") + m.theme.BoldStyle.Render(m.snap.Brain)
 	}
 	body := strings.Join([]string{
-		m.theme.BrandPill.Render(title) + " " + m.theme.BoldStyle.Render(m.snap.Brain),
+		head,
 		status + fmt.Sprintf("  notes=%d rec=%d", m.snap.Notes, m.snap.Records),
 		m.theme.MutedStyle.Render(fmt.Sprintf("Resize terminal (%dx%d) · q quit", w, h)),
 	}, "\n")
@@ -69,45 +73,58 @@ func (m Model) renderCompactFallback(w, h int) string {
 }
 
 func (m Model) renderHeader(w int) string {
-	brand := "bf status"
+	mode := "bf status"
 	if m.opts.WatchMode {
-		brand = "bf watch"
+		mode = "bf watch"
 	}
-	leftParts := []string{m.theme.BrandPill.Render(brand)}
+	var left string
 	if m.snap.Brain != "" {
-		leftParts = append(leftParts, m.theme.BoldStyle.Render(m.snap.Brain))
+		left = " " + m.theme.AccentStyle.Render(m.snap.Brain) + "  " + m.theme.MutedStyle.Render(mode)
 	} else if !m.hasSnap {
-		leftParts = append(leftParts, m.theme.MutedStyle.Render("loading…"))
+		left = " " + m.theme.AccentStyle.Render(mode) + "  " + m.theme.MutedStyle.Render("loading…")
+	} else {
+		left = " " + m.theme.AccentStyle.Render(mode)
 	}
 
-	if m.hasSnap {
-		leftParts = append(leftParts, m.renderHeaderBadges()...)
+	right := m.renderHeaderRight()
+	if right == "" {
+		return truncateANSIOrPlain(left, w)
 	}
-
-	left := strings.Join(leftParts, " ")
-	right := m.renderHeaderRight(w)
+	right += " "
 	if lipgloss.Width(left)+2+lipgloss.Width(right) > w {
 		return truncateANSIOrPlain(left, w)
 	}
 	return joinLeftRight(left, right, w)
 }
 
-func (m Model) renderHeaderBadges() []string {
-	badges := make([]string, 0, 3)
-	if m.snap.OK {
-		badges = append(badges, m.theme.BadgeOK.Render("● HEALTHY"))
-	} else {
-		label := "▲ ATTENTION"
-		if n := m.attentionBadgeCount(); n > 0 {
-			label = fmt.Sprintf("▲ ATTENTION · %d", n)
+func (m Model) renderHeaderRight() string {
+	parts := make([]string, 0, 4)
+	if m.hasSnap {
+		parts = append(parts, m.renderHeaderStatus())
+		if m.snap.RunningCount > 0 {
+			parts = append(parts, m.theme.RunStyle.Render(fmt.Sprintf("%s %d running", m.spinner.View(), m.snap.RunningCount)))
 		}
-		badges = append(badges, m.theme.BadgeErr.Render(label))
+		if conn := m.renderAbnormalConnectivity(); conn != "" {
+			parts = append(parts, conn)
+		}
 	}
-	badges = append(badges, m.renderConnectivityBadge())
-	if m.snap.RunningCount > 0 {
-		badges = append(badges, m.theme.BadgeRun.Render(fmt.Sprintf("%s %d run", m.spinner.View(), m.snap.RunningCount)))
+	if m.paused {
+		parts = append(parts, m.theme.WarnStyle.Bold(true).Render("PAUSED"))
+	} else {
+		parts = append(parts, m.theme.MutedStyle.Render(fmt.Sprintf("%gs", m.currentInterval().Seconds())))
 	}
-	return badges
+	return strings.Join(parts, m.theme.MutedStyle.Render(" · "))
+}
+
+func (m Model) renderHeaderStatus() string {
+	if m.snap.OK {
+		return m.theme.OKStyle.Render("✓ healthy")
+	}
+	label := "▲ attention"
+	if n := m.attentionBadgeCount(); n > 0 {
+		label = fmt.Sprintf("▲ %d attention", n)
+	}
+	return m.theme.ErrStyle.Bold(true).Render(label)
 }
 
 func (m Model) attentionBadgeCount() int {
@@ -117,104 +134,83 @@ func (m Model) attentionBadgeCount() int {
 	return len(m.snap.Problems)
 }
 
-func (m Model) renderConnectivityBadge() string {
-	if m.opts.WatchMode {
-		if m.snap.Online {
-			return m.theme.OKStyle.Render("● online")
-		}
+func (m Model) renderAbnormalConnectivity() string {
+	if m.opts.WatchMode && !m.snap.Online {
 		return m.theme.ErrStyle.Render("○ offline")
 	}
-	if m.snap.WatchRunning {
-		return m.theme.OKStyle.Render("◉ watch")
+	if !m.opts.WatchMode && !m.snap.WatchRunning {
+		return m.theme.MutedStyle.Render("watch off")
 	}
-	return m.theme.MutedStyle.Render("○ watch off")
-}
-
-func (m Model) renderHeaderRight(w int) string {
-	rightParts := make([]string, 0, 3)
-	if m.hasSnap && w >= 112 {
-		counts := fmt.Sprintf("%s notes · %s rec · %d src · #%d",
-			FormatCommaInt(m.snap.Notes), FormatCommaInt(m.snap.Records), len(m.snap.Sources), m.snap.EventsSeq)
-		rightParts = append(rightParts, m.theme.MutedStyle.Render(counts))
-	}
-	rightParts = append(rightParts, m.renderRefreshBadge())
-	if !m.snap.LoadedAt.IsZero() && w >= 82 {
-		rightParts = append(rightParts, m.theme.MutedStyle.Render(m.snap.LoadedAt.UTC().Format("15:04:05Z")))
-	}
-	return strings.Join(rightParts, " ")
-}
-
-func (m Model) renderRefreshBadge() string {
-	if m.paused {
-		return m.theme.BadgeWarn.Render("PAUSED")
-	}
-	rate := fmt.Sprintf("%gs", m.currentInterval().Seconds())
-	if m.snap.HasRunning {
-		return m.theme.BadgeRun.Render("LIVE " + rate)
-	}
-	return m.theme.BadgeDim.Render(rate)
+	return ""
 }
 
 func (m Model) renderTabBar(w int) string {
 	tabs := []struct {
 		id    TabID
 		label string
-		alert int
 	}{
-		{TabLoops, fmt.Sprintf("1 Loops %d", len(m.snap.Loops)), m.snap.AttentionCount},
-		{TabEvents, fmt.Sprintf("2 Events %d", len(m.snap.EventItems)), 0},
-		{TabLogs, fmt.Sprintf("3 Logs %d", len(m.snap.LogItems)), 0},
-		{TabHealth, "4 Health", len(m.snap.Problems)},
+		{TabLoops, tabLabel("1 Loops", len(m.snap.Loops))},
+		{TabEvents, tabLabel("2 Events", len(m.snap.EventItems))},
+		{TabLogs, tabLabel("3 Logs", len(m.snap.LogItems))},
+		{TabHealth, "4 Health"},
 	}
 	renderedTabs := make([]string, 0, len(tabs))
 	for _, t := range tabs {
-		text := t.label
-		if t.alert > 0 {
-			alertTxt := fmt.Sprintf("!%d", t.alert)
-			if t.id == m.tab {
-				renderedTabs = append(renderedTabs, m.theme.TabActive.Render(text)+m.theme.BadgeErr.Render(alertTxt))
-			} else {
-				renderedTabs = append(renderedTabs, m.theme.TabInactive.Render(text)+m.theme.TabAlert.Render(alertTxt))
-			}
-			continue
-		}
 		if t.id == m.tab {
-			renderedTabs = append(renderedTabs, m.theme.TabActive.Render(text))
+			renderedTabs = append(renderedTabs, m.theme.TabActive.Render(t.label))
 		} else {
-			renderedTabs = append(renderedTabs, m.theme.TabInactive.Render(text))
+			renderedTabs = append(renderedTabs, m.theme.TabInactive.Render(t.label))
 		}
 	}
-	left := strings.Join(renderedTabs, " ")
-
-	poolParts := make([]string, 0, len(m.snap.Pools))
-	for _, p := range m.snap.Pools {
-		lbl := fmt.Sprintf("%s %d/%d", p.Name, p.Active, p.Limit)
-		switch {
-		case p.Limit > 0 && p.Active >= p.Limit:
-			poolParts = append(poolParts, m.theme.PoolFull.Render(lbl))
-		case p.Active > 0:
-			poolParts = append(poolParts, m.theme.PoolBusy.Render(lbl))
-		default:
-			poolParts = append(poolParts, m.theme.PoolIdle.Render(lbl))
-		}
+	left := " " + strings.Join(renderedTabs, "   ")
+	right := m.formatTabBarRight(w, lipgloss.Width(left))
+	if right == "" {
+		return truncateANSIOrPlain(left, w)
 	}
-	poolsStr := strings.Join(poolParts, " ")
-	right := poolsStr
-	if m.snap.RecentNotice != "" && poolsStr != "" {
-		availNotice := w - lipgloss.Width(left) - lipgloss.Width(poolsStr) - 4
-		if availNotice >= 14 {
-			right = m.theme.MutedStyle.Render(TruncateDisplay(m.snap.RecentNotice, availNotice)) + " " + poolsStr
-		}
-	} else if m.snap.RecentNotice != "" {
-		availNotice := w - lipgloss.Width(left) - 2
-		if availNotice >= 14 {
-			right = m.theme.MutedStyle.Render(TruncateDisplay(m.snap.RecentNotice, availNotice))
-		}
-	}
+	right += " "
 	if lipgloss.Width(left)+2+lipgloss.Width(right) > w {
 		return truncateANSIOrPlain(left, w)
 	}
 	return joinLeftRight(left, right, w)
+}
+
+func (m Model) formatTabBarRight(w, leftW int) string {
+	poolParts := make([]string, 0, len(m.snap.Pools))
+	for _, p := range m.snap.Pools {
+		if p.Active <= 0 {
+			continue
+		}
+		lbl := fmt.Sprintf("%s %d/%d", p.Name, p.Active, p.Limit)
+		if p.Limit > 0 && p.Active >= p.Limit {
+			poolParts = append(poolParts, m.theme.WarnStyle.Bold(true).Render(lbl))
+		} else {
+			poolParts = append(poolParts, m.theme.RunStyle.Render(lbl))
+		}
+	}
+	poolsStr := strings.Join(poolParts, "  ")
+	if m.snap.RecentNotice == "" {
+		return poolsStr
+	}
+	reserve := 3
+	if poolsStr != "" {
+		reserve = lipgloss.Width(poolsStr) + 5
+	}
+	availNotice := w - leftW - reserve
+	if availNotice < 16 {
+		return poolsStr
+	}
+	notice := m.theme.MutedStyle.Render(TruncateDisplay(m.snap.RecentNotice, availNotice))
+	if poolsStr == "" {
+		return notice
+	}
+	return notice + "  " + poolsStr
+}
+
+func tabLabel(prefix string, count int) string {
+	if count > 0 {
+		return fmt.Sprintf("%s %d", prefix, count)
+	}
+	return prefix
 }
 
 func (m Model) renderConfigErrorBanner(w int) string {
@@ -223,94 +219,113 @@ func (m Model) renderConfigErrorBanner(w int) string {
 }
 
 func (m Model) renderFooter(w int) string {
-	helpView := m.help.View(m.keys)
+	helpLines := strings.Split(m.help.View(m.keys), "\n")
+	for i, ln := range helpLines {
+		helpLines[i] = truncateANSIOrPlain(" "+ln, w)
+	}
 	if m.loadErrText == "" || m.help.ShowAll {
-		return helpView
+		return strings.Join(helpLines, "\n")
 	}
-	errMsg := m.theme.ErrStyle.Render("refresh: " + TruncateDisplay(m.loadErrText, max(12, w/3)))
-	return joinLeftRight(helpView, errMsg, w)
+	left := helpLines[0]
+	errMsg := m.theme.ErrStyle.Render("refresh: "+TruncateDisplay(m.loadErrText, max(12, w/3))) + " "
+	if lipgloss.Width(left)+2+lipgloss.Width(errMsg) > w {
+		availLeft := max(0, w-lipgloss.Width(errMsg)-2)
+		left = truncateANSIOrPlain(left, availLeft)
+	}
+	return joinLeftRight(left, errMsg, w)
 }
 
-func (m Model) renderFilterChip(label, value string, active bool) string {
-	txt := label + ": " + value
-	if active {
-		return m.theme.FilterActive.Render(txt)
-	}
-	return m.theme.FilterChip.Render(txt)
+func (m Model) renderFilterChip(label, value string) string {
+	return m.theme.AccentStyle.Render(label + ": " + value)
 }
 
-func (m Model) renderTitledBox(title, rightMeta, body string, width, outerHeight int, borderCol color.Color) string {
-	innerW := max(1, width-2)
-	bStyle := lipgloss.NewStyle().Foreground(borderCol)
-	top := buildTitledTopBorder(title, rightMeta, width, borderCol, m.theme)
-	bottom := bStyle.Render("╰" + strings.Repeat("─", innerW) + "╯")
-
+func (m Model) renderDetailSection(title, rightMeta, body string, width, outerHeight int, ruleCol color.Color) string {
+	top := buildSectionRule(title, rightMeta, width, ruleCol, m.theme)
+	if outerHeight <= 1 {
+		return top
+	}
+	wantLines := outerHeight - 1
 	contentLines := strings.Split(body, "\n")
-	wantLines := max(1, outerHeight-2)
 	if len(contentLines) > wantLines {
 		contentLines = contentLines[:wantLines]
 	}
 	for len(contentLines) < wantLines {
 		contentLines = append(contentLines, "")
 	}
-
 	var b strings.Builder
 	b.WriteString(top)
-	b.WriteByte('\n')
-	side := bStyle.Render("│")
 	for _, ln := range contentLines {
-		if lipgloss.Width(ln) > innerW {
-			ln = truncateANSIOrPlain(ln, innerW)
-		}
-		lw := lipgloss.Width(ln)
-		pad := ""
-		if lw < innerW {
-			pad = strings.Repeat(" ", innerW-lw)
-		}
-		b.WriteString(side)
-		b.WriteString(ln)
-		b.WriteString(pad)
-		b.WriteString(side)
 		b.WriteByte('\n')
+		b.WriteString(truncateANSIOrPlain(ln, width))
 	}
-	b.WriteString(bottom)
 	return b.String()
 }
 
-func buildTitledTopBorder(title, rightMeta string, width int, borderCol color.Color, th Theme) string {
-	bStyle := lipgloss.NewStyle().Foreground(borderCol)
-	innerW := max(1, width-2)
+func (m Model) renderSplitDetailPane(title, rightMeta, body string, width, outerHeight int, titleCol color.Color) string {
+	innerW := max(1, width-1)
+	titleStyle := m.theme.BoldStyle
+	if titleCol != m.theme.Border {
+		titleStyle = lipgloss.NewStyle().Bold(true).Foreground(titleCol)
+	}
+	header := titleStyle.Render(TruncateDisplay(title, max(4, innerW)))
+	if rightMeta != "" {
+		meta := m.theme.MutedStyle.Render(rightMeta)
+		if lipgloss.Width(header)+2+lipgloss.Width(meta) <= innerW {
+			header = joinLeftRight(header, meta, innerW)
+		} else {
+			header = truncateANSIOrPlain(header, innerW)
+		}
+	}
+	if outerHeight <= 1 {
+		return header
+	}
+	wantLines := outerHeight - 1
+	contentLines := strings.Split(body, "\n")
+	if len(contentLines) > wantLines {
+		contentLines = contentLines[:wantLines]
+	}
+	for len(contentLines) < wantLines {
+		contentLines = append(contentLines, "")
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	for _, ln := range contentLines {
+		b.WriteByte('\n')
+		b.WriteString(truncateANSIOrPlain(ln, innerW))
+	}
+	return b.String()
+}
+
+func buildSectionRule(title, rightMeta string, width int, ruleCol color.Color, th Theme) string {
+	bStyle := lipgloss.NewStyle().Foreground(ruleCol)
 	leftSeg := ""
+	tTxt := ""
 	if title != "" {
-		maxT := max(4, innerW-12)
-		leftSeg = "─ " + TruncateDisplay(title, maxT) + " "
+		tTxt = TruncateDisplay(title, max(4, width-12))
+		leftSeg = "─ " + tTxt + " "
 	}
 	rightSeg := ""
 	if rightMeta != "" {
 		rightSeg = " " + rightMeta + " ─"
 	}
 	used := lipgloss.Width(leftSeg) + lipgloss.Width(rightSeg)
-	if used > innerW {
+	if used > width {
 		rightSeg = ""
 		used = lipgloss.Width(leftSeg)
 	}
-	fill := max(0, innerW-used)
+	fill := max(0, width-used)
 	var b strings.Builder
-	b.WriteString(bStyle.Render("╭"))
 	if leftSeg != "" {
 		b.WriteString(bStyle.Render("─ "))
-		tTxt := strings.TrimSuffix(strings.TrimPrefix(leftSeg, "─ "), " ")
 		b.WriteString(th.BoldStyle.Render(tTxt))
 		b.WriteString(bStyle.Render(" "))
 	}
 	b.WriteString(bStyle.Render(strings.Repeat("─", fill)))
 	if rightSeg != "" {
-		mTxt := strings.TrimSuffix(strings.TrimPrefix(rightSeg, " "), " ─")
 		b.WriteString(bStyle.Render(" "))
-		b.WriteString(th.MutedStyle.Render(mTxt))
+		b.WriteString(th.MutedStyle.Render(rightMeta))
 		b.WriteString(bStyle.Render(" ─"))
 	}
-	b.WriteString(bStyle.Render("╮"))
 	return b.String()
 }
 

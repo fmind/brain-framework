@@ -508,41 +508,101 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 		m, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 		m, _ = m.Update(cmd())
 
-		// Tab 1: Loops.
+		// Tab 1: Loops (default 4 clean columns; Dur and Runs/F appear when sorting by duration/failures).
 		loopsOut := m.View().Content
-		for _, want := range []string{"RUNS/F", "249/249", "184/151", "817/0", "6h38m"} {
-			if !strings.Contains(loopsOut, want) {
-				t.Fatalf("width=%d Loops missing %q:\n%s", w, want, loopsOut)
-			}
+		if !strings.Contains(stripANSI(loopsOut), "s sort") {
+			t.Fatalf("width=%d footer missing visible 's sort':\n%s", w, stripANSI(loopsOut))
 		}
-		if w >= 120 && (!strings.Contains(loopsOut, longLoop) || !strings.Contains(loopsOut, "every 6h")) {
-			t.Fatalf("width=%d Loops truncated loop/trigger:\n%s", w, loopsOut)
+		if w >= 120 && !strings.Contains(loopsOut, longLoop) {
+			t.Fatalf("width=%d Loops truncated loop %q:\n%s", w, longLoop, loopsOut)
 		}
 		assertMaxLineWidth(t, w, "Loops", loopsOut)
 
-		// Tab 2: Events.
+		// Cycle sort: urgency -> name -> recent -> duration -> failures -> urgency.
+		for range 3 {
+			m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		}
+		durOut := m.View().Content
+		for _, want := range []string{"Dur ↑", "6h38m"} {
+			if !strings.Contains(durOut, want) {
+				t.Fatalf("width=%d Loops duration sort missing %q:\n%s", w, want, durOut)
+			}
+		}
+		assertMaxLineWidth(t, w, "Loops-dur", durOut)
+
+		m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		failOut := m.View().Content
+		for _, want := range []string{"Runs/F ↑", "249/249", "184/151", "817/0"} {
+			if !strings.Contains(failOut, want) {
+				t.Fatalf("width=%d Loops failures sort missing %q:\n%s", w, want, failOut)
+			}
+		}
+		assertMaxLineWidth(t, w, "Loops-fail", failOut)
+		m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+
+		// Tab 2: Events (test sort + order + esc reset).
 		m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 		evOut := m.View().Content
 		if w >= 120 && !strings.Contains(evOut, longSrc) {
 			t.Fatalf("width=%d Events truncated source %q:\n%s", w, longSrc, evOut)
 		}
 		assertMaxLineWidth(t, w, "Events", evOut)
+		m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		evSorted := m.View().Content
+		if !strings.Contains(stripANSI(evSorted), "sort: kind ↑") || !strings.Contains(evSorted, "Kind ↑") {
+			t.Fatalf("width=%d Events kind sort missing indicator:\n%s", w, stripANSI(evSorted))
+		}
+		assertMaxLineWidth(t, w, "Events-sort", evSorted)
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+		if !strings.Contains(stripANSI(m.View().Content), "sort: kind ↓") {
+			t.Fatalf("width=%d Events order toggle failed", w)
+		}
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+		if strings.Contains(stripANSI(m.View().Content), "sort: ") {
+			t.Fatalf("width=%d Events esc did not reset sort", w)
+		}
 
-		// Tab 3: Logs.
+		// Tab 3: Logs (test duration sort dynamic Dur column + order + esc reset).
 		m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 		logOut := m.View().Content
 		if w >= 120 && !strings.Contains(logOut, longLoop) {
 			t.Fatalf("width=%d Logs truncated loop %q:\n%s", w, longLoop, logOut)
 		}
 		assertMaxLineWidth(t, w, "Logs", logOut)
+		for range 3 {
+			m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		}
+		logSorted := m.View().Content
+		if !strings.Contains(stripANSI(logSorted), "sort: duration ↑") || !strings.Contains(logSorted, "Dur ↑") || !strings.Contains(logSorted, "6h38m") {
+			t.Fatalf("width=%d Logs duration sort missing Dur/6h38m:\n%s", w, stripANSI(logSorted))
+		}
+		assertMaxLineWidth(t, w, "Logs-sort", logSorted)
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+		if strings.Contains(stripANSI(m.View().Content), "sort: ") {
+			t.Fatalf("width=%d Logs esc did not reset sort", w)
+		}
 
-		// Tab 4: Health.
+		// Tab 4: Health (test source sort + order + esc reset).
 		m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 		healthOut := m.View().Content
 		if !strings.Contains(healthOut, "12,345") {
 			t.Fatalf("width=%d Health truncated 12,345:\n%s", w, healthOut)
 		}
 		assertMaxLineWidth(t, w, "Health", healthOut)
+		m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		healthSorted := m.View().Content
+		if !strings.Contains(stripANSI(healthSorted), "Sources (53) · sort: name ↑") {
+			t.Fatalf("width=%d Health sort indicator missing:\n%s", w, stripANSI(healthSorted))
+		}
+		assertMaxLineWidth(t, w, "Health-sort", healthSorted)
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+		if !strings.Contains(stripANSI(m.View().Content), "sort: name ↓") {
+			t.Fatalf("width=%d Health order toggle failed", w)
+		}
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+		if strings.Contains(stripANSI(m.View().Content), "sort: ") {
+			t.Fatalf("width=%d Health esc did not reset sort", w)
+		}
 	}
 }
 
@@ -631,20 +691,21 @@ func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
 	if !strings.Contains(plainSplit, "history: ✓ – ↻ ✗") {
 		t.Fatalf("expected deduplicated run history sparkline '✓ – ↻ ✗':\n%s", plainSplit)
 	}
-	// State summary counts appear in Loops filter strip.
-	if !strings.Contains(plainSplit, "state: all (2)") {
-		t.Fatalf("expected state count in filter strip:\n%s", plainSplit)
+	// Filter strip stays hidden when all filters and sort are default.
+	if strings.Contains(plainSplit, "state: all") {
+		t.Fatalf("expected filter strip to be hidden by default:\n%s", plainSplit)
 	}
 
-	// 'a' toggles attention filter on and off; esc resets active filters.
+	// 'a' toggles attention filter on and off; filter strip appears only while active.
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	attnOut := stripANSI(m.View().Content)
 	if !strings.Contains(attnOut, "state: attention (1)") || strings.Contains(attnOut, "quiet-loop") {
 		t.Fatalf("expected 'a' to isolate attention loop:\n%s", attnOut)
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	if !strings.Contains(stripANSI(m.View().Content), "quiet-loop") {
-		t.Fatalf("expected second 'a' to restore all loops")
+	restoredOut := stripANSI(m.View().Content)
+	if !strings.Contains(restoredOut, "quiet-loop") || strings.Contains(restoredOut, "state: attention") || strings.Contains(restoredOut, "state: all") {
+		t.Fatalf("expected second 'a' to restore all loops and hide filter strip:\n%s", restoredOut)
 	}
 
 	// 'L' jumps from selected loop (alpha-digest) to Logs filtered to that loop.
@@ -654,8 +715,8 @@ func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
 		t.Fatalf("expected 'L' to open Logs filtered to alpha-digest:\n%s", logsOut)
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if !strings.Contains(stripANSI(m.View().Content), "loop: all") {
-		t.Fatalf("expected esc to reset Logs loop filter")
+	if strings.Contains(stripANSI(m.View().Content), "loop: ") {
+		t.Fatalf("expected esc to reset Logs loop filter and hide filter strip:\n%s", stripANSI(m.View().Content))
 	}
 
 	// Jumping with 'L' to a loop with 0 logs retains the filter instead of resetting to all.
@@ -674,19 +735,30 @@ func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
 		t.Fatalf("expected 'E' to open Events filtered to quiet-loop:\n%s", evOut)
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
-	if !strings.Contains(stripANSI(m.View().Content), "source: all") {
-		t.Fatalf("expected 'g' on Events to cycle source filter:\n%s", stripANSI(m.View().Content))
+	if strings.Contains(stripANSI(m.View().Content), "source: ") {
+		t.Fatalf("expected 'g' on Events to cycle source filter back to all and hide strip:\n%s", stripANSI(m.View().Content))
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if !strings.Contains(stripANSI(m.View().Content), "source: all") {
-		t.Fatalf("expected esc to reset Events source filter")
+	if strings.Contains(stripANSI(m.View().Content), "source: ") {
+		t.Fatalf("expected esc to reset Events source filter and hide strip:\n%s", stripANSI(m.View().Content))
 	}
 
-	// Verify exact boundary width 150 also stays strictly within width.
+	// Verify exact boundary width 150 also renders split pane cleanly within width.
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
 	m, _ = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
-	assertMaxLineWidth(t, 150, "split-150", m.View().Content)
+	split150 := m.View().Content
+	assertMaxLineWidth(t, 150, "split-150", split150)
+	hasSideBySide150 := false
+	for ln := range strings.SplitSeq(split150, "\n") {
+		if strings.Contains(ln, "alpha-digest") && strings.Contains(ln, "│") {
+			hasSideBySide150 = true
+			break
+		}
+	}
+	if !hasSideBySide150 {
+		t.Fatalf("expected side-by-side layout at 150 cols:\n%s", split150)
+	}
 }
 
 var testANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)

@@ -234,6 +234,98 @@ func FilterLogs(items []LogItem, search, loopFilter string, errorsOnly bool) []L
 	return out
 }
 
+// SortEvents returns a newly ordered copy of items according to sortKey and reverse.
+func SortEvents(items []EventItem, sortKey string, reverse bool) []EventItem {
+	out := slices.Clone(items)
+	sort.SliceStable(out, func(i, j int) bool {
+		order := compareEvents(out[i], out[j], sortKey)
+		if reverse {
+			return order > 0
+		}
+		return order < 0
+	})
+	return out
+}
+
+func compareEvents(a, b EventItem, sortKey string) int {
+	recent := cmp.Or(cmp.Compare(b.Seq, a.Seq), cmp.Compare(isoEpoch(b.Time), isoEpoch(a.Time)))
+	switch sortKey {
+	case "kind":
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), recent)
+	case "source":
+		return cmp.Or(strings.Compare(a.Source, b.Source), recent)
+	default: // "recent"
+		return recent
+	}
+}
+
+// SortLogs returns a newly ordered copy of items according to sortKey and reverse.
+func SortLogs(items []LogItem, sortKey string, reverse bool) []LogItem {
+	out := slices.Clone(items)
+	sort.SliceStable(out, func(i, j int) bool {
+		order := compareLogs(out[i], out[j], sortKey)
+		if reverse {
+			return order > 0
+		}
+		return order < 0
+	})
+	return out
+}
+
+func compareLogs(a, b LogItem, sortKey string) int {
+	recent := cmp.Compare(model.TSKey(b.Time, true), model.TSKey(a.Time, true))
+	switch sortKey {
+	case "loop":
+		return cmp.Or(strings.Compare(a.Loop, b.Loop), recent)
+	case "severity":
+		return cmp.Or(cmp.Compare(logSeverityRank(a), logSeverityRank(b)), recent)
+	case "duration":
+		return cmp.Or(cmp.Compare(logDurationSortVal(b), logDurationSortVal(a)), recent)
+	default: // "recent"
+		return recent
+	}
+}
+
+func logSeverityRank(lg LogItem) int {
+	if lg.IsError {
+		return 0
+	}
+	switch lg.Severity {
+	case "WARN":
+		return 1
+	case "INFO":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func logDurationSortVal(lg LogItem) int {
+	if !lg.HasDur {
+		return -1
+	}
+	return lg.DurationMs
+}
+
+// SortSources returns a newly ordered copy of items according to sortKey and reverse.
+func SortSources(items []SourceItem, sortKey string, reverse bool) []SourceItem {
+	out := slices.Clone(items)
+	sort.SliceStable(out, func(i, j int) bool {
+		var order int
+		switch sortKey {
+		case "name":
+			order = strings.Compare(out[i].Source, out[j].Source)
+		default: // "records"
+			order = cmp.Or(cmp.Compare(out[j].Records, out[i].Records), strings.Compare(out[i].Source, out[j].Source))
+		}
+		if reverse {
+			return order > 0
+		}
+		return order < 0
+	})
+	return out
+}
+
 // FormatCoarseDuration formats whole seconds as compact Nd / Nh / Nm / Ns.
 func FormatCoarseDuration(sec int64) string {
 	if sec < 0 {

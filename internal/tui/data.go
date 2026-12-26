@@ -28,9 +28,12 @@ const tabCount = 4
 
 // Filter and sort option slices exposed for UI cycling and tests.
 var (
-	StateFilters = []string{"all", "attention", "running", "ok", "paused", "idle", "disabled"}
-	ModeFilters  = []string{"all", "cycle", "daemon"}
-	SortKeys     = []string{"urgency", "name", "recent", "duration", "failures"}
+	StateFilters   = []string{"all", "attention", "running", "ok", "paused", "idle", "disabled"}
+	ModeFilters    = []string{"all", "cycle", "daemon"}
+	SortKeys       = []string{"urgency", "name", "recent", "duration", "failures"}
+	EventSortKeys  = []string{"recent", "kind", "source"}
+	LogSortKeys    = []string{"recent", "loop", "severity", "duration"}
+	HealthSortKeys = []string{"records", "name"}
 )
 
 var urgencyRank = map[string]int{
@@ -346,7 +349,7 @@ func buildLoopItem(r retrieve.LoopStatusRow, redactor *model.Redactor, now time.
 	errMsg := safeLine(redactor, r.Error)
 	safeLastRun := redactMap(r.LastRun, redactor)
 	lrSummary := formatLastRunSummary(safeLastRun)
-	detail := formatLoopDetail(r, rawStatus, primary, pool, errMsg, desc, lrSummary, now)
+	detail := formatLoopDetail(r, rawStatus, primary, errMsg, desc, lrSummary, now)
 	reasons := make([]string, len(r.Reasons))
 	for i, rsn := range r.Reasons {
 		reasons[i] = render.SanitizeLine(rsn)
@@ -451,7 +454,7 @@ func loopStateAndSeverity(enabled bool, rawStatus, primary string) (dispState, s
 
 func formatLoopDetail(
 	r retrieve.LoopStatusRow,
-	rawStatus, primary, pool, errMsg, desc, lrSummary string,
+	rawStatus, primary, errMsg, desc, lrSummary string,
 	now time.Time,
 ) string {
 	if !r.Enabled {
@@ -460,15 +463,11 @@ func formatLoopDetail(
 		}
 		return "disabled"
 	}
-	poolTag := ""
-	if pool != "" {
-		poolTag = "[" + pool + "] "
-	}
 	if rawStatus == "paused" {
 		if left := FormatUntil(r.PausedUntil, now); left != "" {
-			return poolTag + "paused (" + left + ")"
+			return "paused (" + left + ")"
 		}
-		return poolTag + "paused"
+		return "paused"
 	}
 	switch primary {
 	case "failed":
@@ -484,31 +483,31 @@ func formatLoopDetail(
 		if left := FormatUntil(r.BackoffUntil, now); left != "" {
 			tail = " (backoff " + left + ")"
 		}
-		return poolTag + prefix + msg + tail
+		return prefix + msg + tail
 	case "crashed":
 		if errMsg != "" {
-			return poolTag + errMsg
+			return errMsg
 		}
-		return poolTag + "crashed (lock not held)"
+		return "crashed (lock not held)"
 	case "dead_lettered":
-		return fmt.Sprintf("%s%d dead-lettered event(s)", poolTag, r.DeadLettered)
+		return fmt.Sprintf("%d dead-lettered event(s)", r.DeadLettered)
 	case "events_missed":
-		return fmt.Sprintf("%smissed %d compacted event(s)", poolTag, r.EventsMissed)
+		return fmt.Sprintf("missed %d compacted event(s)", r.EventsMissed)
 	case "degraded":
 		if n := intFromAny(r.LastRun["incomplete_missed"]); n > 0 {
-			return fmt.Sprintf("%sdegraded (%d incomplete)", poolTag, n)
+			return fmt.Sprintf("degraded (%d incomplete)", n)
 		}
-		return poolTag + "degraded run"
+		return "degraded run"
 	case "overdue":
 		if rawStatus == "deferred" && errMsg != "" {
-			return poolTag + "deferred overdue: " + errMsg
+			return "deferred overdue: " + errMsg
 		}
-		return poolTag + "overdue schedule"
+		return "overdue schedule"
 	}
 	if rawStatus == "ok" && lrSummary != "" {
-		return poolTag + lrSummary
+		return lrSummary
 	}
-	return poolTag + desc
+	return desc
 }
 
 func normalizeEvents(raw []state.Event, redactor *model.Redactor) (items []EventItem, kinds, sources []string) {

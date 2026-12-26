@@ -2,6 +2,7 @@ package tui_test
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -381,4 +382,96 @@ func TestCompactDurationAndLogKeyStabilityAndTZSort(t *testing.T) {
 	if snap2.LogItems[1].Key != oldKey {
 		t.Fatalf("LogItem.Key shifted after prepend: %q vs %q", snap2.LogItems[1].Key, oldKey)
 	}
+}
+
+func TestSortHelpersAndFmindThemeTokens(t *testing.T) {
+	t.Parallel()
+	light := tui.DefaultTheme(false)
+	dark := tui.DefaultTheme(true)
+	if light.IsDark || !dark.IsDark {
+		t.Fatalf("unexpected theme polarity: light=%v dark=%v", light.IsDark, dark.IsDark)
+	}
+	wantLight := map[string]struct {
+		got  color.Color
+		want string
+	}{
+		"primary":  {light.Primary, "#174EA6"},
+		"focus":    {light.Focus, "#4285F4"},
+		"accentBG": {light.AccentBG, "#D2E3FC"},
+		"muted":    {light.Muted, "#595D62"},
+		"border":   {light.Border, "#9AA0A6"},
+		"ok":       {light.OK, "#0D652D"},
+		"err":      {light.Err, "#A50E0E"},
+		"warn":     {light.Warn, "#934900"},
+		"run":      {light.Run, "#00636D"},
+	}
+	for name, tc := range wantLight {
+		if got := hexColor(tc.got); got != tc.want {
+			t.Fatalf("light %s = %s, want %s", name, got, tc.want)
+		}
+	}
+	if hexColor(dark.Primary) == hexColor(light.Primary) || hexColor(dark.AccentBG) == hexColor(light.AccentBG) {
+		t.Fatalf("dark theme did not adapt from light tokens")
+	}
+
+	events := []tui.EventItem{
+		{Seq: 1, Time: "2026-12-25T08:00:00Z", Kind: "records.ingested", Source: "z-src"},
+		{Seq: 2, Time: "2026-12-25T08:05:00Z", Kind: "loop.failed", Source: "a-src"},
+	}
+	if got := tui.SortEvents(events, "recent", false); got[0].Seq != 2 {
+		t.Fatalf("SortEvents recent desc = %+v", got)
+	}
+	if got := tui.SortEvents(events, "recent", true); got[0].Seq != 1 {
+		t.Fatalf("SortEvents recent asc = %+v", got)
+	}
+	if got := tui.SortEvents(events, "kind", false); got[0].Kind != "loop.failed" {
+		t.Fatalf("SortEvents kind = %+v", got)
+	}
+	if got := tui.SortEvents(events, "source", false); got[0].Source != "a-src" {
+		t.Fatalf("SortEvents source = %+v", got)
+	}
+
+	logs := []tui.LogItem{
+		{Key: "info-fast", Time: "2026-12-25T09:00:00Z", Loop: "zeta", Severity: "INFO", DurationMs: 50, HasDur: true},
+		{Key: "warn-nodur", Time: "2026-12-25T08:00:00Z", Loop: "beta", Severity: "WARN"},
+		{Key: "err-slow", Time: "2026-12-25T07:00:00Z", Loop: "alpha", Severity: "ERROR", IsError: true, DurationMs: 1200, HasDur: true},
+		{Key: "other-mid", Time: "2026-12-25T06:00:00Z", Loop: "gamma", Severity: "DEBUG", DurationMs: 300, HasDur: true},
+	}
+	if got := tui.SortLogs(logs, "recent", false); got[0].Key != "info-fast" {
+		t.Fatalf("SortLogs recent = %+v", got)
+	}
+	if got := tui.SortLogs(logs, "loop", false); got[0].Key != "err-slow" || got[3].Key != "info-fast" {
+		t.Fatalf("SortLogs loop = %+v", got)
+	}
+	if got := tui.SortLogs(logs, "severity", false); got[0].Key != "err-slow" || got[1].Key != "warn-nodur" || got[2].Key != "info-fast" || got[3].Key != "other-mid" {
+		t.Fatalf("SortLogs severity = %+v", got)
+	}
+	if got := tui.SortLogs(logs, "duration", false); got[0].Key != "err-slow" || got[3].Key != "warn-nodur" {
+		t.Fatalf("SortLogs duration = %+v", got)
+	}
+	if got := tui.SortLogs(logs, "duration", true); got[0].Key != "warn-nodur" || got[3].Key != "err-slow" {
+		t.Fatalf("SortLogs duration rev = %+v", got)
+	}
+
+	sources := []tui.SourceItem{
+		{Source: "zebra", Records: 500},
+		{Source: "alpha", Records: 10},
+	}
+	if got := tui.SortSources(sources, "records", false); got[0].Source != "zebra" {
+		t.Fatalf("SortSources records = %+v", got)
+	}
+	if got := tui.SortSources(sources, "name", false); got[0].Source != "alpha" {
+		t.Fatalf("SortSources name = %+v", got)
+	}
+	if got := tui.SortSources(sources, "name", true); got[0].Source != "zebra" {
+		t.Fatalf("SortSources name rev = %+v", got)
+	}
+}
+
+func hexColor(c color.Color) string {
+	if c == nil {
+		return ""
+	}
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("#%02X%02X%02X", r>>8, g>>8, b>>8)
 }

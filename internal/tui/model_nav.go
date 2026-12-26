@@ -113,11 +113,7 @@ func (m Model) handleNavKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.JumpEvents):
 		m.jumpToLoopEvents()
 	case key.Matches(msg, m.keys.Order):
-		if m.tab == TabLoops {
-			m.sortReverse = !m.sortReverse
-			m.recomputeFilteredItems()
-			m.syncViewportContent()
-		}
+		m.toggleSortOrder()
 	case key.Matches(msg, m.keys.Refresh):
 		cmd := m.requestLoad()
 		return m, cmd
@@ -184,24 +180,33 @@ func (m *Model) handleEscape() {
 func (m *Model) resetActiveTabFilters() bool {
 	switch m.tab {
 	case TabLoops:
-		changed := m.stateFilter != "all" || m.groupFilter != "all" || m.modeFilter != "all" || m.poolFilter != "all"
+		changed := m.stateFilter != "all" || m.groupFilter != "all" || m.modeFilter != "all" || m.poolFilter != "all" || m.sortKey != "urgency" || m.sortReverse
 		m.stateFilter = "all"
 		m.groupFilter = "all"
 		m.modeFilter = "all"
 		m.poolFilter = "all"
+		m.sortKey = "urgency"
+		m.sortReverse = false
 		return changed
 	case TabEvents:
-		changed := m.eventKind != "all" || m.eventSource != "all"
+		changed := m.eventKind != "all" || m.eventSource != "all" || m.eventSortKey != "recent" || m.eventSortReverse
 		m.eventKind = "all"
 		m.eventSource = "all"
+		m.eventSortKey = "recent"
+		m.eventSortReverse = false
 		return changed
 	case TabLogs:
-		changed := m.logLoop != "all" || m.logErrorsOnly
+		changed := m.logLoop != "all" || m.logErrorsOnly || m.logSortKey != "recent" || m.logSortReverse
 		m.logLoop = "all"
 		m.logErrorsOnly = false
+		m.logSortKey = "recent"
+		m.logSortReverse = false
 		return changed
 	case TabHealth:
-		return false
+		changed := m.healthSortKey != "records" || m.healthSortReverse
+		m.healthSortKey = "records"
+		m.healthSortReverse = false
+		return changed
 	}
 	return false
 }
@@ -367,10 +372,31 @@ func (m *Model) cycleMode() {
 }
 
 func (m *Model) cycleSort() {
-	if m.tab != TabLoops {
-		return
+	switch m.tab {
+	case TabLoops:
+		m.sortKey = cycleOption(SortKeys, m.sortKey)
+	case TabEvents:
+		m.eventSortKey = cycleOption(EventSortKeys, m.eventSortKey)
+	case TabLogs:
+		m.logSortKey = cycleOption(LogSortKeys, m.logSortKey)
+	case TabHealth:
+		m.healthSortKey = cycleOption(HealthSortKeys, m.healthSortKey)
 	}
-	m.sortKey = cycleOption(SortKeys, m.sortKey)
+	m.recomputeFilteredItems()
+	m.syncViewportContent()
+}
+
+func (m *Model) toggleSortOrder() {
+	switch m.tab {
+	case TabLoops:
+		m.sortReverse = !m.sortReverse
+	case TabEvents:
+		m.eventSortReverse = !m.eventSortReverse
+	case TabLogs:
+		m.logSortReverse = !m.logSortReverse
+	case TabHealth:
+		m.healthSortReverse = !m.healthSortReverse
+	}
 	m.recomputeFilteredItems()
 	m.syncViewportContent()
 }
@@ -393,11 +419,15 @@ func (m *Model) recomputeFilteredItems() {
 	m.loopItems = SortLoops(filtered, m.sortKey, m.sortReverse)
 	m.restoreSelection(TabLoops)
 
-	m.eventItems = FilterEvents(m.snap.EventItems, m.search[TabEvents].Value(), m.eventKind, m.eventSource)
+	evFiltered := FilterEvents(m.snap.EventItems, m.search[TabEvents].Value(), m.eventKind, m.eventSource)
+	m.eventItems = SortEvents(evFiltered, m.eventSortKey, m.eventSortReverse)
 	m.restoreSelection(TabEvents)
 
-	m.logItems = FilterLogs(m.snap.LogItems, m.search[TabLogs].Value(), m.logLoop, m.logErrorsOnly)
+	logFiltered := FilterLogs(m.snap.LogItems, m.search[TabLogs].Value(), m.logLoop, m.logErrorsOnly)
+	m.logItems = SortLogs(logFiltered, m.logSortKey, m.logSortReverse)
 	m.restoreSelection(TabLogs)
+
+	m.sourceItems = SortSources(m.snap.Sources, m.healthSortKey, m.healthSortReverse)
 }
 
 func (m Model) hasLoopNamed(name string) bool {

@@ -78,7 +78,7 @@ func defaultKeyMap() keyMap {
 
 // ShortHelp returns compact footer bindings.
 func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Tab1, k.Search, k.Attn, k.Filter, k.Sort, k.Zoom, k.Detail, k.Pause, k.Theme, k.Help, k.Quit}
+	return []key.Binding{k.Tab1, k.Search, k.Attn, k.Sort, k.Zoom, k.Help, k.Quit}
 }
 
 // FullHelp returns grouped bindings when expanded help is toggled.

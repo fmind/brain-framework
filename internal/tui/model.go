@@ -29,7 +29,7 @@ const (
 	refreshIdle         = 3 * time.Second
 	defaultWidth        = 100
 	defaultHeight       = 28
-	detailCardHeight    = 10
+	detailCardHeight    = 8
 	splitLayoutMinWidth = 150
 )
 
@@ -143,21 +143,28 @@ type Model struct {
 	detailZoomed bool
 	searchActive bool
 
-	stateFilter    string
-	groupFilter    string
-	modeFilter     string
-	poolFilter     string
-	sortKey        string
-	sortReverse    bool
-	eventKind      string
-	eventSource    string
-	logLoop        string
-	logErrorsOnly  bool
-	spinnerRunning bool
+	stateFilter       string
+	groupFilter       string
+	modeFilter        string
+	poolFilter        string
+	sortKey           string
+	sortReverse       bool
+	eventKind         string
+	eventSource       string
+	eventSortKey      string
+	eventSortReverse  bool
+	logLoop           string
+	logErrorsOnly     bool
+	logSortKey        string
+	logSortReverse    bool
+	healthSortKey     string
+	healthSortReverse bool
+	spinnerRunning    bool
 
 	loopItems   []LoopItem
 	eventItems  []EventItem
 	logItems    []LogItem
+	sourceItems []SourceItem
 	selectedKey [3]string
 	tableScroll [3]int
 	cursorIdx   [3]int
@@ -176,7 +183,8 @@ func NewModel(opts Options) Model {
 	th := DefaultTheme(isDark)
 
 	h := help.New()
-	h.Styles = help.DefaultStyles(isDark)
+	h.Styles = helpStyles(th)
+	h.SetWidth(max(1, defaultWidth-1))
 
 	sp := spinner.New(
 		spinner.WithSpinner(spinner.MiniDot),
@@ -218,28 +226,31 @@ func NewModel(opts Options) Model {
 	}
 
 	return Model{
-		opts:        opts,
-		loadCtxFn:   context.Background,
-		gate:        &loadGate{},
-		keys:        defaultKeyMap(),
-		theme:       th,
-		isDark:      isDark,
-		help:        h,
-		spinner:     sp,
-		search:      inputs,
-		detailVP:    viewport.New(viewport.WithWidth(defaultWidth-4), viewport.WithHeight(detailCardHeight-2)),
-		healthVP:    viewport.New(viewport.WithWidth(defaultWidth), viewport.WithHeight(defaultHeight-5)),
-		width:       defaultWidth,
-		height:      defaultHeight,
-		latestWatch: latest,
-		stateFilter: stateFilter,
-		groupFilter: groupFilter,
-		modeFilter:  "all",
-		poolFilter:  poolFilter,
-		sortKey:     "urgency",
-		eventKind:   "all",
-		eventSource: "all",
-		logLoop:     "all",
+		opts:          opts,
+		loadCtxFn:     context.Background,
+		gate:          &loadGate{},
+		keys:          defaultKeyMap(),
+		theme:         th,
+		isDark:        isDark,
+		help:          h,
+		spinner:       sp,
+		search:        inputs,
+		detailVP:      viewport.New(viewport.WithWidth(defaultWidth-2), viewport.WithHeight(detailCardHeight-1)),
+		healthVP:      viewport.New(viewport.WithWidth(defaultWidth), viewport.WithHeight(defaultHeight-5)),
+		width:         defaultWidth,
+		height:        defaultHeight,
+		latestWatch:   latest,
+		stateFilter:   stateFilter,
+		groupFilter:   groupFilter,
+		modeFilter:    "all",
+		poolFilter:    poolFilter,
+		sortKey:       "urgency",
+		eventKind:     "all",
+		eventSource:   "all",
+		eventSortKey:  "recent",
+		logLoop:       "all",
+		logSortKey:    "recent",
+		healthSortKey: "records",
 	}
 }
 
@@ -265,7 +276,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.help.SetWidth(msg.Width)
+		m.help.SetWidth(max(1, msg.Width-1))
 		m.resizeInputsAndViewports()
 		m.syncViewportContent()
 		return m, nil
@@ -355,7 +366,7 @@ func Run(ctx context.Context, opts Options) (ExitReason, error) {
 func (m *Model) applyTheme(isDark bool) {
 	m.isDark = isDark
 	m.theme = DefaultTheme(isDark)
-	m.help.Styles = help.DefaultStyles(isDark)
+	m.help.Styles = helpStyles(m.theme)
 	m.spinner.Style = m.theme.RunStyle
 	for i := range m.search {
 		m.search[i].SetStyles(textInputStyles(isDark, m.theme))

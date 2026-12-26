@@ -16,16 +16,7 @@ func (m Model) detailCardChrome(tab TabID) (title, rightMeta string, borderCol c
 	}
 	switch tab {
 	case TabLoops:
-		if r := m.selectedLoop(); r != nil {
-			title = fmt.Sprintf("%s · %s · %s", r.Name, r.Mode, r.DisplayState)
-			if r.Severity == "err" && !m.detailZoomed {
-				borderCol = m.theme.Err
-			} else if r.Severity == "warn" && !m.detailZoomed {
-				borderCol = m.theme.Warn
-			}
-		} else {
-			title = "loop details"
-		}
+		title, borderCol = m.loopDetailChrome(borderCol)
 	case TabEvents:
 		if ev := m.selectedEvent(); ev != nil {
 			title = fmt.Sprintf("event #%d · %s · %s", ev.Seq, ev.Kind, ev.Source)
@@ -44,17 +35,44 @@ func (m Model) detailCardChrome(tab TabID) (title, rightMeta string, borderCol c
 	case TabHealth:
 		title = "health"
 	}
+	rightMeta = m.detailRightMeta(tab)
+	return title, rightMeta, borderCol
+}
+
+func (m Model) loopDetailChrome(defaultBorder color.Color) (string, color.Color) {
+	r := m.selectedLoop()
+	if r == nil {
+		return "loop details", defaultBorder
+	}
+	title := fmt.Sprintf("%s · %s", r.Name, r.DisplayState)
+	if r.Mode == "daemon" {
+		title = fmt.Sprintf("%s · daemon · %s", r.Name, r.DisplayState)
+	}
+	if !m.detailZoomed {
+		if r.Severity == "err" {
+			return title, m.theme.Err
+		}
+		if r.Severity == "warn" {
+			return title, m.theme.Warn
+		}
+	}
+	return title, defaultBorder
+}
+
+func (m Model) detailRightMeta(tab TabID) string {
+	var metaParts []string
 	switch {
 	case m.detailZoomed:
-		rightMeta = "zoom · esc back · " + scrollMeta(m.detailVP.ScrollPercent())
+		metaParts = append(metaParts, "zoom · esc back")
 	case tab == TabLoops && !m.isSplitLayout():
-		rightMeta = "L logs · E events · enter zoom · " + scrollMeta(m.detailVP.ScrollPercent())
+		metaParts = append(metaParts, "L logs · E events")
 	case tab == TabLoops:
-		rightMeta = "L·E " + scrollMeta(m.detailVP.ScrollPercent())
-	default:
-		rightMeta = "enter zoom · [/] scroll · " + scrollMeta(m.detailVP.ScrollPercent())
+		metaParts = append(metaParts, "L · E")
 	}
-	return title, rightMeta, borderCol
+	if m.detailVP.TotalLineCount() > m.detailVP.Height() {
+		metaParts = append(metaParts, scrollMeta(m.detailVP.ScrollPercent()))
+	}
+	return strings.Join(metaParts, " · ")
 }
 
 func (m Model) padDetailViewportContent(s string, innerW int) string {
@@ -71,31 +89,8 @@ func (m Model) renderLoopDetailBody(innerW int) string {
 	if r == nil {
 		return m.theme.MutedStyle.Render("Select a loop row to inspect status, full errors, and recent logs.")
 	}
-	wrapW := max(16, innerW-2)
-	var lines []string
-	meta := []string{
-		"trigger=" + r.Trigger,
-		fmt.Sprintf("runs=%d  fail=%d", r.Runs, r.Failures),
-	}
-	if r.ConsecutiveFailures > 0 {
-		meta = append(meta, fmt.Sprintf("consec=%d", r.ConsecutiveFailures))
-	}
-	if r.Group != "" {
-		meta = append(meta, "group="+r.Group)
-	}
-	if r.Pool != "" {
-		meta = append(meta, "pool="+r.Pool)
-	}
-	if r.DurationMs > 0 {
-		meta = append(meta, "dur="+FormatMillis(r.DurationMs))
-	}
-	if r.LastSuccess != "" {
-		meta = append(meta, "ok="+FormatAge(r.LastSuccess, m.snap.LoadedAt, false))
-	}
-	if r.EventSeq > 0 {
-		meta = append(meta, fmt.Sprintf("seq=%d", r.EventSeq))
-	}
-	lines = append(lines, m.theme.MutedStyle.Render(lipgloss.Wrap(strings.Join(meta, "  ·  "), wrapW, " ")))
+	wrapW := max(16, innerW-1)
+	lines := []string{m.theme.MutedStyle.Render(lipgloss.Wrap(m.formatLoopDetailMeta(r), wrapW, " "))}
 
 	if len(r.Reasons) > 1 || (len(r.Reasons) == 1 && r.Error == "") {
 		lines = append(lines, m.theme.WarnStyle.Render("reasons: "+strings.Join(r.Reasons, ", ")))
@@ -121,9 +116,13 @@ func (m Model) renderLoopDetailBody(innerW int) string {
 	if history := m.renderRecentRunHistory(r.Name, 5); history != "" {
 		lines = append(lines, history)
 	}
-	recent := m.recentLogsForLoop(r.Name, 5)
+	logLimit := 3
+	if m.detailZoomed {
+		logLimit = 10
+	}
+	recent := m.recentLogsForLoop(r.Name, logLimit)
 	if len(recent) > 0 {
-		lines = append(lines, m.theme.BoldStyle.Render("Recent logs"))
+		lines = append(lines, m.theme.MutedStyle.Render("recent logs"))
 		for _, lg := range recent {
 			st := m.theme.MutedStyle
 			if lg.IsError {
@@ -134,6 +133,37 @@ func (m Model) renderLoopDetailBody(innerW int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) formatLoopDetailMeta(r *LoopItem) string {
+	var meta []string
+	if r.Trigger != "" {
+		meta = append(meta, r.Trigger)
+	}
+	switch {
+	case r.Failures > 0 && r.ConsecutiveFailures > 0:
+		meta = append(meta, fmt.Sprintf("%d runs (%d fail, %d consec)", r.Runs, r.Failures, r.ConsecutiveFailures))
+	case r.Failures > 0:
+		meta = append(meta, fmt.Sprintf("%d runs (%d fail)", r.Runs, r.Failures))
+	default:
+		meta = append(meta, fmt.Sprintf("%d runs", r.Runs))
+	}
+	if r.Group != "" {
+		meta = append(meta, r.Group)
+	}
+	if r.Pool != "" {
+		meta = append(meta, "pool "+r.Pool)
+	}
+	if r.DurationMs > 0 {
+		meta = append(meta, FormatMillis(r.DurationMs))
+	}
+	if r.LastSuccess != "" {
+		meta = append(meta, "ok "+FormatAge(r.LastSuccess, m.snap.LoadedAt, false))
+	}
+	if r.EventSeq > 0 {
+		meta = append(meta, fmt.Sprintf("#%d", r.EventSeq))
+	}
+	return strings.Join(meta, " · ")
 }
 
 func (m Model) renderRecentRunHistory(loopName string, limit int) string {
@@ -154,7 +184,7 @@ func (m Model) renderRecentRunHistory(loopName string, limit int) string {
 			dots[i] = m.theme.OKStyle.Bold(true).Render("✓")
 		}
 	}
-	return m.theme.MutedStyle.Render("history: ") + strings.Join(dots, " ") + m.theme.MutedStyle.Render("  (oldest → latest)")
+	return m.theme.MutedStyle.Render("history: ") + strings.Join(dots, " ")
 }
 
 func (m Model) recentRunsForLoop(loopName string, limit int) []string {
@@ -288,13 +318,13 @@ func stateLabelWithGlyph(state string) string {
 	case "failed":
 		return "✗ failed"
 	case "crashed":
-		return "☠ crashed"
+		return "✗ crashed"
 	case "dead-ltr":
 		return "⊘ dead-ltr"
 	case "missed":
-		return "⚠ missed"
+		return "▲ missed"
 	case "degraded":
-		return "⚠ degraded"
+		return "▲ degraded"
 	case "overdue":
 		return "▲ overdue"
 	case "deferred":
