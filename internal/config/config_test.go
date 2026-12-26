@@ -246,7 +246,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}

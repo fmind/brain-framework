@@ -49,7 +49,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/record.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/record.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "Unified JSON record schema enforced natively on compiled notes and ingested records in memories/*.jsonl.",

@@ -14,9 +14,9 @@ import (
 
 const (
 	// BFSchemaURL is the pinned canonical $id for bf.schema.json.
-	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json"
+	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json"
 	// RecordSchemaURL is the pinned canonical $id for record.schema.json.
-	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/record.schema.json"
+	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/record.schema.json"
 )
 
 //go:embed schemas/bf.schema.json schemas/record.schema.json

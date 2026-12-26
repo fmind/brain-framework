@@ -728,7 +728,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Brain Framework configuration and loop orchestration (bf.yaml).",

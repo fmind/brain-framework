@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json
 version: 24
 name: example
 description: Offline example brain showcasing notes, continuous loops, schemas, and evals.

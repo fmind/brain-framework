@@ -31,7 +31,7 @@ print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sy
 Declare the sensor in `bf.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/bf.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json
 version: 24
 name: my-brain
 loops:

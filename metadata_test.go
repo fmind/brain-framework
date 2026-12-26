@@ -19,7 +19,7 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 		t.Fatalf("decode plugin.json: %v", err)
 	}
 	ver, _ := doc["version"].(string)
-	if doc["name"] != "brain-framework" || ver != "41.2.0" {
+	if doc["name"] != "brain-framework" || ver != "41.3.0" {
 		t.Fatalf("unexpected plugin identity: %+v", doc)
 	}
 	if schema, _ := doc["$schema"].(string); !strings.Contains(schema, "agent-plugins.org") {

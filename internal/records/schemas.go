@@ -30,7 +30,7 @@ func CompileCoreSchema() (*jsonschema.Resolved, error) {
 			errCoreSchema = err
 			return
 		}
-		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, "https://raw.githubusercontent.com/fmind/brain-framework/v41.2.0/docs/record.schema.json")
+		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/record.schema.json")
 	})
 	return coreSchemaVal, errCoreSchema
 }
