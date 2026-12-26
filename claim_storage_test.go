@@ -83,7 +83,7 @@ views:
 loops:
   poller:
     enabled: true
-    run: ["/bin/true"]
+    run: ["true"]
 `
 		if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(cfg), 0o600); err != nil {
 			c.Fatalf("write bf.yaml: %v", err)

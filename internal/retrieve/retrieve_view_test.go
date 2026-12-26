@@ -54,13 +54,13 @@ views:
 loops:
   evloop:
     enabled: true
-    run: ["/bin/true"]
+    run: ["true"]
     when:
       - event:
           kind: note.updated
   multiloop:
     enabled: true
-    run: ["/bin/true"]
+    run: ["true"]
     when:
       - every: 10m
       - cron: "0 9 * * *"

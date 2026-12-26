@@ -43,7 +43,7 @@ views:
 loops:
   sync:
     enabled: true
-    run: ["/bin/true"]
+    run: ["true"]
     ingest:
       mode: upsert
 `

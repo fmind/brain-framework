@@ -48,7 +48,7 @@ name: specbrain
 timezone: UTC
 groups:
   workers:
-    run: ["/bin/true"]
+    run: ["true"]
     debounce: 2s
 loops:
   job:
