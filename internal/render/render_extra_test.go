@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/markdown"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/render"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/markdown"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/render"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func TestAllFormattersAndWatchStream(t *testing.T) {

@@ -5,25 +5,24 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
 )
 
-func TestConfigExtraValidationDiscoveryAndDotEnv(t *testing.T) {
+func TestConfigExtraValidationDiscoveryAndArgs(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "brain")
 	if err := os.MkdirAll(filepath.Join(dir, "concepts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "sensors"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Convention script must be executable (+x).
-	script := filepath.Join(dir, "sensors/poll.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o600); err != nil {
+	exe := filepath.Join(dir, "bin/poll")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 24
+	bfYAML := `version: 25
 name: ext
 timezone: Europe/Paris
 concurrency:
@@ -43,6 +42,7 @@ views:
       scope: [private, health]
 groups:
   g1:
+    run: [./bin/poll]
     pool: slow
     timeout: 1m
     active_hours: "08:00-20:00"
@@ -55,6 +55,7 @@ groups:
 loops:
   poll:
     group: g1
+    args: ["--flag", "{{loop}}"]
     enabled: true
     when:
       - name: hourly
@@ -74,9 +75,6 @@ loops:
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN=secret12345\n# comment\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	store, err := fsx.OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -92,19 +90,19 @@ loops:
 	if cfg.Views["v1"].AllowsSource("other") || !cfg.Views["v1"].AllowsSource("mail") {
 		t.Fatal("view source allowlist failed")
 	}
-	// Non-executable convention script must fail ResolveLoopArgv.
-	if _, err := config.ResolveLoopArgv(store, cfg.Loops["poll"]); err == nil {
-		t.Fatal("expected non-executable convention script failure")
+	argv, err := config.ResolveLoopArgv(store, cfg.Loops["poll"])
+	if err != nil || len(argv) != 3 || argv[0] != "./bin/poll" || argv[1] != "--flag" || argv[2] != "{{loop}}" {
+		t.Fatalf("expected composed group run + args argv: %v err=%v", argv, err)
 	}
-	if err := os.Chmod(script, 0o700); err != nil {
+	// Non-executable local binary must fail ValidateLoopExecutable.
+	if err := config.ValidateLoopExecutable(store, argv[0]); err == nil {
+		t.Fatal("expected non-executable binary failure")
+	}
+	if err := os.Chmod(exe, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if argv, err := config.ResolveLoopArgv(store, cfg.Loops["poll"]); err != nil || len(argv) != 1 {
-		t.Fatalf("expected executable script argv: %v err=%v", argv, err)
-	}
-	dotEnv, err := config.LoadDotEnv(store)
-	if err != nil || dotEnv["API_TOKEN"] != "secret12345" {
-		t.Fatalf("LoadDotEnv: %+v err=%v", dotEnv, err)
+	if err := config.ValidateLoopExecutable(store, argv[0]); err != nil {
+		t.Fatalf("expected executable binary to pass: %v", err)
 	}
 	disc, err := config.DiscoverBrain("", filepath.Join(dir, "concepts"), "", "")
 	if err != nil || !disc.Inside || disc.Root != dir {
@@ -112,12 +110,14 @@ loops:
 	}
 	// Reject invalid configs.
 	for _, bad := range []string{
-		"version: 24\nname: BadName\n",
-		"version: 24\nname: ok\ntimezone: Invalid/Zone\n",
-		"version: 24\nname: ok\nconcurrency: 99\n",
-		"version: 24\nname: ok\nviews:\n  v:\n    description: empty\n",
-		"version: 24\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
-		"version: 24\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
+		"version: 25\nname: BadName\n",
+		"version: 25\nname: ok\ntimezone: Invalid/Zone\n",
+		"version: 25\nname: ok\nconcurrency: 99\n",
+		"version: 25\nname: ok\nviews:\n  v:\n    description: empty\n",
+		"version: 25\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
+		"version: 25\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
+		"version: 25\nname: ok\nloops:\n  a:\n    when: 1m\n",
+		"version: 25\nname: ok\nloops:\n  a:\n    run: [\"{{brain}}/bin/x\"]\n",
 	} {
 		if _, err := config.ParseBytes([]byte(bad)); err == nil {
 			t.Fatalf("expected ParseBytes error for:\n%s", bad)

@@ -13,7 +13,7 @@ import (
 	"go.yaml.in/yaml/v4/plugin/aliasdata"
 	"go.yaml.in/yaml/v4/plugin/loaderlimits"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 const (

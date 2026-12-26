@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+fixture="${1:-${BF_BRAIN:-.}/fixtures/issues.jsonl}"
+if [ -L "$fixture" ] || [ ! -f "$fixture" ]; then
+  printf '{"level":"error","message":"missing fixture"}\n' >&2
+  exit 1
+fi
+count=$(wc -l < "$fixture" | tr -d ' ')
+cat "$fixture"
+printf '{"level":"info","message":"issues.collected","count":%s}\n' "$count" >&2

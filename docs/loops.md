@@ -1,6 +1,6 @@
 # Loops
 
-Declare plain executable scripts as **loops** in `bf.yaml` (`version: 24`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop secret allowlists and zero built-in LLMs.
+Declare plain executable programs as **loops** in `bf.yaml` (`version: 25`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop host-env allowlists and zero built-in LLMs or language assumptions.
 
 ## 1. Write your first sensor {#ingest-sensor-records}
 
@@ -31,19 +31,23 @@ print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sy
 Declare the sensor in `bf.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json
-version: 24
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json
+version: 25
 name: my-brain
+groups:
+  collector:
+    run: [./bin/my-collector]
+    env_from: [GH_TOKEN]
 loops:
   github-issues:
     description: Collect GitHub issues incrementally into memories/github-issues.jsonl.
-    run: [python3, sensors/github-issues.py, owner/repo]
-    env_from: [GH_TOKEN]
+    group: collector
+    args: [github-issues, owner/repo]
     ingest: upsert
     when: 30m
 ```
 
-Preview, run once, and inspect health from the CLI (export `GH_TOKEN` or place it in a `0600` `.env` file first):
+Preview, run once, and inspect health from the CLI (export `GH_TOKEN` in the host environment first):
 
 ```bash
 bf run github-issues --dry-run
@@ -121,8 +125,8 @@ loops:
 
 ## 4. Coordinate pools, groups, and exit codes
 
-- **Groups (`groups.<name>:`)**: Define reusable loop defaults (`run`, `debounce`, `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `network`, `home`) inherited by loops declaring `group: <name>`. Per-loop values override; cycle loops opt out of group `ingest:` with `ingest: false`. Daemons inherit `run`, `view`, `env`, `env_from`, and `home` only.
-- **Explicit script discovery**: When `run:` is omitted on both loop and group, `bf` discovers zero-argument scripts under `sensors/`, `routines/`, or `agents/` (`<dir>/<name>{,.sh,.py}`) and requires both `+x` permissions and a `#!` shebang.
+- **Groups (`groups.<name>:`)**: Define reusable loop defaults (`run`, `debounce`, `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `network`, `home`) inherited by loops declaring `group: <name>`. Per-loop values override; cycle loops opt out of group `ingest:` with `ingest: false`. Loops can append extra literal arguments to resolved `run:` with `args:`. Daemons inherit `run`, `view`, `env`, `env_from`, and `home` only.
+- **Explicit executables only**: Every loop requires an explicit `run:` (either on the loop or its group). `bf` never scans folders by name, never checks file extensions, and never inspects shebangs. `bf check --only loops` verifies POSIX executable readiness (`PATH` lookup or non-symlink owner-executable file not writable by group/others).
 - **Network grace & wake settle**: Mark loops or groups `network: true` and configure top-level `watch: {wake_settle}` so `bf watch` holds network loops while offline using its built-in TCP dial probe and resumes automatically on reconnect.
 - **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (`BF_SCHEDULE`); event triggers accept optional `cooldown:`. Exit `10` marks a cycle run `skipped` (advancing cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off without incrementing failures or dead-lettering events).
 - **Concurrency pools**: Map `concurrency:` to integer worker caps (`1..32`, e.g. `{default: 4, agents: 2}`) and assign loops with `pool:`. Event triggers always dispatch ahead of schedules (including under `bf run --due`).

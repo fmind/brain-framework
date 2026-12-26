@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 // ParseQueryClauses tokenizes user search text into phrases, prefixes, and terms.

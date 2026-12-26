@@ -4,9 +4,7 @@
       "not": {
         "enum": [
           "actions",
-          "agents",
           "bf",
-          "clients",
           "concepts",
           "evals",
           "http",
@@ -16,11 +14,8 @@
           "memories",
           "notes",
           "projects",
-          "prompts",
           "record",
-          "routines",
           "schemas",
-          "sensors",
           "urn"
         ]
       },
@@ -37,6 +32,18 @@
       "maxItems": 64,
       "minItems": 1,
       "title": "Argv",
+      "type": "array"
+    },
+    "Args": {
+      "description": "Extra literal arguments appended to resolved run: (supports {{brain}}, {{loop}}, {{state}}, {{start}}, {{end}}).",
+      "items": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Args",
       "type": "array"
     },
     "EventMatch": {
@@ -206,7 +213,7 @@
           ]
         },
         "env_from": {
-          "description": "Default host or .env variable names unioned with loop env_from:.",
+          "description": "Default host environment variable names unioned with loop env_from:.",
           "items": {
             "maxLength": 128,
             "minLength": 1,
@@ -384,7 +391,7 @@
           ]
         },
         "env_from": {
-          "description": "Host or .env variable names explicitly allowed into this loop.",
+          "description": "Host environment variable names explicitly allowed into this loop.",
           "items": {
             "maxLength": 128,
             "minLength": 1,
@@ -445,6 +452,9 @@
           "description": "Named concurrency pool declared under bf.yaml concurrency: (default: 'default').",
           "pattern": "^[a-z][a-z0-9-]{0,63}$",
           "type": "string"
+        },
+        "args": {
+          "$ref": "#/$defs/Args"
         },
         "run": {
           "$ref": "#/$defs/Argv"
@@ -728,7 +738,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Brain Framework configuration and loop orchestration (bf.yaml).",
@@ -898,7 +908,7 @@
       "type": "string"
     },
     "version": {
-      "const": 24,
+      "const": 25,
       "description": "Brain configuration format version.",
       "type": "integer"
     },

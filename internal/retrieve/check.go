@@ -10,11 +10,11 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 const (
@@ -133,7 +133,6 @@ func Check(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Check
 
 	if scopeSet["config"] {
 		auditFSState(store, issues)
-		checkDotEnv(store, issues)
 		checkDeclaredSources(cfg, validators, issues)
 	}
 	if scopeSet["loops"] {
@@ -202,19 +201,6 @@ func resolveCheckScopes(only []string) ([]string, map[string]bool, error) {
 	return out, set, nil
 }
 
-func checkDotEnv(store *fsx.Store, issues *issueCollector) {
-	if _, err := store.Root().Lstat(".env"); err != nil {
-		if fsx.IsNotExist(err) {
-			return
-		}
-		issues.err("config", ".env", ".env: "+err.Error(), "Ensure .env is a regular 0600 file owned by you.")
-		return
-	}
-	if _, err := config.LoadDotEnv(store); err != nil {
-		issues.err("config", ".env", err.Error(), "Set mode 0600 and fix invalid KEY=VALUE lines.")
-	}
-}
-
 func loadAllSchemaValidators(store *fsx.Store, out map[string]*jsonschema.Resolved, issues *issueCollector) {
 	entries, err := readDirSafe(store, "schemas")
 	if err != nil {
@@ -266,8 +252,13 @@ func checkLoops(store *fsx.Store, cfg *config.Config, validators map[string]*jso
 		if !lp.Enabled {
 			continue
 		}
-		if _, err := config.ResolveLoopArgv(store, lp); err != nil {
-			issues.err("loop", "loops."+name, err.Error(), "Add an executable #! script or set run: in bf.yaml.")
+		argv, err := config.ResolveLoopArgv(store, lp)
+		if err != nil {
+			issues.err("loop", "loops."+name, err.Error(), "Set run: on the loop or its group.")
+			continue
+		}
+		if err := config.ValidateLoopExecutable(store, argv[0]); err != nil {
+			issues.err("loop", "loops."+name, err.Error(), "Ensure run[0] exists, is owned by you, is executable, and is not group/world-writable.")
 		}
 	}
 }

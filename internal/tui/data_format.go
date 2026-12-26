@@ -13,10 +13,10 @@ import (
 
 	"golang.org/x/text/width"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/render"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/render"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) {

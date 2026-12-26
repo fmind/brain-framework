@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v41/internal/markdown"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/markdown"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 // ParsedBatch holds validated incoming records and optional incomplete metadata.

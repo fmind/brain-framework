@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 type wireConfig struct {
@@ -84,6 +84,7 @@ type wireLoop struct {
 	Mode        string            `json:"mode"`
 	Enabled     *bool             `json:"enabled"`
 	Run         []string          `json:"run"`
+	Args        []string          `json:"args"`
 	Emit        string            `json:"emit"`
 	Ingest      jsontext.Value    `json:"ingest"`
 	Pool        string            `json:"pool"`

@@ -34,13 +34,13 @@ Wait+Screen@10s /__M2__/
 Type@0ms `printf '%s\n' '---' 'type: project' 'status: active' 'created: 2026-11-12' 'updated: 2026-11-15' 'tags: [launch, web]' 'description: Launch a single-page product site.' '---' '' '# Launch site' '' '## Decision {#decision owner=product}' '' 'Ship one product page ([brief](workspace:brief)).' '' '- [ ] Draft hero copy.' > projects/launch.md && clear && printf '__M''3__\n'`
 Enter
 Wait+Screen@10s /__M3__/
-Type@0ms `printf '%s\n' '#!/usr/bin/env python3' 'import json' 'print(json.dumps({"id": "gh-42", "title": "Launch checklist", "type": "issue", "created": "2026-11-20T10:00:00Z"}))' > sensors/github-issues.py && chmod +x sensors/github-issues.py && printf '__M''4__\n'`
+Type@0ms `mkdir -p bin && printf '%s\n' '#!/bin/sh' 'printf '\''{"id":"gh-42","title":"Launch checklist","type":"issue","created":"2026-11-20T10:00:00Z"}\n'\''' > bin/github-issues && chmod +x bin/github-issues && printf '__M''4__\n'`
 Enter
 Wait+Screen@10s /__M4__/
-Type@0ms `printf '%s\n' '#!/usr/bin/env python3' 'import sys' 'sys.stderr.write("OAuth token expired\n")' 'sys.exit(1)' > sensors/gmail-sync.py && chmod +x sensors/gmail-sync.py && printf '__M''5__\n'`
+Type@0ms `printf '%s\n' '#!/bin/sh' 'printf "OAuth token expired\n" >&2' 'exit 1' > bin/gmail-sync && chmod +x bin/gmail-sync && printf '__M''5__\n'`
 Enter
 Wait+Screen@10s /__M5__/
-Type@0ms `printf '%s\n' 'version: 24' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
+Type@0ms `printf '%s\n' 'version: 25' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    run: [./bin/github-issues]' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    run: [./bin/gmail-sync]' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
 Enter
 Wait+Screen@10s /__M6__/
 Type@0ms `printf '%s\n' '{"id":"brief","title":"Website brief","type":"doc","text":"Add a pricing table before signup.","created":"2026-11-10T09:00:00Z","updated":"2026-11-20T14:00:00Z"}' > ../brief-v2.json && bf build >/dev/null && bf check >/dev/null && printf '__M''7__\n'`

@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 var (
@@ -30,7 +30,7 @@ func CompileCoreSchema() (*jsonschema.Resolved, error) {
 			errCoreSchema = err
 			return
 		}
-		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/record.schema.json")
+		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, config.RecordSchemaURL)
 	})
 	return coreSchemaVal, errCoreSchema
 }

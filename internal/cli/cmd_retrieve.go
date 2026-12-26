@@ -8,13 +8,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/render"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	"github.com/fmind/brain-framework/v41/internal/tui"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/render"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {
@@ -309,6 +309,57 @@ func (e *runtimeEnv) cmdCheck() *cli.Command {
 				err = e.writeJSON(res)
 			} else {
 				err = e.writeText(render.FormatCheck(res, e.colorProfile(cmd)))
+			}
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				return exitCodeError{code: model.ExitFail}
+			}
+			return nil
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdEval() *cli.Command {
+	return &cli.Command{
+		Name:      "eval",
+		Category:  "Retrieval",
+		Usage:     "Run deterministic in-process retrieval evaluation cases",
+		ArgsUsage: "[FILE]",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "file", Value: retrieve.DefaultEvalFile, Usage: "brain-relative YAML 1.2 cases file"},
+			&cli.BoolFlag{Name: "allow-missing-memories", Usage: "skip cases whose declared memory source file is absent"},
+			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "print passing and skipped cases alongside failures"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() > 1 {
+				return model.NewUsageError("bf eval accepts at most one FILE argument")
+			}
+			if cmd.Args().Len() == 1 && cmd.IsSet("file") {
+				return model.NewUsageError("positional FILE and --file are mutually exclusive")
+			}
+			evalFile := cmd.String("file")
+			if cmd.Args().Len() == 1 {
+				evalFile = cmd.Args().First()
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := retrieve.Eval(ctx, store, cfg, retrieve.EvalOptions{
+				File:                 evalFile,
+				AllowMissingMemories: cmd.Bool("allow-missing-memories"),
+				Version:              e.version,
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				err = e.writeJSON(res)
+			} else {
+				err = e.writeText(render.FormatEval(res, cmd.Bool("verbose"), e.colorProfile(cmd)))
 			}
 			if err != nil {
 				return err

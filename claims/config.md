@@ -2,7 +2,7 @@
 
 # Configuration
 
-Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.
+Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
@@ -17,7 +17,7 @@ Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance,
 
 ## CFG-V24-STRICT: bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields
 
-bf.yaml must be version 24 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.
+bf.yaml must be version 25 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.
 
 Steps:
 

@@ -26,13 +26,13 @@ Follow [Getting started](getting-started.md) to link a decision to evidence and 
 
 A brain keeps perception, memory, and action together inside one portable directory:
 
-- **Perceive**: Small executable scripts in `sensors/` collect records from your tools into flat JSONL files, while continuous daemons listen to live channels such as chat or webhooks.
+- **Perceive**: Your own standalone executables (binaries or scripts) collect records from your tools into flat JSONL files, while continuous daemons listen to live channels such as chat or webhooks.
 - **Remember**: Humans and agents curate Markdown notes linked to raw evidence. A read-only, disposable SQLite FTS5 cache answers queries offline in milliseconds and flags decisions whenever cited evidence changes.
 - **Act and learn**: Routines, event-driven agents, and interactive coding harnesses read that context, act through your existing CLIs or APIs, and write outcomes back to the brain.
 
 ## The 3x3 layout {#the-3x3-layout}
 
-Everything centers on one `bf.yaml` (`version: 24`) file beside three note folders and three automation folders:
+Everything centers on one `bf.yaml` (`version: 25`) file beside three note folders:
 
 ```text
 my-brain/
@@ -40,21 +40,20 @@ my-brain/
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
-├── sensors/        # Scheduled scripts collecting records from your tools
-├── routines/       # Maintenance jobs and always-on stream daemons
-└── agents/         # Event-driven or scheduled coding-harness tasks
+├── schemas/        # Optional domain JSON Schemas
+└── evals/          # Optional declarative retrieval evals (cases.yaml)
 ```
 
-Runtime and supporting folders (`memories/`, `logs/`, `.bf/`, optional `schemas/` and `evals/`) stay cleanly separated from your notes. See [Brain layout](reference.md#brain-layout) for every path and permission detail.
+Place your loop executables anywhere you prefer (for example `bin/` or on `PATH`) and declare them with `run:` (plus optional `args:` on groups). Runtime folders (`memories/`, `logs/`, `.bf/`) stay cleanly separated from your notes. See [Brain layout](reference.md#brain-layout) for every path and permission detail.
 
 ## Memory and continuous loops
 
 Memory and loops share the same folder and `bf.yaml`, and either side works on its own:
 
-| Pillar               | Goal                                                                       | Commands                                                                               |
-| :------------------- | :------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| **Memory**           | Write Markdown notes, verify links, search offline, and flag stale facts   | `init`, `build`, `query`, `read`, `review`, `check`, `status`, `schema`                |
-| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7 | `ingest`, `run`, `watch`, `pause`, `resume`, `emit`, `events`, `logs`, `state`, `view` |
+| Pillar               | Goal                                                                                     | Commands                                                                               |
+| :------------------- | :--------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| **Memory**           | Write Markdown notes, verify links, search offline, eval retrieval, and flag stale facts | `init`, `build`, `query`, `read`, `review`, `check`, `eval`, `status`, `schema`        |
+| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7               | `ingest`, `run`, `watch`, `pause`, `resume`, `emit`, `events`, `logs`, `state`, `view` |
 
 ## How it compares
 

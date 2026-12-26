@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func TestExportViewUsesViewLockAndPrunesLegacyExportLocks(t *testing.T) {
@@ -20,7 +20,7 @@ func TestExportViewUsesViewLockAndPrunesLegacyExportLocks(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "lockbrain", "Lock test.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 24\nname: lockbrain\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops: {}\n"
+	bfYAML := "version: 25\nname: lockbrain\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops: {}\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

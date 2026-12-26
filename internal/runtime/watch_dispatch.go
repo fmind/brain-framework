@@ -6,11 +6,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/schedule"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/schedule"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func initialEventCursor(store *fsx.Store, cfg *config.Config) (int, error) {

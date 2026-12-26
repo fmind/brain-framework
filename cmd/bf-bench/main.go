@@ -19,15 +19,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/index"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/render"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	bfRuntime "github.com/fmind/brain-framework/v41/internal/runtime"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/index"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/render"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	bfRuntime "github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 const benchVersion = "41.0.0"
@@ -144,7 +144,7 @@ func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig,
 }
 
 func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Config, string, []map[string]any, string, error) {
-	bfYAML := "version: 24\nname: benchmark\ntimezone: UTC\n"
+	bfYAML := "version: 25\nname: benchmark\ntimezone: UTC\n"
 	if _, err := fsx.WriteAtomic(store.Root(), "bf.yaml", []byte(bfYAML), fsx.FileModePrivate, true); err != nil {
 		return nil, "", nil, "", err
 	}
@@ -359,7 +359,7 @@ func seedLoopBench(ctx context.Context, root string, now time.Time) (*fsx.Store,
 		return nil, nil, nil, err
 	}
 	var yamlBuf strings.Builder
-	yamlBuf.WriteString("version: 24\nname: loopbench\ntimezone: UTC\nloops:\n")
+	yamlBuf.WriteString("version: 25\nname: loopbench\ntimezone: UTC\nloops:\n")
 	for i := range 100 {
 		name := fmt.Sprintf("loop-%03d", i)
 		fmt.Fprintf(&yamlBuf, "  %s:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n", name)

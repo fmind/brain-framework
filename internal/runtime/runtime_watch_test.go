@@ -12,11 +12,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
@@ -27,7 +27,7 @@ func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "watchtest", "Watch tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 24
+	bfYAML := `version: 25
 name: watchtest
 timezone: UTC
 watch:
@@ -238,4 +238,65 @@ loops:
 	if strings.Contains(string(repaired), "{corrupt") {
 		t.Fatalf("runBuildIfNeeded did not auto-repair corrupt _notes.jsonl: %s", repaired)
 	}
+}
+
+func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "starts.log")
+	daemonExe := filepath.Join(binDir, "my-daemon")
+	writeDaemon := func(tag string) {
+		body := "#!/bin/sh\necho " + tag + " >> '" + marker + "'\ntrap 'exit 0' TERM INT\nwhile :; do sleep 0.1; done\n"
+		tmp := daemonExe + ".tmp"
+		if err := os.WriteFile(tmp, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, daemonExe); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeDaemon("v1")
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 25\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		code, _ := Watch(ctx, store, cfg, WatchOptions{NoSignals: true, Version: "42.0.0"})
+		done <- code
+	}()
+
+	waitFor := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			raw, _ := os.ReadFile(marker)
+			if strings.Contains(string(raw), want) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		raw, _ := os.ReadFile(marker)
+		t.Fatalf("timed out waiting for %q in %q", want, string(raw))
+	}
+	waitFor("v1")
+	writeDaemon("v2")
+	waitFor("v2")
+	cancel()
+	<-done
 }

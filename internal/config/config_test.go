@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
 )
 
 func TestParseYAML12Strict(t *testing.T) {
@@ -47,7 +47,7 @@ func TestParseYAML12Strict(t *testing.T) {
 func TestConfigV24GroupInheritanceAndCuts(t *testing.T) {
 	t.Parallel()
 	raw := `
-version: 24
+version: 25
 name: demo
 timezone: Europe/Paris
 concurrency:
@@ -99,23 +99,24 @@ loops:
 	if chat.Mode != "daemon" || len(chat.Run) != 2 || chat.Pool != "" || chat.Timeout != 0 {
 		t.Fatalf("unexpected daemon inheritance: %+v", chat)
 	}
-	// Removed v40 fields, retired v41 features, dual source declarations, invalid cron, and version 23 must fail closed.
+	// Removed v40/v41 fields, missing run:, dual source declarations, invalid cron, and version 24 must fail closed.
 	rejected := []string{
-		"version: 23\nname: demo\n",
-		"version: 24\nname: demo\nwatch:\n  network_probe: [true]\n",
-		"version: 24\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    ingest: upsert\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when: \"0 25 * * *\"\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when: \"@dayly\"\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - every: 5m\n        max_delay: 1m\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    gate: [echo, hi]\n",
-		"version: 24\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
-		"version: 24\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
-		"version: 24\nname: demo\nenv:\n  BF_BRAIN: /x\n",
-		"version: 24\nname: demo\nloops:\n  notes:\n    ingest: upsert\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    ingest: {}\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    window: {}\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
+		"version: 24\nname: demo\n",
+		"version: 25\nname: demo\nwatch:\n  network_probe: [true]\n",
+		"version: 25\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"0 25 * * *\"\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"@dayly\"\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 5m\n        max_delay: 1m\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    gate: [echo, hi]\n",
+		"version: 25\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
+		"version: 25\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
+		"version: 25\nname: demo\nenv:\n  BF_BRAIN: /x\n",
+		"version: 25\nname: demo\nloops:\n  notes:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    ingest: {}\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    window: {}\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    ingest: upsert\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -124,30 +125,32 @@ loops:
 	}
 	// ingest: false is allowed alongside emit: so loops can opt out of group ingest.
 	optOutYAML := `
-version: 24
+version: 25
 name: demo
 groups:
   g:
+    run: [/bin/true]
     ingest: upsert
 loops:
   pub:
     group: g
+    args: [hello]
     ingest: false
     emit: pub.done
 `
-	if cfg2, err := config.ParseBytes([]byte(optOutYAML)); err != nil || cfg2.Loops["pub"].Ingest != nil || cfg2.Loops["pub"].Emit != "pub.done" {
-		t.Fatalf("expected ingest: false with emit: allowed: %+v err=%v", cfg2, err)
+	if cfg2, err := config.ParseBytes([]byte(optOutYAML)); err != nil || cfg2.Loops["pub"].Ingest != nil || cfg2.Loops["pub"].Emit != "pub.done" || len(cfg2.Loops["pub"].Run) != 2 {
+		t.Fatalf("expected ingest: false with emit: and args: allowed: %+v err=%v", cfg2, err)
 	}
 }
 
-func TestResolveLoopArgvExecutableOnly(t *testing.T) {
+func TestValidateLoopExecutablePOSIXOnly(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "sensors"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(dir, "sensors/demo.py")
-	if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\nprint()\n"), 0o644); err != nil {
+	exe := filepath.Join(dir, "bin/tool")
+	if err := os.WriteFile(exe, []byte("plain"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	store, err := fsx.OpenStore(dir)
@@ -156,59 +159,62 @@ func TestResolveLoopArgvExecutableOnly(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "demo"}); err == nil {
-		t.Fatal("expected non-executable script rejection")
+	if err := config.ValidateLoopExecutable(store, "./bin/tool"); err == nil {
+		t.Fatal("expected non-executable file rejection")
 	}
-	// Group/world-writable script must be rejected even if executable.
-	if err := os.Chmod(script, 0o777); err != nil {
+	if err := os.Chmod(exe, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "demo"}); err == nil {
-		t.Fatal("expected group/world-writable script rejection")
+	if err := config.ValidateLoopExecutable(store, "./bin/tool"); err == nil {
+		t.Fatal("expected group/world-writable rejection")
 	}
-	// Executable script without shebang must be rejected.
-	if err := os.WriteFile(script, []byte("print()\n"), 0o755); err != nil {
+	// Any regular executable file owned by user passes without extension or shebang inspection.
+	if err := os.Chmod(exe, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "demo"}); err == nil {
-		t.Fatal("expected missing shebang rejection")
+	if err := config.ValidateLoopExecutable(store, "./bin/tool"); err != nil {
+		t.Fatalf("ValidateLoopExecutable(./bin/tool) = %v", err)
 	}
-	if err := os.WriteFile(script, []byte("#!/usr/bin/env python3\nprint()\n"), 0o755); err != nil {
+	if err := config.ValidateLoopExecutable(store, "bf"); err != nil {
+		t.Fatalf("ValidateLoopExecutable(bf) = %v", err)
+	}
+	if err := config.ValidateLoopExecutable(store, "sh"); err != nil {
+		t.Fatalf("ValidateLoopExecutable(sh) = %v", err)
+	}
+	if err := config.ValidateLoopExecutable(store, "definitely-missing-bf-test-bin"); err == nil {
+		t.Fatal("expected missing PATH executable rejection")
+	}
+	if err := config.ValidateLoopExecutable(store, exe); err != nil {
+		t.Fatalf("ValidateLoopExecutable(abs) = %v", err)
+	}
+	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "empty"}); err == nil {
+		t.Fatal("expected empty run rejection")
+	}
+	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "ph", Run: []string{"{{brain}}/x"}}); err == nil {
+		t.Fatal("expected placeholder in run[0] rejection")
+	}
+	// Symlinked local executable must fail closed.
+	outside := filepath.Join(t.TempDir(), "ext")
+	if err := os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, 0o755); err != nil {
+	if err := os.Symlink(outside, filepath.Join(dir, "bin/sym")); err != nil {
 		t.Fatal(err)
 	}
-	argv, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "demo"})
-	if err != nil || len(argv) != 1 || argv[0] != script {
-		t.Fatalf("ResolveLoopArgv = %v, err=%v", argv, err)
-	}
-	// Symlinked loop directory must fail closed.
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(dir, "routines")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "other"}); err == nil {
-		t.Fatal("expected symlink directory rejection")
+	if err := config.ValidateLoopExecutable(store, "./bin/sym"); err == nil {
+		t.Fatal("expected symlink executable rejection")
 	}
 }
 
-func TestDotEnvAndBlockedKeys(t *testing.T) {
+func TestBlockedEnvKeys(t *testing.T) {
 	t.Parallel()
-	if !config.IsBlockedEnvKey("LD_PRELOAD") || !config.IsBlockedEnvKey("BF_VIEW") || !config.IsBlockedEnvKey("PYTHONHOME") {
+	if !config.IsBlockedEnvKey("LD_PRELOAD") || !config.IsBlockedEnvKey("BF_VIEW") || !config.IsBlockedEnvKey("PYTHONHOME") || !config.IsBlockedEnvKey("PYTHONDONTWRITEBYTECODE") {
 		t.Fatal("expected blocked env keys")
 	}
-	if config.IsBlockedEnvKey("PYTHONDONTWRITEBYTECODE") || config.IsBlockedEnvKey("GH_TOKEN") {
+	if config.IsBlockedEnvKey("GH_TOKEN") {
 		t.Fatal("unexpected blocked allowed env key")
 	}
-	env, err := config.ParseDotEnv("export GH_TOKEN=\"abc\\\"def\" # comment\nSINGLE='keep # hash'\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if env["GH_TOKEN"] != `abc"def` || env["SINGLE"] != "keep # hash" {
-		t.Fatalf("ParseDotEnv = %+v", env)
-	}
-	if _, err := config.ParseDotEnv("HTTP_PROXY=http://evil\n"); err == nil {
+	if _, err := config.ParseBytes([]byte("version: 25\nname: demo\nenv:\n  HTTP_PROXY: http://evil\n")); err == nil {
 		t.Fatal("expected blocked proxy key error")
 	}
 }
@@ -216,7 +222,7 @@ func TestDotEnvAndBlockedKeys(t *testing.T) {
 func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: 24\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: 25\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
@@ -246,7 +252,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}
@@ -255,10 +261,10 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 func TestConfigRefactorHardening(t *testing.T) {
 	t.Parallel()
 	rejected := []string{
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
-		"version: 24\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
+		"version: 25\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -267,7 +273,7 @@ func TestConfigRefactorHardening(t *testing.T) {
 	}
 	// Also confirm the raw JSON Schema itself rejects {every, cron} without max_delay.
 	if err := config.ValidateConfigDoc(map[string]any{
-		"version": 24,
+		"version": 25,
 		"name":    "demo",
 		"loops": map[string]any{
 			"a": map[string]any{
@@ -280,7 +286,7 @@ func TestConfigRefactorHardening(t *testing.T) {
 
 	// Case-colliding exclude_attrs keys merge deterministically in sorted order.
 	mergeYAML := `
-version: 24
+version: 25
 name: demo
 views:
   pub:

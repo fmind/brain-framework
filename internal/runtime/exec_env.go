@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 const maxChangedRefsBytes = 64 << 10
@@ -29,8 +29,8 @@ var hostEnvAllowExact = map[string]bool{
 
 var hostEnvAllowPrefixes = []string{"LC_", "XDG_"}
 
-// BuildLoopEnv constructs the 5-tier isolated subprocess environment:
-// BF_* > .env > host env_from > loop.env > group.env > brain.env > allowlist.
+// BuildLoopEnv constructs the isolated subprocess environment:
+// BF_* > host env_from > loop.env > group.env > brain.env > allowlist.
 // Omits retired BF_EVENT and BF_BRAIN_NAME env vars; events arrive on stdin JSONL.
 func BuildLoopEnv(
 	store *fsx.Store,
@@ -62,9 +62,7 @@ func BuildLoopEnv(
 	}
 	applyEnvLayer(loop.Env)
 
-	if err := applyEnvFrom(store, cfg, loop, envMap, &secrets); err != nil {
-		return nil, nil, err
-	}
+	applyEnvFrom(loop, envMap, &secrets)
 
 	loopStateDir := store.Abs(state.LoopDirRel(loop.Name))
 	if err := fsx.EnsureDir(store.Root(), state.LoopDirRel(loop.Name), true); err != nil {
@@ -90,15 +88,7 @@ func BuildLoopEnv(
 	return env, model.NormalizeSecrets(secrets), nil
 }
 
-func applyEnvFrom(store *fsx.Store, cfg *config.Config, loop config.LoopSpec, envMap map[string]string, secrets *[]string) error {
-	dotEnv := cfg.DotEnv
-	if dotEnv == nil {
-		var derr error
-		dotEnv, derr = config.LoadDotEnv(store)
-		if derr != nil {
-			return derr
-		}
-	}
+func applyEnvFrom(loop config.LoopSpec, envMap map[string]string, secrets *[]string) {
 	for _, key := range loop.EnvFrom {
 		if config.IsBlockedEnvKey(key) {
 			continue
@@ -109,14 +99,7 @@ func applyEnvFrom(store *fsx.Store, cfg *config.Config, loop config.LoopSpec, en
 				*secrets = append(*secrets, val)
 			}
 		}
-		if val, ok := dotEnv[key]; ok {
-			envMap[key] = val
-			if len(val) >= 8 {
-				*secrets = append(*secrets, val)
-			}
-		}
 	}
-	return nil
 }
 
 func applyIsolatedHome(store *fsx.Store, envMap map[string]string, homeRel string) error {

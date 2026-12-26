@@ -2,10 +2,7 @@
 # Docs: https://golangci-lint.run/docs/configuration/file/
 version: "2"
 run:
-  tests: true
   timeout: 10m
-  issues-exit-code: 1
-  relative-path-mode: cfg
   allow-parallel-runners: true
 formatters:
   enable:
@@ -24,7 +21,6 @@ formatters:
         clothe-returns: true
         balance-calls: true
 linters:
-  default: standard
   enable:
     - asasalint
     - asciicheck
@@ -33,6 +29,7 @@ linters:
     - canonicalheader
     - containedctx
     - contextcheck
+    - depguard
     - dogsled
     - dupl
     - dupword
@@ -107,14 +104,18 @@ linters:
           - gosec
           - nestif
   settings:
-    dupl:
-      threshold: 150
+    depguard:
+      rules:
+        stdlib-modern:
+          deny:
+            - pkg: encoding/json$
+              desc: "Use encoding/json/v2 (and encoding/json/jsontext) instead of legacy encoding/json."
+            - pkg: math/rand$
+              desc: "Use math/rand/v2 (or crypto/rand for security) instead of legacy math/rand."
+            - pkg: io/ioutil$
+              desc: "Use os and io instead of deprecated io/ioutil."
     errcheck:
       check-type-assertions: true
-      # Allow explicit blank discards like `_, _ = fmt.Fprintf(...)` and `_ = f.Close()`.
-      check-blank: false
-    errorlint:
-      errorf: true
     exhaustive:
       default-signifies-exhaustive: true
       ignore-types:
@@ -128,9 +129,6 @@ linters:
         - pattern: ^log\.(Print|Fatal|Panic)(f|ln)?$
           pkg: ^log$
           msg: "Use log/slog instead of the legacy global log package."
-        - pattern: ^rand\.
-          pkg: ^math/rand$
-          msg: "Use math/rand/v2 (or crypto/rand for security) instead of legacy math/rand."
     gocognit:
       min-complexity: 25
     gocritic:
@@ -147,7 +145,6 @@ linters:
         - regexpSimplify
         - unnamedResult
     godoclint:
-      default: basic
       enable:
         - no-unused-link
     gomoddirectives:
@@ -179,10 +176,7 @@ linters:
       mode: restricted
     nakedret:
       max-func-lines: 0
-    nestif:
-      min-complexity: 5
     nolintlint:
-      allow-unused: false
       require-explanation: true
       require-specific: true
     recvcheck:

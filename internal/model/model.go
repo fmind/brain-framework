@@ -13,7 +13,7 @@ import (
 
 const (
 	// FormatVersion is the current bf.yaml format version.
-	FormatVersion = 24
+	FormatVersion = 25
 	// IndexSchemaVersion is the current disposable SQLite FTS5 cache version.
 	IndexSchemaVersion = 7
 	// NotesFile is the canonical compiled notes JSONL file relative to the brain root.
@@ -27,8 +27,6 @@ const (
 	MaxNote = 4 << 20
 	// MaxSchema bounds bf.yaml and user schema JSON files.
 	MaxSchema = 1 << 20
-	// MaxEnv bounds .env files.
-	MaxEnv = 64 << 10
 	// MaxFiles bounds entries scanned in a single directory.
 	MaxFiles = 100_000
 	// MaxTotalFiles bounds total records scanned across a brain.
@@ -80,11 +78,6 @@ var ReservedSources = map[string]bool{
 	"logs":     true,
 	"schemas":  true,
 	"evals":    true,
-	"sensors":  true,
-	"routines": true,
-	"agents":   true,
-	"clients":  true,
-	"prompts":  true,
 	"http":     true,
 	"https":    true,
 	"mailto":   true,

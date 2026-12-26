@@ -3,17 +3,10 @@ package config
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
-
-var allowedEnvExceptions = map[string]bool{
-	"PYTHONDONTWRITEBYTECODE": true,
-}
 
 var blockedEnvExact = map[string]bool{
 	"LC_ALL":                           true,
@@ -88,19 +81,9 @@ var blockedEnvPrefixes = []string{
 	"PIP_",
 }
 
-var (
-	exportPrefixRe = regexp.MustCompile(`^export[ \t]+`)
-	singleQuoteRe  = regexp.MustCompile(`^'([^']*)'(?:[ \t]+#.*)?$`)
-	doubleQuoteRe  = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$`)
-	doubleEscapeRe = regexp.MustCompile(`\\(["\\])`)
-)
-
 // IsBlockedEnvKey reports whether key is reserved or can hijack loaders,
 // TLS/proxies, interpreters, or shells inside child loops.
 func IsBlockedEnvKey(key string) bool {
-	if allowedEnvExceptions[key] {
-		return false
-	}
 	up := strings.ToUpper(key)
 	if blockedEnvExact[up] {
 		return true
@@ -127,77 +110,6 @@ func checkEnvKey(key, label string, allowlist bool) error {
 		return model.NewRuntimeError("blocked_env_key", fmt.Sprintf("%s: cannot %s reserved or protected %s %q", label, verb, noun, key), nil)
 	}
 	return nil
-}
-
-// LoadDotEnv loads an optional 0600 UTF-8 .env file from brain root without
-// shell or variable interpolation.
-func LoadDotEnv(store *fsx.Store) (map[string]string, error) {
-	raw, err := fsx.ReadRegular(store.Root(), ".env", model.MaxEnv, true)
-	if err != nil {
-		if fsx.IsNotExist(err) {
-			return map[string]string{}, nil
-		}
-		return nil, model.NewRuntimeError("dotenv_error", ".env: "+err.Error(), err)
-	}
-	if !utf8.Valid(raw) {
-		return nil, model.NewRuntimeError("dotenv_error", ".env: file is not valid UTF-8", nil)
-	}
-	return ParseDotEnv(string(raw))
-}
-
-// ParseDotEnv parses raw .env content strictly.
-func ParseDotEnv(raw string) (map[string]string, error) {
-	norm := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	out := make(map[string]string)
-	for i, rawLine := range strings.Split(norm, "\n") {
-		lineNum := i + 1
-		line := exportPrefixRe.ReplaceAllString(strings.TrimSpace(rawLine), "")
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, rhs, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, model.NewRuntimeError("dotenv_error", fmt.Sprintf(".env:%d: invalid environment assignment", lineNum), nil)
-		}
-		key = strings.TrimSpace(key)
-		rhs = strings.TrimSpace(rhs)
-		if err := checkEnvKey(key, fmt.Sprintf(".env:%d (%s)", lineNum, key), false); err != nil {
-			return nil, err
-		}
-		val, err := parseDotEnvValue(rhs, key, lineNum)
-		if err != nil {
-			return nil, err
-		}
-		if model.HasUnsafeTextControl(val) {
-			return nil, model.NewRuntimeError("dotenv_error", fmt.Sprintf(".env:%d: %s contains unsafe control characters", lineNum, key), nil)
-		}
-		out[key] = val
-	}
-	return out, nil
-}
-
-func parseDotEnvValue(rhs, key string, lineNum int) (string, error) {
-	if strings.HasPrefix(rhs, "'") {
-		m := singleQuoteRe.FindStringSubmatch(rhs)
-		if m == nil {
-			return "", model.NewRuntimeError("dotenv_error", fmt.Sprintf(".env:%d: unclosed quote in %s", lineNum, key), nil)
-		}
-		return m[1], nil
-	}
-	if strings.HasPrefix(rhs, `"`) {
-		m := doubleQuoteRe.FindStringSubmatch(rhs)
-		if m == nil {
-			return "", model.NewRuntimeError("dotenv_error", fmt.Sprintf(".env:%d: unclosed quote in %s", lineNum, key), nil)
-		}
-		return doubleEscapeRe.ReplaceAllString(m[1], "$1"), nil
-	}
-	if idx := strings.Index(rhs, " #"); idx >= 0 {
-		rhs = strings.TrimSpace(rhs[:idx])
-	}
-	if idx := strings.Index(rhs, "\t#"); idx >= 0 {
-		rhs = strings.TrimSpace(rhs[:idx])
-	}
-	return rhs, nil
 }
 
 // ExpandHome expands a leading "~" or "~/". Explicit "~user" prefixes are rejected.

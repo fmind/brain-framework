@@ -4,8 +4,8 @@ Brain Framework enforces **fail-closed trust boundaries** across storage, retrie
 
 ## 1. Secret isolation and log redaction {#privacy-and-security-boundaries}
 
-- **No built-in LLMs or shell injection**: `bf` never calls model APIs directly and launches every loop with literal `argv` arrays inside an isolated process group (`Setpgid`). When `run:` is omitted, the discovered script must carry both the executable bit (`+x`) and a valid `#!` shebang.
-- **Per-loop secret allowlists**: Loops start with a minimal environment and receive host or `.env` (`0600`) secrets only when listed in that loop's `env_from:` (plus `groups.<group>.env_from:` when the loop declares `group: <group>`). Loader, proxy, TLS, git, and `BF_*` override variables are blocked outright.
+- **No built-in LLMs or shell injection**: `bf` never calls model APIs directly and launches every loop with literal `argv` arrays (`run:` plus optional `args:`) inside an isolated process group (`Setpgid`). `bf` never scans folders by name, checks file extensions, or inspects shebangs.
+- **Per-loop host-env allowlists**: Loops start with a minimal environment and receive host environment variables only when listed in that loop's `env_from:` (plus `groups.<group>.env_from:` when the loop declares `group: <group>`). Loader, proxy, TLS, git, and `BF_*` override variables are blocked outright.
 - **Automatic log redaction**: Forwarded secrets, inline PEM key blocks, and common credential patterns are redacted from bounded `stderr` streams before writing to `logs/<loop>.jsonl`.
 
 See [Security and runtime rules](reference.md#security-and-runtime-rules) for the full environment precedence order and blocked variable lists.
@@ -18,7 +18,7 @@ See [Security and runtime rules](reference.md#security-and-runtime-rules) for th
 - **Live read-only views (`--view` / `BF_VIEW`)**: Confine `bf query`, `bf read`, `bf review`, and `bf status` to allowlisted `notes:` and `sources:` in `bf.yaml`, block cross-brain reads, reject conflicting `--view`/`--brain` overrides when `BF_VIEW` is active, and fail closed on write and admin commands. Views declaring `exclude_attrs` are rejected for live `--view`/`BF_VIEW` and `loops.<name>.view`/`groups.<name>.view`.
 - **Attribute-scrubbed exports (`bf view export`)**: Stage `views.<NAME>` (including `exclude_attrs`) in a sibling `0700` directory via `os.Root` + `O_NOFOLLOW`, scrub notes via the `goldmark` CommonMark AST, fail closed on corrupt JSONL or index warnings, and swap atomically with rollback.
 - **Isolated loop home (`home: isolated`)**: Loops or groups declaring `home: isolated` receive a private `0700` `.bf/state/<loop>/home/` tree with `HOME` and `XDG_*` repointed inside it and `XDG_RUNTIME_DIR` stripped.
-- **Git hygiene**: Track notes, `bf.yaml`, `schemas/`, loops, and `evals/` in Git while keeping generated `memories/`, private `logs/`, `actions/*/**/{inputs,outputs}`, `.env`, and `.bf/` local and gitignored.
+- **Git hygiene**: Track notes, `bf.yaml`, `schemas/`, executables, and `evals/` in Git while keeping generated `memories/`, private `logs/`, `actions/*/**/{inputs,outputs}`, and `.bf/` local and gitignored.
 
 ## 3. Treat retrieved content as evidence
 
@@ -30,7 +30,7 @@ Bounded reads and atomic writes protect your brain against malformed inputs, run
 
 | Resource                          | Limit                                                                                                |
 | :-------------------------------- | :--------------------------------------------------------------------------------------------------- |
-| `bf.yaml` / `schemas/*.json`      | `1 MiB` (`.env`: `64 KiB`)                                                                           |
+| `bf.yaml` / `schemas/*.json`      | `1 MiB`                                                                                              |
 | Markdown note / `bf ingest` batch | `4 MiB` note / `16 MiB` batch                                                                        |
 | Single JSONL file                 | `256 MiB` hard cap (`<= 20k` records / `64 MiB` sweet spot; partition by year with `ingest.schema:`) |
 | Tree scan                         | `100,000` entries per source, `1,000,000` total records, `64` directory levels                       |

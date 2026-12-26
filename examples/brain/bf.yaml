@@ -1,5 +1,5 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json
-version: 24
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json
+version: 25
 name: example
 description: Offline example brain showcasing notes, continuous loops, schemas, and evals.
 timezone: UTC
@@ -8,21 +8,29 @@ concurrency:
   agents: 2
 env:
   EXAMPLE_MODE: local
+groups:
+  local:
+    run: [./bin/issues]
 loops:
   issues:
-    description: Snapshot fictional issue tracker records from fixtures/issues.json.
+    description: Snapshot fictional issue tracker records from fixtures/issues.jsonl.
+    group: local
+    args: [fixtures/issues.jsonl]
     when: 1h
     ingest: snapshot
   digest:
-    description: Summarize compiled notes, memories, and open tasks into memories/digest.jsonl.
+    description: Summarize compiled notes and memories into memories/digest.jsonl.
+    run: [./bin/digest]
     when: "0 8 * * 1"
     ingest: snapshot
   inbox:
     description: Passive offline daemon forwarding JSONL lines appended to its state inbox file as loop.message events.
+    run: [./bin/inbox]
     mode: daemon
     emit: loop.message
   triage:
     description: Run hourly checks and react to loop.message events using prompts/triage.md, emitting triage.done.
+    run: [./bin/triage]
     pool: agents
     timeout: 5m
     when:

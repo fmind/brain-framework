@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/index"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/index"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
 )
 
 func TestRetrieveCheckErrorsBrokenLinksAndExportGuards(t *testing.T) {

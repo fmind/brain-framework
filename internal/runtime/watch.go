@@ -15,11 +15,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 const (
@@ -91,9 +91,11 @@ type watcherEngine struct {
 	configDirty   bool
 	buildDirty    bool
 	stateDirty    bool
+	daemonDirty   bool
 	daemons       *DaemonSupervisor
 	fsWatcher     *fsnotify.Watcher
 	watchedDirs   map[string]bool
+	daemonBinDirs map[string]bool
 }
 
 type poolSem struct {
@@ -171,21 +173,22 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 		return model.ExitFail, err
 	}
 	eng := &watcherEngine{
-		store:       store,
-		version:     opts.Version,
-		bus:         bus,
-		onSnap:      opts.OnSnapshot,
-		netProbe:    probeFn,
-		cfg:         cfg,
-		pools:       makePools(cfg),
-		active:      map[string]bool{},
-		pending:     map[string]*PendingEventState{},
-		loopStates:  map[string]*state.LoopState{},
-		runHistory:  map[string][]time.Time{},
-		cursorSeq:   initCursor,
-		online:      true,
-		fsWatcher:   fsw,
-		watchedDirs: map[string]bool{},
+		store:         store,
+		version:       opts.Version,
+		bus:           bus,
+		onSnap:        opts.OnSnapshot,
+		netProbe:      probeFn,
+		cfg:           cfg,
+		pools:         makePools(cfg),
+		active:        map[string]bool{},
+		pending:       map[string]*PendingEventState{},
+		loopStates:    map[string]*state.LoopState{},
+		runHistory:    map[string][]time.Time{},
+		cursorSeq:     initCursor,
+		online:        true,
+		fsWatcher:     fsw,
+		watchedDirs:   map[string]bool{},
+		daemonBinDirs: map[string]bool{},
 	}
 	eng.daemons = NewDaemonSupervisor(store, bus, func(name, status string) {
 		eng.invalidateState(name)
@@ -331,7 +334,7 @@ func (e *watcherEngine) handleFSEvent(ev fsnotify.Event, resetDebounce func()) {
 		}
 	}
 	switch {
-	case rel == "bf.yaml" || rel == ".env":
+	case rel == "bf.yaml":
 		e.mu.Lock()
 		e.configDirty = true
 		e.mu.Unlock()
@@ -350,6 +353,17 @@ func (e *watcherEngine) handleFSEvent(ev fsnotify.Event, resetDebounce func()) {
 		resetDebounce()
 	case rel == state.EventsRel:
 		resetDebounce()
+	default:
+		evDir := filepath.Clean(filepath.Dir(ev.Name))
+		e.mu.Lock()
+		isBinDir := e.daemonBinDirs[evDir]
+		if isBinDir {
+			e.daemonDirty = true
+		}
+		e.mu.Unlock()
+		if isBinDir {
+			resetDebounce()
+		}
 	}
 }
 
@@ -358,15 +372,17 @@ func (e *watcherEngine) handleDebouncedFS(ctx context.Context, now time.Time) {
 	cfgDirty := e.configDirty
 	bldDirty := e.buildDirty
 	stDirty := e.stateDirty
+	dmDirty := e.daemonDirty
 	e.configDirty = false
 	e.buildDirty = false
 	e.stateDirty = false
+	e.daemonDirty = false
 	cfg := e.cfg
 	e.mu.Unlock()
 
 	if cfgDirty {
 		e.reloadConfigAndReconcile(ctx, now)
-	} else if stDirty {
+	} else if stDirty || dmDirty {
 		e.daemons.Reconcile(ctx, cfg, now)
 	}
 	if bldDirty {
@@ -403,6 +419,13 @@ func (e *watcherEngine) registerWatches() {
 			return nil
 		})
 	}
+	binDirs := e.collectDaemonBinDirs()
+	for dir := range binDirs {
+		candidates = append(candidates, dir)
+	}
+	e.mu.Lock()
+	e.daemonBinDirs = binDirs
+	e.mu.Unlock()
 	for _, dir := range candidates {
 		e.addWatchDir(dir)
 	}
@@ -418,6 +441,36 @@ func (e *watcherEngine) registerWatches() {
 		delete(e.watchedDirs, dir)
 	}
 	e.mu.Unlock()
+}
+
+func (e *watcherEngine) collectDaemonBinDirs() map[string]bool {
+	e.mu.Lock()
+	cfg := e.cfg
+	e.mu.Unlock()
+	dirs := map[string]bool{}
+	if cfg == nil {
+		return dirs
+	}
+	root := filepath.Clean(e.store.RootPath())
+	for _, lp := range cfg.Loops {
+		if !lp.Enabled || lp.Mode != "daemon" || len(lp.Run) == 0 {
+			continue
+		}
+		exe := lp.Run[0]
+		if !strings.Contains(exe, "/") || filepath.IsAbs(exe) {
+			continue
+		}
+		cand := filepath.Clean(filepath.Join(root, exe))
+		rel, err := filepath.Rel(root, cand)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		parent := filepath.Dir(cand)
+		if parent != root {
+			dirs[parent] = true
+		}
+	}
+	return dirs
 }
 
 func (e *watcherEngine) addWatchDir(dir string) {
@@ -449,6 +502,7 @@ func (e *watcherEngine) reloadConfigAndReconcile(ctx context.Context, now time.T
 	e.cfgErr = ""
 	e.pools = mergePools(e.pools, newCfg)
 	e.mu.Unlock()
+	e.registerWatches()
 	e.daemons.Reconcile(ctx, newCfg, now)
 }
 

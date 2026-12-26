@@ -6,7 +6,7 @@
 .cache/
 .env*
 !.env.example
-bin/
+/bin/
 coverage.out
 dist/
 tmp/

@@ -5,10 +5,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/index"
-	"github.com/fmind/brain-framework/v41/internal/markdown"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/index"
+	"github.com/fmind/brain-framework/v42/internal/markdown"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes int, extra []string) QueryItem {

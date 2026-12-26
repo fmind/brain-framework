@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/render"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/render"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 // TabID identifies the active cockpit tab.

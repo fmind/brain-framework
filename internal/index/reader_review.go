@@ -3,7 +3,7 @@ package index
 import (
 	"context"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 // LoadReviewGraph loads all records, aliases, links, and note tasks directly from SQLite v7.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
 )
 
 func TestFSXJSONLLogHealCompactLocksAndSwap(t *testing.T) {

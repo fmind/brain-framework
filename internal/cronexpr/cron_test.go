@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/cronexpr"
+	"github.com/fmind/brain-framework/v42/internal/cronexpr"
 )
 
 func TestCronParseAndValidation(t *testing.T) {

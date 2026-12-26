@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/markdown"
+	"github.com/fmind/brain-framework/v42/internal/markdown"
 )
 
 func TestCompileNoteAndGuards(t *testing.T) {

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
 )
 
 func TestQuerySnippetUsesPlainSectionTextWithoutRawMarkdownLinks(t *testing.T) {

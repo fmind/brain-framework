@@ -18,10 +18,10 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/markdown"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/markdown"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 const (

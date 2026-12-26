@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/fmind/brain-framework/v41/internal/cli"
+	"github.com/fmind/brain-framework/v42/internal/cli"
 )
 
 const fallbackVersion = "dev"

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/runtime"
 )
 
 // FormatWatchSnapshot renders one headless watch snapshot line for text or jsonl output.

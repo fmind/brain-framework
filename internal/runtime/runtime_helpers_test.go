@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
 	if err := os.WriteFile(emitter, []byte(emitterSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 24
+	bfYAML := `version: 25
 name: rtx
 timezone: UTC
 groups:
@@ -143,10 +143,10 @@ loops:
 	}
 }
 
-func TestRuntimeDotEnvScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T) {
+func TestRuntimeEnvFromScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "rtsec", "Runtime security.", "41.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "rtsec", "Runtime security.", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "check.sh")
@@ -154,7 +154,7 @@ func TestRuntimeDotEnvScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T)
 	if err := os.WriteFile(script, []byte(scriptSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 24
+	bfYAML := `version: 25
 name: rtsec
 timezone: UTC
 loops:
@@ -169,10 +169,8 @@ loops:
 	}
 	allowedVal := "val_" + "allowed_9999"
 	unlistedVal := "val_" + "unlisted_9999"
-	dotEnv := "ALLOWED_KEY=" + allowedVal + "\nUNLISTED_KEY=" + unlistedVal + "\n"
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotEnv), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("ALLOWED_KEY", allowedVal)
+	t.Setenv("UNLISTED_KEY", unlistedVal)
 	t.Setenv("XDG_RUNTIME_DIR", "/tmp/should-be-stripped")
 	t.Setenv("TMPDIR", "/tmp/should-be-replaced")
 
@@ -192,10 +190,10 @@ loops:
 	}
 	envJoined := strings.Join(env, "\n")
 	if !strings.Contains(envJoined, "ALLOWED_KEY="+allowedVal) {
-		t.Fatalf("missing allowlisted .env key")
+		t.Fatalf("missing allowlisted host env key")
 	}
 	if strings.Contains(envJoined, "UNLISTED_KEY=") {
-		t.Fatalf("unlisted .env key leaked into env")
+		t.Fatalf("unlisted host env key leaked into env")
 	}
 	homeDir := store.Abs(state.LoopDirRel("sec") + "/home")
 	for _, want := range []string{
@@ -218,7 +216,7 @@ loops:
 	res := runtime.ExecuteLoop(ctx, store, cfg, lp, runtime.ExecOptions{
 		Trigger: "event",
 		Events:  []state.Event{{Seq: 7, Kind: "ev.test", Source: "cli", Data: map[string]any{"n": int64(42)}}},
-		Version: "41.0.0",
+		Version: "42.0.0",
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteLoop failed: %+v", res)
@@ -231,25 +229,6 @@ loops:
 	}
 	if stdinVal, _ := res.Summary["stdin"].(string); !strings.Contains(stdinVal, `"ev.test"`) {
 		t.Fatalf("event JSONL not piped on stdin: %+v", res.Summary)
-	}
-
-	// Insecure .env (0644) and malformed .env fail closed when BuildLoopEnv reloads DotEnv.
-	cfgReload := *cfg
-	cfgReload.DotEnv = nil
-	if err := os.Chmod(filepath.Join(dir, ".env"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := runtime.BuildLoopEnv(store, &cfgReload, lp, "r2", "manual", "", "", nil, nil); err == nil {
-		t.Fatal("expected insecure 0644 .env to fail closed")
-	}
-	if err := os.Chmod(filepath.Join(dir, ".env"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("INVALID LINE\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := runtime.BuildLoopEnv(store, &cfgReload, lp, "r3", "manual", "", "", nil, nil); err == nil {
-		t.Fatal("expected malformed .env to fail closed")
 	}
 
 	// Verify BF_EVENT and BF_BRAIN_NAME are retired.

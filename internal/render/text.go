@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/records"
-	"github.com/fmind/brain-framework/v41/internal/retrieve"
-	"github.com/fmind/brain-framework/v41/internal/runtime"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 // FormatBuild renders bf build summary text.
@@ -171,6 +171,40 @@ func FormatCheck(res retrieve.CheckResult, p ColorProfile) string {
 	writeCheckIssues(&b, "error", res.Errors)
 	writeCheckIssues(&b, "warn", res.Warnings)
 	writeCheckIssues(&b, "advisory", res.Advisories)
+	return b.String()
+}
+
+// FormatEval renders bf eval summary and per-case outcomes.
+func FormatEval(res retrieve.EvalResult, verbose bool, p ColorProfile) string {
+	var b strings.Builder
+	tag := Colorize(p, "32", "ok")
+	if !res.OK {
+		tag = Colorize(p, "31", "failed")
+	}
+	fmt.Fprintf(&b, "eval %s: passed=%d failed=%d skipped=%d total=%d mrr=%.4f file=%s\n",
+		tag, res.Passed, res.Failed, res.Skipped, res.Total, res.MRR, SanitizeLine(res.File))
+	for _, c := range res.Cases {
+		if c.OK && !verbose {
+			continue
+		}
+		label := "PASS"
+		color := "32"
+		switch {
+		case c.Skipped:
+			label = "SKIP"
+			color = "33"
+		case !c.OK:
+			label = "FAIL"
+			color = "31"
+		}
+		detail := ""
+		if c.Skipped && c.SkipReason != "" {
+			detail = " (" + SanitizeLine(c.SkipReason) + ")"
+		} else if !c.OK && c.Reason != "" {
+			detail = " (" + SanitizeLine(c.Reason) + ")"
+		}
+		fmt.Fprintf(&b, "  [%s] %s%s\n", Colorize(p, color, label), SanitizeLine(c.Name), detail)
+	}
 	return b.String()
 }
 

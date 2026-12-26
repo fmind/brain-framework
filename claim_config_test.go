@@ -10,7 +10,7 @@ import (
 var modConfig = claims.Module{
 	Slug:        "config",
 	Title:       "Configuration",
-	Description: "Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.",
+	Description: "Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.",
 }
 
 func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
@@ -18,7 +18,7 @@ func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 	modConfig.Test(t, claims.Spec{
 		ID:          "CFG-V24-STRICT",
 		Title:       "bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields",
-		Description: "bf.yaml must be version 24 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.",
+		Description: "bf.yaml must be version 25 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.",
 		Tags:        []string{"config", "security"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
@@ -28,9 +28,9 @@ func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 			yaml string
 		}{
 			{"wrong_version", "version: 23\nname: specbrain\n"},
-			{"yaml_alias", "version: 24\nname: &n specbrain\ndescription: *n\n"},
-			{"removed_gate", "version: 24\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    gate: [/bin/true]\n"},
-			{"removed_allow_intents", "version: 24\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: true\n"},
+			{"yaml_alias", "version: 25\nname: &n specbrain\ndescription: *n\n"},
+			{"removed_gate", "version: 25\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    gate: [/bin/true]\n"},
+			{"removed_allow_intents", "version: 25\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: true\n"},
 		}
 		for _, tc := range cases {
 			c.Step("Reject "+tc.name, func() {
@@ -43,7 +43,7 @@ func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 		}
 
 		c.Step("Accept valid v24 group run and debounce inheritance", func() {
-			valid := `version: 24
+			valid := `version: 25
 name: specbrain
 timezone: UTC
 groups:

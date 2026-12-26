@@ -36,7 +36,7 @@
       "json": "json/config.json",
       "markdown": "config.md",
       "slug": "config",
-      "summary": "Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.",
+      "summary": "Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.",
       "title": "Configuration"
     },
     {

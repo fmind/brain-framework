@@ -1,5 +1,5 @@
-// Package config parses strict YAML 1.2 bf.yaml (version 24) configurations,
-// manages .env and blocked environment keys, discovers brain roots and views,
+// Package config parses strict YAML 1.2 bf.yaml (version 25) configurations,
+// manages blocked environment keys, discovers brain roots and views,
 // and serves embedded JSON Schemas.
 package config
 
@@ -11,12 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/cronexpr"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/cronexpr"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
-
-var loopDirs = []string{"sensors", "routines", "agents"}
 
 const (
 	defaultBackfillSecs = 86400
@@ -47,7 +45,6 @@ type Config struct {
 	Groups      map[string]GroupSpec  `json:"groups,omitempty"`
 	Env         map[string]string     `json:"env,omitempty"`
 	Loops       map[string]LoopSpec   `json:"loops,omitempty"`
-	DotEnv      map[string]string     `json:"-"`
 	SearchExcl  map[string]bool       `json:"-"`
 	SrcSchemas  map[string]string     `json:"-"`
 }
@@ -216,7 +213,7 @@ func (l LoopSpec) HasSchedule() bool { return len(l.Schedules) > 0 }
 // HasEvents reports whether loop has at least one event trigger.
 func (l LoopSpec) HasEvents() bool { return len(l.Events) > 0 }
 
-// Load reads, strictly parses (YAML 1.2), and validates bf.yaml (version 24) inside store.
+// Load reads, strictly parses (YAML 1.2), and validates bf.yaml (version 25) inside store.
 func Load(store *fsx.Store) (*Config, error) {
 	raw, err := fsx.ReadRegular(store.Root(), "bf.yaml", model.MaxSchema, false)
 	if err != nil {
@@ -229,7 +226,7 @@ func Load(store *fsx.Store) (*Config, error) {
 	return ParseBytes(raw)
 }
 
-// ParseBytes parses and validates raw bf.yaml bytes (version 24).
+// ParseBytes parses and validates raw bf.yaml bytes (version 25).
 func ParseBytes(raw []byte) (*Config, error) {
 	obj, err := ParseYAML12ObjectStrict(raw, "bf.yaml")
 	if err != nil {

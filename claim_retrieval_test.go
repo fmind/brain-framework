@@ -24,7 +24,7 @@ func TestClaimRetrievalFTSViewsAndBudget(t *testing.T) {
 		Tags:        []string{"retrieval", "security"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", `version: 24
+		writeBrainFile(c, dir, "bf.yaml", `version: 25
 name: specbrain
 timezone: UTC
 sources:
@@ -97,6 +97,38 @@ views:
 			st := runBF(c, "", "", nil, "status", "--brain", dir, "--check", "--json")
 			if st.code != 0 {
 				c.Fatalf("status --check failed after view export: code=%d out=%q err=%q", st.code, st.stdout, st.stderr)
+			}
+		})
+
+		c.Step("Native bf eval evaluates query, read, export_view, and MRR in-process", func() {
+			writeBrainFile(c, dir, "evals/cases.yaml", `cases:
+  - name: query-decision
+    engine: query
+    query: Mederic decision
+    expect_refs: [concepts/pub.md]
+    max_rank: 1
+  - name: read-section
+    engine: read
+    query: concepts/pub.md#sec-dec
+    expect_kind: section
+    expect_anchor: sec-dec
+    expect_refs: [concepts/pub.md]
+  - name: export-view-blocks-hidden
+    engine: query
+    export_view: exportable
+    query: Hidden detail
+    max_count: 0
+  - name: expect-error-live-view
+    engine: query
+    view: exportable
+    query: alpha
+    expect_error: exclude_attrs
+`, 0o644)
+			ev := runBF(c, "", "", nil, "eval", "--brain", dir, "--json")
+			doc := mustJSON(c, ev.stdout)
+			okFlag, _ := doc["ok"].(bool)
+			if ev.code != 0 || !okFlag || doc["passed"] != float64(4) || doc["mrr"] != float64(1) {
+				c.Fatalf("unexpected bf eval result: code=%d doc=%+v err=%q", ev.code, doc, ev.stderr)
 			}
 		})
 	})

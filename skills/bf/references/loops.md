@@ -1,13 +1,13 @@
 # Loops, Daemons, and Recovery
 
-Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: 24`).
+Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: 25`).
 
 ## `bf.yaml` Loop Rules
 
 ### Commands and outputs
 
-- **Commands**: Use literal `run:` argv (`shell=False`).
-- **Omitted `run:`**: Allowed only for executable (`+x`, shebang) zero-arg `<dir>/<name>{,.sh,.py}` scripts in `sensors/`, `routines/`, or `agents/`.
+- **Commands**: Use literal `run:` argv on the loop or its group (`shell=False`), plus optional `args:` appended to the resolved command.
+- **Explicit executables only**: `bf` never scans folders by name, checks extensions, or inspects shebangs. `bf check --only loops` checks POSIX executable readiness (`PATH` lookup or non-symlink owner-executable file not writable by group/others).
 - **Ingest vs emit**: Explicit `ingest:` (`upsert`, `snapshot`, `{mode, schema, search}` targeting `memories/<loop>.jsonl`, or `false` to opt out of a group default) is mutually exclusive with `emit:` and `mode: daemon`.
 - **Manual sources**: Declare `bf ingest`-only memory streams under top-level `sources:` (`{description?, schema?, search?: exclude}`); a name cannot appear in both `sources:` and `loops.<name>.ingest:`.
 
@@ -33,7 +33,7 @@ Reference for authoring, running, debugging, and recovering Brain Framework loop
 - **Schedule triggers**: `cron:` and `every:` accept optional `name:` (exposed via `BF_SCHEDULE`), and `cron:` accepts optional `max_delay:` (`1s..7d`).
 - **Event triggers**: `event:` accepts `debounce:` (`1s..1h`) and `cooldown:` (`1s..7d`).
 - **Quiet hours**: Schedule and event triggers accept `active_hours: "HH:MM-HH:MM"` in brain `timezone:`.
-- **Secret allowlists**: Allowlist host or `.env` variables in per-loop `env_from:` or `groups.<name>.env_from:`.
+- **Secret allowlists**: Allowlist host environment variables in per-loop `env_from:` or `groups.<name>.env_from:` (no `.env` file loading).
 - **Blocked env keys**: Linker, proxy, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, and `BF_*` keys are blocked.
 
 ## Streams and Environment

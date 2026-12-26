@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v41/internal/cli"
+	"github.com/fmind/brain-framework/v42/internal/cli"
 )
 
 func runBF(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -116,7 +116,7 @@ func TestCLIStatusWatchBareAndViewGuards(t *testing.T) {
 	}
 	if err := os.WriteFile(
 		filepath.Join(dir, "bf.yaml"),
-		[]byte("version: 24\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
+		[]byte("version: 25\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
 		0o600,
 	); err != nil {
 		t.Fatal(err)

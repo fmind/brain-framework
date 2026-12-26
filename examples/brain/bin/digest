@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+brain="${BF_BRAIN:-.}"
+memories="$brain/memories"
+notes=0
+records=0
+if [ -f "$memories/_notes.jsonl" ]; then
+  notes=$(wc -l < "$memories/_notes.jsonl" | tr -d ' ')
+fi
+if [ -d "$memories" ]; then
+  for f in "$memories"/*.jsonl; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+      _notes.jsonl|digest.jsonl) continue ;;
+    esac
+    n=$(wc -l < "$f" | tr -d ' ')
+    records=$((records + n))
+  done
+fi
+now="${BF_END:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+day="${now%%T*}"
+printf '{"id":"digest-%s","title":"Weekly digest (%s)","text":"Notes: %s. Memories: %s.","type":"digest","status":"active","tags":["digest"],"created":"%s","updated":"%s"}\n' \
+  "$day" "$day" "$notes" "$records" "$now" "$now"
+printf '{"level":"info","message":"digest.written","notes":%s,"memories":%s}\n' "$notes" "$records" >&2

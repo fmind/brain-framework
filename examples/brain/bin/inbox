@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+stop=0
+trap 'stop=1' TERM INT
+state_dir="${BF_STATE:-.}"
+inbox="$state_dir/inbox.jsonl"
+offset=0
+if [ -f "$inbox" ] && [ ! -L "$inbox" ]; then
+  offset=$(wc -c < "$inbox" | tr -d ' ')
+fi
+printf '{"level":"info","message":"inbox.listening","path":"inbox.jsonl"}\n' >&2
+while [ "$stop" -eq 0 ]; do
+  if [ -f "$inbox" ] && [ ! -L "$inbox" ]; then
+    size=$(wc -c < "$inbox" | tr -d ' ')
+    if [ "$size" -lt "$offset" ]; then
+      offset=0
+    fi
+    if [ "$size" -gt "$offset" ]; then
+      start=$((offset + 1))
+      tail -c "+$start" "$inbox" | while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        printf '%s\n' "$line"
+        printf '{"level":"info","message":"inbox.emitted"}\n' >&2
+      done
+      offset="$size"
+    fi
+  fi
+  sleep 0.2
+done
+printf '{"level":"info","message":"inbox.stopped"}\n' >&2

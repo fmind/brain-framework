@@ -21,7 +21,7 @@ bf status
 
 > **Discovery order with `BF_BRAIN`**: `bf` checks `--brain`, then the nearest enclosing `bf.yaml`, then `BF_BRAIN`, then `~/brain` (keeping `BF_BRAIN` locked when `BF_VIEW` is active). Running commands inside a brain directory targets that brain automatically.
 
-`bf init` creates the [3x3 layout](index.md#the-3x3-layout), a `version: 24` `bf.yaml`, starter note schemas in `schemas/`, a smoke test in `evals/smoke.sh`, and the local SQLite search cache.
+`bf init` creates the note folders (`concepts/`, `projects/`, `actions/`), a `version: 25` `bf.yaml`, starter note schemas in `schemas/`, starter retrieval eval cases in `evals/cases.yaml`, a smoke script in `evals/smoke.sh`, and the local SQLite search cache.
 
 ## 2. Ingest a record and write a linked decision
 

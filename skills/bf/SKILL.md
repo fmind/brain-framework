@@ -2,7 +2,7 @@
 name: bf
 description: "Work with a Brain Framework brain (bf, /bf): query and author Markdown notes, inspect JSONL memories, and run or debug loops, sensors, and daemons."
 license: MIT
-compatibility: Requires Brain Framework 41 (bf) on Linux or macOS.
+compatibility: Requires Brain Framework 42 (bf) on Linux or macOS.
 ---
 
 # Brain Framework (`/bf`)
@@ -24,11 +24,11 @@ Offline `bf` reads enter model context, so never leak private passages, refs, or
 
 ### Files and commands
 
-- **Config (`bf.yaml`, `version: 24`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
-- **Loops and support**: Loops live in `sensors/`, `routines/`, and `agents/`, with support in `clients/` and `prompts/`.
+- **Config (`bf.yaml`, `version: 25`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
+- **Loops**: Standalone executables declared explicitly via `run:` (and optional `args:`) in `bf.yaml`, anywhere you prefer.
 - **Canonical data**: `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`) and private durable `logs/<loop>.jsonl`.
 - **Internal state**: Disposable `.bf/cache/index.sqlite3` (v7), `.bf/state/loops/<name>.json`, `.bf/state/events.jsonl`, and `.bf/locks/*.lock`.
-- **Read-only commands**: `status`, `review`, `query`, `read`, `events` (hides `notes.built` by default), `logs` (`--errors` ignores exit `10`/`75`), `state show`, `check`, and `schema`.
+- **Read-only commands**: `status`, `review`, `query`, `read`, `eval`, `events` (hides `notes.built` by default), `logs` (`--errors` ignores exit `10`/`75`), `state show`, `check`, and `schema`.
 - **Scoped views**: Global `--view NAME`, `BF_VIEW`, or loop/group `view:` confine `status`, `review`, `query`, and `read` fail-closed (`exclude_attrs` requires `bf view export`).
 - **Write and run commands**: `init`, `build`, `ingest`, `run`, `pause`, `resume`, `emit`, `watch`, `state reset|prune`, and `view export`.
 - **Safety**: Preview with `--dry-run` and run loops only with authority, never on untrusted checkouts.

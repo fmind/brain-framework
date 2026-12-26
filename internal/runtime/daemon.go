@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
-	"github.com/fmind/brain-framework/v41/internal/schedule"
-	"github.com/fmind/brain-framework/v41/internal/state"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/schedule"
+	"github.com/fmind/brain-framework/v42/internal/state"
 )
 
 const (
@@ -320,7 +321,7 @@ func daemonSpecHash(store *fsx.Store, lp config.LoopSpec) string {
 			continue
 		}
 		if f, info, oerr := fsx.OpenRegularAbsNoFollow(cand, false); oerr == nil {
-			_, _ = io.WriteString(h, rel+"\x00"+info.ModTime().UTC().Format(time.RFC3339Nano))
+			_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00", rel, info.ModTime().UTC().Format(time.RFC3339Nano), info.Size())
 			if info.Size() <= 1<<20 {
 				_, _ = io.Copy(h, io.LimitReader(f, 1<<20))
 			}

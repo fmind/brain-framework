@@ -43,6 +43,10 @@ func TestExampleBrainEndToEnd(t *testing.T) {
 		if alias["ref"] != "concepts/launch-policy.md" {
 			c.Fatalf("unexpected alias read: %+v", alias)
 		}
+		ev := mustJSON(c, runBF(c, "", "", nil, "eval", "--brain", dest, "--json").stdout)
+		if ok, _ := ev["ok"].(bool); !ok || ev["total"] != float64(5) || ev["mrr"] != float64(1) {
+			c.Fatalf("unexpected eval result: %+v", ev)
+		}
 	})
 }
 

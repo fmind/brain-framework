@@ -40,7 +40,7 @@
         "path": "claim_config_test.go"
       },
       "status": "implemented",
-      "summary": "bf.yaml must be version 24 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.",
+      "summary": "bf.yaml must be version 25 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.",
       "tags": [
         "config",
         "security"
@@ -81,7 +81,7 @@
     "todo": 0,
     "total": 2
   },
-  "description": "Strict YAML 1.2 bf.yaml v24 validation, view discovery locks, group inheritance, and removed v40 fields.",
+  "description": "Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.",
   "schema_version": 1,
   "slug": "config",
   "title": "Configuration"

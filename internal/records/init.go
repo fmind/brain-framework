@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v41/internal/config"
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/config"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
 // InitResult summarizes bf init output.
@@ -21,9 +21,6 @@ type InitResult struct {
 }
 
 const starterGitignore = `.bf/
-.env
-.env.*
-!.env.example
 logs/
 memories/
 !memories/*.forgotten
@@ -86,12 +83,26 @@ const starterActionSchema = `{
 
 const starterSmokeSH = `#!/bin/sh
 set -eu
-bf check --brain "$(dirname "$0")/.." >/dev/null
-bf query "welcome" --brain "$(dirname "$0")/.." >/dev/null
+brain="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
+bf check --brain "$brain" >/dev/null
+if [ -f "$brain/evals/cases.yaml" ]; then
+  bf eval --brain "$brain" >/dev/null
+else
+  bf query "welcome" --brain "$brain" >/dev/null
+fi
 `
 
-// InitBrain scaffolds a new version 24 brain directory with starter folders,
-// schemas, welcome note, executable eval smoke script, and initial cache build.
+const starterCasesYAML = `cases:
+  - name: welcome-note
+    engine: query
+    query: welcome
+    expect_refs:
+      - concepts/welcome.md
+    max_rank: 1
+`
+
+// InitBrain scaffolds a new version 25 brain directory with starter folders,
+// schemas, welcome note, starter eval cases, and initial cache build.
 func InitBrain(ctx context.Context, rawPath, name, description, version string) (InitResult, error) {
 	exp, err := config.ExpandHome(rawPath)
 	if err != nil {
@@ -168,14 +179,14 @@ func ensureEmptyDir(abs string) error {
 }
 
 func writeStarterLayout(store *fsx.Store, name, description string) error {
-	for _, dir := range []string{"concepts", "projects", "actions", "sensors", "routines", "agents", "schemas", "evals"} {
+	for _, dir := range []string{"concepts", "projects", "actions", "schemas", "evals"} {
 		if err := fsx.EnsureDir(store.Root(), dir, false); err != nil {
 			return err
 		}
 	}
 	bfYAML := fmt.Sprintf(
-		"# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v41.3.0/docs/bf.schema.json\nversion: %d\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
-		model.FormatVersion, name, description,
+		"# yaml-language-server: $schema=%s\nversion: %d\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
+		config.BFSchemaURL, model.FormatVersion, name, description,
 	)
 	files := map[string]string{
 		"bf.yaml":               bfYAML,
@@ -185,6 +196,7 @@ func writeStarterLayout(store *fsx.Store, name, description string) error {
 		"schemas/concepts.json": starterConceptSchema,
 		"schemas/projects.json": starterProjectSchema,
 		"schemas/actions.json":  starterActionSchema,
+		"evals/cases.yaml":      starterCasesYAML,
 	}
 	for rel, content := range files {
 		if _, err := fsx.WriteAtomic(store.Root(), rel, []byte(content), fsx.FileModeDefault, false); err != nil {

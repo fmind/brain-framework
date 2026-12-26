@@ -5,11 +5,14 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v41/internal/cronexpr"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/cronexpr"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
+
+const maxLoopArgv = 64
 
 func convertLoops(in map[string]*wireLoop, groups map[string]GroupSpec) (map[string]LoopSpec, error) {
 	out := make(map[string]LoopSpec, len(in))
@@ -77,7 +80,22 @@ func applyLoopCommon(ls *LoopSpec, wl *wireLoop, grp GroupSpec, hasGrp bool, lab
 		if err := checkSafeSlice(wl.Run, label+".run"); err != nil {
 			return err
 		}
-		ls.Run = wl.Run
+		ls.Run = slices.Clone(wl.Run)
+	}
+	if len(wl.Args) > 0 {
+		if err := checkSafeSlice(wl.Args, label+".args"); err != nil {
+			return err
+		}
+		ls.Run = append(ls.Run, wl.Args...)
+	}
+	if len(ls.Run) == 0 {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: run command is required (set run: on loop or group)", ls.Name), nil)
+	}
+	if len(ls.Run) > maxLoopArgv {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: combined run and args exceed %d items", ls.Name, maxLoopArgv), nil)
+	}
+	if strings.Contains(ls.Run[0], "{{") && strings.Contains(ls.Run[0], "}}") {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: placeholders are forbidden in run[0]", ls.Name), nil)
 	}
 	ls.Emit = wl.Emit
 	loopEnv, err := convertEnvMap(wl.Env, label+".env")

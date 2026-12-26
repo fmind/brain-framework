@@ -1,6 +1,6 @@
 # Example brain
 
-One minimal, offline brain showcasing every core `bf` feature: 3x3 notes (flat files and an `index.md` bundle), heading `#id` anchors, aliases, typed links, an optional domain JSON Schema, continuous loops (`sensors/`, `routines/` including a passive `daemon`, and a scheduled plus event-driven agent in `agents/`), and a shell retrieval eval.
+One minimal, offline brain showcasing every core `bf` feature: 3x3 notes (flat files and an `index.md` bundle), heading `#id` anchors, aliases, typed links, an optional domain JSON Schema, continuous loops using standalone POSIX `sh` executables under `bin/` (including a passive `daemon` and a scheduled plus event-driven agent), and declarative retrieval evals (`evals/cases.yaml`).
 
 ## Run on a disposable copy
 
@@ -18,7 +18,7 @@ PATH="$bf_demo:$PATH"
 ## 1. Collect, build, and verify
 
 ```bash
-bf run issues                  # Runs sensors/issues.py -> validates against schemas/issues.json
+bf run issues                  # Runs bin/issues fixtures/issues.jsonl -> validates against schemas/issues.json
 bf build                       # Compiles Markdown notes -> memories/_notes.jsonl + FTS5 cache
 bf check                       # Validates bf.yaml, schemas, records, and links
 bf status                      # Shows note, memory, loop, and event counts
@@ -32,7 +32,8 @@ bf query --links-to issues:WEB-1               # Backlinks to a record
 bf read "projects/website.md#decision" --json  # Read one #anchor section with metadata
 bf read "policy:launch" --json                 # Resolve a note alias
 bf review                                      # Check open tasks and newer linked evidence
-sh evals/smoke.sh                              # Run the user-owned retrieval eval
+bf eval                                       # Run declarative retrieval eval (evals/cases.yaml)
+sh evals/smoke.sh                              # Run the smoke wrapper script
 ```
 
 ## 3. Run routines, continuous daemons, and always-on agents

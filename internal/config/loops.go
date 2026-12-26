@@ -1,109 +1,93 @@
 package config
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
-	"github.com/fmind/brain-framework/v41/internal/fsx"
-	"github.com/fmind/brain-framework/v41/internal/model"
+	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/model"
 )
 
-// ResolveLoopArgv returns the loop's explicit argv or resolves an executable
-// (+x, #! shebang, non-symlink dir/file, owned by euid, not group/world-writable)
-// convention script under sensors/, routines/, or agents/.
-func ResolveLoopArgv(store *fsx.Store, loop LoopSpec) ([]string, error) {
-	if len(loop.Run) > 0 {
-		if strings.Contains(loop.Run[0], "{{") && strings.Contains(loop.Run[0], "}}") {
-			return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: placeholders are forbidden in run[0]", loop.Name), nil)
+// ResolveLoopArgv returns the loop's explicit argv after validating that run[0]
+// is present and contains no placeholders.
+func ResolveLoopArgv(_ *fsx.Store, loop LoopSpec) ([]string, error) {
+	if len(loop.Run) == 0 {
+		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: run command is required (set run: on loop or group)", loop.Name), nil)
+	}
+	if strings.Contains(loop.Run[0], "{{") && strings.Contains(loop.Run[0], "}}") {
+		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: placeholders are forbidden in run[0]", loop.Name), nil)
+	}
+	return slices.Clone(loop.Run), nil
+}
+
+// ValidateLoopExecutable checks purely POSIX executable readiness for run[0]
+// without inspecting file extensions or shebangs.
+func ValidateLoopExecutable(store *fsx.Store, exe string) error {
+	if exe == "" {
+		return model.NewRuntimeError("config_error", "loop executable is empty", nil)
+	}
+	if exe == "bf" {
+		return nil
+	}
+	if !strings.Contains(exe, "/") {
+		if _, err := exec.LookPath(exe); err != nil {
+			return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q not found on PATH: %v", exe, err), err)
 		}
-		return slices.Clone(loop.Run), nil
+		return nil
 	}
-	matches, err := findConventionScripts(store, loop.Name)
-	if err != nil {
-		return nil, err
+	if filepath.IsAbs(exe) {
+		return validateExternalExecutable(exe)
 	}
-	if len(matches) != 1 {
-		if len(matches) == 0 {
-			return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: no run command or executable script found under sensors/, routines/, or agents/", loop.Name), nil)
-		}
-		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: ambiguous convention scripts %v; set run: explicitly", loop.Name, matches), nil)
+	cleaned := filepath.Clean(exe)
+	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return validateExternalExecutable(filepath.Join(store.RootPath(), cleaned))
 	}
-	rel := matches[0]
+	rel := filepath.ToSlash(cleaned)
 	f, info, err := fsx.OpenRegularNoFollow(store.Root(), rel, false)
 	if err != nil {
-		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s: %v", loop.Name, rel, err), err)
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q: %v", exe, err), err)
 	}
-	defer func() { _ = f.Close() }()
+	_ = f.Close()
 	if err := fsx.CheckOwnerInfo(info, rel); err != nil {
-		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s is not owned by current user", loop.Name, rel), err)
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q is not owned by current user", exe), err)
 	}
 	perm := info.Mode().Perm()
 	if perm&0o022 != 0 {
-		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s must not be group/world-writable (mode %04o)", loop.Name, rel, perm), nil)
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q must not be group/world-writable (mode %04o)", exe, perm), nil)
 	}
 	if perm&0o111 == 0 {
-		return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s must be executable (+x) with a shebang (or set run: explicitly)", loop.Name, rel), nil)
-	}
-	if err := verifyShebang(f, loop.Name, rel); err != nil {
-		return nil, err
-	}
-	return []string{filepath.FromSlash(store.Abs(rel))}, nil
-}
-
-func verifyShebang(f *os.File, loopName, rel string) error {
-	var head [256]byte
-	n, err := f.ReadAt(head[:], 0)
-	if err != nil && err != io.EOF {
-		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: read %s: %v", loopName, rel, err), err)
-	}
-	data := head[:n]
-	if len(data) < 3 || data[0] != '#' || data[1] != '!' {
-		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s must start with a #! shebang (or set run: explicitly)", loopName, rel), nil)
-	}
-	line, _, _ := bytes.Cut(data[2:], []byte{'\n'})
-	if len(bytes.TrimSpace(line)) == 0 {
-		return model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: %s has an empty #! shebang", loopName, rel), nil)
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q is not executable (mode %04o)", exe, perm), nil)
 	}
 	return nil
 }
 
-func findConventionScripts(store *fsx.Store, name string) ([]string, error) {
-	var matches []string
-	for _, dir := range loopDirs {
-		dinfo, derr := store.Root().Lstat(dir)
-		if derr != nil {
-			if fsx.IsNotExist(derr) {
-				continue
-			}
-			return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: inspect %s: %v", name, dir, derr), derr)
-		}
-		if dinfo.Mode()&os.ModeSymlink != 0 {
-			return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: refusing symlink directory %s", name, dir), fsx.ErrSymlink)
-		}
-		if !dinfo.IsDir() {
-			continue
-		}
-		for _, ext := range []string{"", ".sh", ".py"} {
-			rel := dir + "/" + name + ext
-			info, err := store.Root().Lstat(rel)
-			if err != nil {
-				if fsx.IsNotExist(err) {
-					continue
-				}
-				return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: inspect %s: %v", name, rel, err), err)
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil, model.NewRuntimeError("config_error", fmt.Sprintf("loop %s: refusing symlink %s", name, rel), fsx.ErrSymlink)
-			}
-			if info.Mode().IsRegular() {
-				matches = append(matches, rel)
-			}
-		}
+func validateExternalExecutable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q: %v", path, err), err)
 	}
-	return matches, nil
+	if !info.Mode().IsRegular() {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q is not a regular file", path), fsx.ErrNonRegular)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q: stat metadata unavailable", path), nil)
+	}
+	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q must be owned by root or current user", path), fsx.ErrOwnership)
+	}
+	perm := info.Mode().Perm()
+	if perm&0o022 != 0 {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q must not be group/world-writable (mode %04o)", path, perm), nil)
+	}
+	if perm&0o111 == 0 {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("executable %q is not executable (mode %04o)", path, perm), errors.New("not executable"))
+	}
+	return nil
 }

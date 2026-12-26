@@ -123,13 +123,13 @@ Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](doc
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config (version: 24) for search, checks, and loops
+├── bf.yaml         # Declarative config (version: 25) for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
-├── sensors/        # Scheduled scripts collecting records from your tools
-├── routines/       # Maintenance jobs and always-on stream daemons
-└── agents/         # Scheduled and event-driven coding-harness tasks
+├── bin/            # Your own standalone executables (optional location)
+├── schemas/        # Optional domain JSON Schemas
+└── evals/          # Declarative retrieval eval cases (cases.yaml)
 ```
 
 See the full layout in the [reference](docs/reference.md#brain-layout).
@@ -152,29 +152,33 @@ bf review                                   # Spot stale decisions and open task
 
 ### Continuous loops
 
-Declare plain executable scripts in `bf.yaml` (`version: 24`) and supervise them with `bf watch`:
+Declare plain executable scripts in `bf.yaml` (`version: 25`) and supervise them with `bf watch`:
 
 ```yaml
-version: 24
+version: 25
 name: my-brain
 concurrency:
   default: 4
   interactive: 2
+groups:
+  collector:
+    run: [./bin/my-cli]
 loops:
   github-issues:
     description: Pull GitHub issues every 30 minutes.
-    run: [python3, sensors/github-issues.py, owner/repo]
+    group: collector
+    args: [issues, owner/repo]
     env_from: [GH_TOKEN]
     ingest: upsert
     when: 30m
   chat:
     description: Stream incoming messages from a live channel.
-    run: [python3, routines/chat.py, listen]
+    run: [./bin/chat-listener]
     emit: loop.message
     mode: daemon
   triage:
     description: Run hourly checks and reply immediately to live messages.
-    run: [python3, agents/triage.py]
+    run: [./bin/triage]
     pool: interactive
     timeout: 15m
     env_from: [ANTHROPIC_API_KEY]

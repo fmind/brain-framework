@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+brain="${BF_BRAIN:-.}"
+if [ ! -f "$brain/prompts/triage.md" ]; then
+  printf '{"level":"error","message":"missing prompts/triage.md"}\n' >&2
+  exit 1
+fi
+events=$(grep -c '.' || true)
+trigger="${BF_TRIGGER:-manual}"
+printf '{"prompt":"triage.md","trigger":"%s","handled_events":%s}\n' "$trigger" "$events"
+printf '{"level":"info","message":"triage.completed","trigger":"%s","handled_events":%s}\n' "$trigger" "$events" >&2
