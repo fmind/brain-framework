@@ -18,7 +18,7 @@ import (
 	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
-func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) {
+func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) { //allow:dynamic-map formats and redacts heterogeneous loop log objects
 	items = make([]LogItem, 0, len(raw))
 	loopSet := map[string]bool{}
 	seenKeys := make(map[string]int, len(raw))
@@ -509,7 +509,7 @@ func padLeft(s string, targetWidth int) string {
 	return strings.Repeat(" ", targetWidth-cur) + s
 }
 
-func formatLastRunSummary(m map[string]any) string {
+func formatLastRunSummary(m map[string]any) string { //allow:dynamic-map formats and redacts heterogeneous loop log objects
 	if len(m) == 0 {
 		return ""
 	}
@@ -543,11 +543,11 @@ func formatPrettySafeJSON(v any) string {
 	return render.SanitizeText(string(pretty))
 }
 
-func redactMap(in map[string]any, redactor *model.Redactor) map[string]any {
+func redactMap(in map[string]any, redactor *model.Redactor) map[string]any { //allow:dynamic-map formats and redacts heterogeneous loop log objects
 	if len(in) == 0 {
 		return nil
 	}
-	if safe, ok := redactor.RedactValue(in).(map[string]any); ok {
+	if safe, ok := redactor.RedactValue(in).(map[string]any); ok { //allow:dynamic-map formats and redacts heterogeneous loop log objects
 		return safe
 	}
 	return nil
@@ -620,7 +620,7 @@ func isoEpoch(rawISO string) float64 {
 	return float64(ts.UnixNano()) / 1e9
 }
 
-func optionalIntField(m map[string]any, key string) (int, bool) {
+func optionalIntField(m map[string]any, key string) (int, bool) { //allow:dynamic-map formats and redacts heterogeneous loop log objects
 	v, ok := m[key]
 	if !ok || v == nil {
 		return 0, false

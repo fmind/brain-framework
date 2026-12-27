@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -96,22 +95,30 @@ func parseArgs(argv []string) (benchArgs, error) {
 	return a, nil
 }
 
-func makeRecordItem(n, total int, background string) map[string]any {
+type benchRecordItem struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Text    string `json:"text"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
+}
+
+func makeRecordItem(n, total int, background string) benchRecordItem {
 	text := background + "\nRetain evidence."
 	if n == total-1 {
 		text += "\nRare tail marker."
 	}
-	return map[string]any{
-		"id":      strconv.Itoa(n),
-		"title":   fmt.Sprintf("Decision %d", n),
-		"text":    text,
-		"created": fmt.Sprintf("2026-%02d-01T00:00:00Z", n%12+1),
-		"updated": "2026-09-01T00:00:00Z",
+	return benchRecordItem{
+		ID:      strconv.Itoa(n),
+		Title:   fmt.Sprintf("Decision %d", n),
+		Text:    text,
+		Created: fmt.Sprintf("2026-%02d-01T00:00:00Z", n%12+1),
+		Updated: "2026-09-01T00:00:00Z",
 	}
 }
 
-func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig, source string, items []map[string]any) error {
-	var batch []map[string]any
+func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig, source string, items []benchRecordItem) error {
+	var batch []benchRecordItem
 	batchBytes := 2
 	flush := func() error {
 		if len(batch) == 0 {
@@ -143,7 +150,7 @@ func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig,
 	return flush()
 }
 
-func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Config, string, []map[string]any, string, error) {
+func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Config, string, []benchRecordItem, string, error) {
 	bfYAML := "version: 26\nname: benchmark\ntimezone: UTC\n"
 	if _, err := fsx.WriteAtomic(store.Root(), "bf.yaml", []byte(bfYAML), fsx.FileModePrivate, true); err != nil {
 		return nil, "", nil, "", err
@@ -154,7 +161,7 @@ func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Con
 	}
 	sig := records.BuildSignature(store, cfg, benchVersion)
 	bg := strings.Repeat("Routine project background. ", a.BodyChars)[:a.BodyChars]
-	items := make([]map[string]any, a.Records)
+	items := make([]benchRecordItem, a.Records)
 	for n := range a.Records {
 		items[n] = makeRecordItem(n, a.Records, bg)
 	}
@@ -170,13 +177,11 @@ func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Con
 	return cfg, sig, items, bg, nil
 }
 
-func cloneWithText(base []map[string]any, text string) ([]byte, error) {
-	out := make([]map[string]any, len(base))
+func cloneWithText(base []benchRecordItem, text string) ([]byte, error) {
+	out := make([]benchRecordItem, len(base))
 	for i, rec := range base {
-		cp := make(map[string]any, len(rec))
-		maps.Copy(cp, rec)
-		cp["text"] = text
-		out[i] = cp
+		rec.Text = text
+		out[i] = rec
 	}
 	return json.Marshal(out)
 }
@@ -191,7 +196,7 @@ func checkOp(name string, ok bool, err error) error {
 	return nil
 }
 
-func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, sig string, a benchArgs, items []map[string]any, bg string, loopStore *fsx.Store, loopCfg *config.Config, tickRunner *bfRuntime.WatchTickRunner, tickNow time.Time) ([]benchOp, error) {
+func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, sig string, a benchArgs, items []benchRecordItem, bg string, loopStore *fsx.Store, loopCfg *config.Config, tickRunner *bfRuntime.WatchTickRunner, tickNow time.Time) ([]benchOp, error) {
 	baseBatch := items[:a.Batch]
 	basePayload, err := json.Marshal(baseBatch)
 	if err != nil {
@@ -201,7 +206,7 @@ func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, 
 	if err != nil {
 		return nil, err
 	}
-	firstPayload, err := json.Marshal([]map[string]any{items[0]})
+	firstPayload, err := json.Marshal([]benchRecordItem{items[0]})
 	if err != nil {
 		return nil, err
 	}

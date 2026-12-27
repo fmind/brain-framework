@@ -16,7 +16,7 @@ var reservedFrontmatter = map[string]bool{
 }
 
 // SplitFrontmatter strips UTF-8 BOM, normalizes line endings, and splits optional YAML 1.2 frontmatter.
-func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]any, rawFM, body string, err error) {
+func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]any, rawFM, body string, err error) { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	if int64(len(raw)) > model.MaxNote {
 		return nil, "", "", model.NewRuntimeError("note_too_large", label+" exceeds 4 MiB limit", nil)
 	}
@@ -26,7 +26,7 @@ func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]a
 		return nil, "", "", model.NewRuntimeError("frontmatter_error", label+": unclosed YAML frontmatter", nil)
 	}
 	if !strings.HasPrefix(textStr, "---\n") {
-		return map[string]any{}, "", textStr, nil
+		return map[string]any{}, "", textStr, nil //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	}
 	rest := textStr[4:]
 	endIdx := -1
@@ -60,7 +60,7 @@ func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]a
 		return nil, "", "", model.NewRuntimeError("frontmatter_error", label+": unclosed YAML frontmatter", nil)
 	}
 	if !parseYAML {
-		return map[string]any{}, rawFM, body, nil
+		return map[string]any{}, rawFM, body, nil //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	}
 	fm, err = config.ParseYAML12ObjectStrict([]byte(rest[:endIdx]), label+" frontmatter")
 	if err != nil {
@@ -95,8 +95,8 @@ func CompileNoteMeta(ref string, raw []byte, siblingRoots map[string]string) (mo
 	return rec, nil
 }
 
-func normalizeFrontmatter(ref string, fm map[string]any, siblingRoots map[string]string) (model.Record, []model.Link, error) {
-	work := make(map[string]any, len(fm))
+func normalizeFrontmatter(ref string, fm map[string]any, siblingRoots map[string]string) (model.Record, []model.Link, error) { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
+	work := make(map[string]any, len(fm)) //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	maps.Copy(work, fm)
 	source, _, _ := strings.Cut(ref, "/")
 	rec := model.Record{
@@ -121,14 +121,14 @@ func normalizeFrontmatter(ref string, fm map[string]any, siblingRoots map[string
 	return rec, links, nil
 }
 
-func populateTypedRecord(rec *model.Record, work map[string]any, ref string) error {
+func populateTypedRecord(rec *model.Record, work map[string]any, ref string) error { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	if err := takeFrontmatterStrings(rec, work, ref); err != nil {
 		return err
 	}
 	return takeFrontmatterCollections(rec, work, ref)
 }
 
-func takeFrontmatterStrings(rec *model.Record, work map[string]any, ref string) error {
+func takeFrontmatterStrings(rec *model.Record, work map[string]any, ref string) error { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	for _, pair := range []struct {
 		key string
 		dst *string
@@ -156,7 +156,7 @@ func takeFrontmatterStrings(rec *model.Record, work map[string]any, ref string) 
 	return nil
 }
 
-func takeFrontmatterCollections(rec *model.Record, work map[string]any, ref string) error {
+func takeFrontmatterCollections(rec *model.Record, work map[string]any, ref string) error { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	if raw, ok := work["aliases"]; ok && raw != nil {
 		aliases, err := strictStringList(raw, ref+": aliases must be a list of strings")
 		if err != nil {
@@ -182,7 +182,7 @@ func takeFrontmatterCollections(rec *model.Record, work map[string]any, ref stri
 	}
 	delete(work, "review_aliases")
 	if raw, ok := work["attributes"]; ok && raw != nil {
-		attrs, ok := raw.(map[string]any)
+		attrs, ok := raw.(map[string]any) //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 		if !ok {
 			return model.NewRuntimeError("invalid_frontmatter", ref+": attributes must be a mapping", nil)
 		}
@@ -213,7 +213,7 @@ func strictStringList(raw any, msg string) ([]string, error) {
 	return out, nil
 }
 
-func normalizeFMDates(rec map[string]any, ref string) error {
+func normalizeFMDates(rec map[string]any, ref string) error { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	for _, key := range []string{"created", "updated"} {
 		raw, ok := rec[key]
 		if !ok || raw == nil {
@@ -243,7 +243,7 @@ func normalizeFMDates(rec map[string]any, ref string) error {
 	return nil
 }
 
-func normalizeFMLists(rec map[string]any, ref string) error {
+func normalizeFMLists(rec map[string]any, ref string) error { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	if raw, ok := rec["tags"]; ok {
 		tags, err := NormalizeTags(raw)
 		if err != nil {
@@ -279,7 +279,7 @@ func normalizeFMLists(rec map[string]any, ref string) error {
 	return nil
 }
 
-func normalizeFMLinks(rec map[string]any, ref string, siblingRoots map[string]string) ([]model.Link, error) {
+func normalizeFMLinks(rec map[string]any, ref string, siblingRoots map[string]string) ([]model.Link, error) { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	opts := ParseLinkOptions{
 		BasePath:               ref,
 		RelativeBase:           false,
@@ -310,7 +310,7 @@ func normalizeFMLinks(rec map[string]any, ref string, siblingRoots map[string]st
 	return out, nil
 }
 
-func normalizeSupersededBy(rec map[string]any, ref string, opts ParseLinkOptions) (model.Link, bool, error) {
+func normalizeSupersededBy(rec map[string]any, ref string, opts ParseLinkOptions) (model.Link, bool, error) { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	sup := model.StringField(rec, "superseded_by")
 	if sup == "" {
 		return model.Link{}, false, nil
@@ -341,7 +341,7 @@ func normalizeOneFMLink(item any, ref string, opts ParseLinkOptions) (model.Link
 			return model.Link{}, model.NewRuntimeError("invalid_link", ref+": "+err.Error(), err)
 		}
 		return linkFromParsed(pl, "", nil), nil
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 		to := model.StringField(tv, "to")
 		if to == "" {
 			return model.Link{}, model.NewRuntimeError("invalid_link", ref+": frontmatter link object missing 'to'", nil)
@@ -352,7 +352,7 @@ func normalizeOneFMLink(item any, ref string, opts ParseLinkOptions) (model.Link
 		}
 		rel := model.StringField(tv, "rel")
 		var meta map[string]string
-		if rawMeta, ok := tv["meta"].(map[string]any); ok {
+		if rawMeta, ok := tv["meta"].(map[string]any); ok { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 			meta = make(map[string]string, len(rawMeta))
 			for k, v := range rawMeta {
 				if s, ok := v.(string); ok {

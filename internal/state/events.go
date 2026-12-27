@@ -40,13 +40,13 @@ type Event struct {
 	Time   string         `json:"time"`
 	Kind   string         `json:"kind"`
 	Source string         `json:"source"`
-	Data   map[string]any `json:"data"`
+	Data   map[string]any `json:"data"` //allow:dynamic-map event envelope carries arbitrary JSON data payload
 }
 
 // EventEntry holds a candidate event kind and payload for batch emission.
 type EventEntry struct {
 	Kind string
-	Data map[string]any
+	Data map[string]any //allow:dynamic-map event envelope carries arbitrary JSON data payload
 }
 
 // EmitOptions controls EventBus.EmitBatch behavior.
@@ -233,7 +233,7 @@ func ParseEmittedEvent(raw []byte, defaultKind, label string) (EventEntry, error
 		return EventEntry{}, model.NewUsageError(label + ": invalid event kind " + kind)
 	}
 	data := obj
-	if sub, ok := obj["data"].(map[string]any); ok && rawKind != "" {
+	if sub, ok := obj["data"].(map[string]any); ok && rawKind != "" { //allow:dynamic-map event envelope carries arbitrary JSON data payload
 		data = sub
 	} else {
 		delete(data, "kind")
@@ -464,13 +464,13 @@ func prepareEventEntries(entries []EventEntry, source string, opts EmitOptions) 
 		}
 		data := ent.Data
 		if data == nil {
-			data = map[string]any{}
+			data = map[string]any{} //allow:dynamic-map event envelope carries arbitrary JSON data payload
 		}
 		cleaned, err := model.SanitizeRecordStrings(data, "event")
 		if err != nil {
 			return nil, nil, err
 		}
-		if cm, ok := cleaned.(map[string]any); ok {
+		if cm, ok := cleaned.(map[string]any); ok { //allow:dynamic-map event envelope carries arbitrary JSON data payload
 			data = cm
 		}
 		safe := redactMapWithSecrets(data, opts.Secrets)

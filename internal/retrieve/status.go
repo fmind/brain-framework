@@ -69,7 +69,7 @@ type LoopStatusRow struct {
 	Runs                int            `json:"runs,omitzero"`
 	Error               string         `json:"error,omitempty"`
 	Trigger             string         `json:"trigger,omitempty"`
-	LastRun             map[string]any `json:"last_run,omitempty"`
+	LastRun             map[string]any `json:"last_run,omitempty"` //allow:dynamic-map exposes opaque last_run summary map
 }
 
 // StatusResult is the top-level bf status JSON envelope.
@@ -409,7 +409,7 @@ func snapshotHealthReasons(lp config.LoopSpec, st *state.LoopState) (shrinking, 
 	return shrinking, emptySnap
 }
 
-func lastRunInt(m map[string]any, key string) (int, bool) {
+func lastRunInt(m map[string]any, key string) (int, bool) { //allow:dynamic-map exposes opaque last_run summary map
 	raw, ok := m[key]
 	if !ok || raw == nil {
 		return 0, false

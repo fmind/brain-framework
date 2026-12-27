@@ -65,7 +65,7 @@ func (e *runtimeEnv) cmdBuild() *cli.Command {
 			}
 			defer func() { _ = store.Close() }()
 			bus := state.NewEventBus(store)
-			res, err := records.BuildNotes(ctx, store, cfg, e.version, cmd.Bool("dry-run"), func(kind, source string, data map[string]any) error {
+			res, err := records.BuildNotes(ctx, store, cfg, e.version, cmd.Bool("dry-run"), func(kind, source string, data map[string]any) error { //allow:dynamic-map records event callback carries schema-less event payloads
 				_, _, eerr := bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{})
 				return eerr
 			})
@@ -123,7 +123,7 @@ func (e *runtimeEnv) cmdIngest() *cli.Command {
 				AllowRemoval: cmd.Bool("allow-removal"),
 				DryRun:       cmd.Bool("dry-run"),
 				BuildSig:     records.BuildSignature(store, cfg, e.version),
-				EmitEvent: func(kind, source string, data map[string]any) error {
+				EmitEvent: func(kind, source string, data map[string]any) error { //allow:dynamic-map records event callback carries schema-less event payloads
 					_, _, eerr := bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{})
 					return eerr
 				},

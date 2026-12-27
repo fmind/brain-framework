@@ -170,7 +170,7 @@ func (l JSONLLog) healFile(root *os.Root) error {
 		if len(trimmed) == 0 || bytes.IndexByte(trimmed, 0) >= 0 {
 			return nil
 		}
-		var obj map[string]any
+		var obj map[string]any //allow:dynamic-map generic JSONL line reader decodes arbitrary log objects
 		if uerr := json.Unmarshal(trimmed, &obj); uerr != nil || obj == nil {
 			return nil //nolint:nilerr // healing deliberately skips malformed JSONL lines
 		}
@@ -220,7 +220,7 @@ func (l JSONLLog) compactTailFile(root *os.Root, f *os.File) error {
 		if len(trimmed) == 0 || bytes.IndexByte(trimmed, 0) >= 0 {
 			continue
 		}
-		var obj map[string]any
+		var obj map[string]any //allow:dynamic-map generic JSONL line reader decodes arbitrary log objects
 		if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
 			continue
 		}
@@ -278,7 +278,7 @@ func inspectTailFile(f *os.File) (TailIssue, error) {
 		if len(line) == 0 {
 			continue
 		}
-		var obj map[string]any
+		var obj map[string]any //allow:dynamic-map generic JSONL line reader decodes arbitrary log objects
 		if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
 			issue.CorruptLines++
 		}

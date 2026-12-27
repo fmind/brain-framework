@@ -11,10 +11,7 @@ ignore (
 	tmp
 )
 
-tool (
-	github.com/fmind/go-claims/cmd/go-claims
-	golang.org/x/vuln/cmd/govulncheck
-)
+tool github.com/fmind/go-claims/cmd/go-claims
 
 require (
 	charm.land/bubbles/v2 v2.2.2
@@ -24,7 +21,7 @@ require (
 	github.com/fmind/go-claims v0.6.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/google/jsonschema-go v0.4.4
-	github.com/urfave/cli/v3 v3.16.2
+	github.com/urfave/cli/v3 v3.17.0
 	github.com/yuin/goldmark v1.8.8
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/sys v0.51.0
@@ -53,11 +50,8 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
-	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect
 	golang.org/x/tools v0.54.0 // indirect
-	golang.org/x/vuln v1.11.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

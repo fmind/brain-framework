@@ -584,7 +584,7 @@ func (e *watcherEngine) runBuildIfNeeded(ctx context.Context) {
 	e.mu.Lock()
 	cfg := e.cfg
 	e.mu.Unlock()
-	res, err := records.BuildNotes(ctx, e.store, cfg, e.version, false, func(kind, source string, data map[string]any) error {
+	res, err := records.BuildNotes(ctx, e.store, cfg, e.version, false, func(kind, source string, data map[string]any) error { //allow:dynamic-map records event callback carries schema-less event payloads
 		_, _, emitErr := e.bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{})
 		return emitErr
 	})

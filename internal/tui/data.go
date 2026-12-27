@@ -85,7 +85,7 @@ type LoopItem struct {
 	Trigger             string
 	Error               string
 	Detail              string
-	LastRun             map[string]any
+	LastRun             map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
 	LastRunSummary      string
 	SearchBlob          string
 }
@@ -99,7 +99,7 @@ type EventItem struct {
 	Kind       string
 	Source     string
 	Preview    string
-	prettyObj  map[string]any
+	prettyObj  map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
 	SearchBlob string
 }
 
@@ -123,7 +123,7 @@ type LogItem struct {
 	HasDur     bool
 	Message    string
 	Preview    string
-	prettyObj  map[string]any
+	prettyObj  map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
 	SearchBlob string
 }
 
@@ -533,7 +533,7 @@ func normalizeEvents(raw []state.Event, redactor *model.Redactor) (items []Event
 				preview = render.SanitizeLine(string(b))
 			}
 		}
-		prettyObj := map[string]any{
+		prettyObj := map[string]any{ //allow:dynamic-map displays opaque loop last_run and log JSON objects
 			"seq":    ev.Seq,
 			"id":     render.SanitizeLine(ev.ID),
 			"time":   ts,

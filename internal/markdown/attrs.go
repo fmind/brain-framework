@@ -364,7 +364,7 @@ func AttrsMatch(meta map[string]string, excludeAttrs map[string][]string) bool {
 
 // AnyAttrsMatch checks dynamic JSON frontmatter/attributes maps against excludeAttrs,
 // including stringified bool, int, int64, and float64 scalars (and elements inside []any).
-func AnyAttrsMatch(m map[string]any, excludeAttrs map[string][]string) bool {
+func AnyAttrsMatch(m map[string]any, excludeAttrs map[string][]string) bool { //allow:dynamic-map matches arbitrary YAML frontmatter attributes
 	if len(m) == 0 || len(excludeAttrs) == 0 {
 		return false
 	}
@@ -424,14 +424,14 @@ func valueMatchesBlocked(lowKey, val string, blocked []string) bool {
 
 // FrontmatterMatchesAttrs checks both top-level frontmatter fields and nested
 // frontmatter attributes maps against excludeAttrs.
-func FrontmatterMatchesAttrs(fm map[string]any, excludeAttrs map[string][]string) bool {
+func FrontmatterMatchesAttrs(fm map[string]any, excludeAttrs map[string][]string) bool { //allow:dynamic-map matches arbitrary YAML frontmatter attributes
 	if len(fm) == 0 || len(excludeAttrs) == 0 {
 		return false
 	}
 	if AnyAttrsMatch(fm, excludeAttrs) {
 		return true
 	}
-	if attrsMap, ok := fm["attributes"].(map[string]any); ok {
+	if attrsMap, ok := fm["attributes"].(map[string]any); ok { //allow:dynamic-map matches arbitrary YAML frontmatter attributes
 		return AnyAttrsMatch(attrsMap, excludeAttrs)
 	}
 	return false

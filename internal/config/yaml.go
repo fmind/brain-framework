@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/safeio"
+	"github.com/fmind/brain-framework/v43/safeio" //nolint:staticcheck // SA1019: internal caller migrates when safeio moves to internal/ in v44
 )
 
 const (
@@ -42,15 +42,15 @@ func ParseYAML12Strict(data []byte, label string) (any, error) {
 }
 
 // ParseYAML12ObjectStrict parses a strict YAML 1.2 mapping object.
-func ParseYAML12ObjectStrict(data []byte, label string) (map[string]any, error) {
+func ParseYAML12ObjectStrict(data []byte, label string) (map[string]any, error) { //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
 	val, err := ParseYAML12Strict(data, label)
 	if err != nil {
 		return nil, err
 	}
 	if val == nil {
-		return map[string]any{}, nil
+		return map[string]any{}, nil //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
 	}
-	m, ok := val.(map[string]any)
+	m, ok := val.(map[string]any) //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
 	if !ok {
 		return nil, model.NewRuntimeError("yaml_invalid", label+": expected a YAML mapping", nil)
 	}
@@ -61,7 +61,7 @@ func normalizeYAMLInts(v any) any {
 	switch x := v.(type) {
 	case int:
 		return int64(x)
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
 		for k, item := range x {
 			x[k] = normalizeYAMLInts(item)
 		}

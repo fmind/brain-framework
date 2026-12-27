@@ -81,12 +81,12 @@ func DecodeJSONStrict(data []byte, label string, checkDuplicates bool) (any, err
 }
 
 // DecodeJSONObjectStrict decodes a top-level JSON object strictly.
-func DecodeJSONObjectStrict(data []byte, label string, checkDuplicates bool) (map[string]any, error) {
+func DecodeJSONObjectStrict(data []byte, label string, checkDuplicates bool) (map[string]any, error) { //allow:dynamic-map strict JSON decoder returns generic JSON objects
 	val, err := DecodeJSONStrict(data, label, checkDuplicates)
 	if err != nil {
 		return nil, err
 	}
-	obj, ok := val.(map[string]any)
+	obj, ok := val.(map[string]any) //allow:dynamic-map strict JSON decoder returns generic JSON objects
 	if !ok {
 		return nil, NewRuntimeError("invalid_json", label+": expected JSON object", nil)
 	}
@@ -121,11 +121,11 @@ func decodeValue(dec *jsontext.Decoder, label string, depth int, checkDup bool) 
 	}
 }
 
-func decodeObject(dec *jsontext.Decoder, label string, depth int, checkDup bool) (map[string]any, error) {
+func decodeObject(dec *jsontext.Decoder, label string, depth int, checkDup bool) (map[string]any, error) { //allow:dynamic-map strict JSON decoder returns generic JSON objects
 	if depth >= MaxJSONDepth {
 		return nil, NewRuntimeError("json_depth", fmt.Sprintf("%s: JSON nesting exceeds %d levels", label, MaxJSONDepth), nil)
 	}
-	out := make(map[string]any)
+	out := make(map[string]any) //allow:dynamic-map strict JSON decoder returns generic JSON objects
 	for dec.PeekKind() != '}' {
 		keyTok, err := dec.ReadToken()
 		if err != nil || keyTok.Kind() != '"' {

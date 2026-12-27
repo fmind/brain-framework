@@ -1,5 +1,8 @@
 // Package safeio provides confined, symlink-free file I/O, private atomic JSON writes,
 // advisory locking, strict YAML 1.2 parsing, and bounded subprocess execution.
+//
+// Deprecated: brain-framework is a language-agnostic CLI; this Go SDK package
+// will move to internal/ in v44. Invoke the bf CLI instead.
 package safeio
 
 import (
@@ -122,23 +125,23 @@ func LoadStrictYAMLInto(raw, name string, dst any) error {
 }
 
 // ParseFrontmatter splits optional YAML 1.2 frontmatter ("---\n...\n---") from a Markdown document.
-func ParseFrontmatter(raw, name string) (map[string]any, string, error) {
+func ParseFrontmatter(raw, name string) (map[string]any, string, error) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(normalized, "---\n") {
-		return map[string]any{}, raw, nil
+		return map[string]any{}, raw, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
 	block, body, ok := splitFrontmatterClose(normalized[4:])
 	if !ok {
-		return map[string]any{}, raw, nil
+		return map[string]any{}, raw, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
 	parsed, err := loadStrict(block, YAMLOptions{Name: name})
 	if err != nil {
 		return nil, "", wrapYAMLError(err, name, "invalid YAML frontmatter")
 	}
 	if parsed == nil {
-		return map[string]any{}, body, nil
+		return map[string]any{}, body, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
-	mapping, ok := parsed.(map[string]any)
+	mapping, ok := parsed.(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if !ok {
 		prefix := ""
 		if name != "" {
@@ -464,14 +467,14 @@ func writeAndSyncFD(fd int, data []byte, mode os.FileMode, durable bool) error {
 }
 
 // ReadPrivateJSON reads a 0600 owner-only JSON object from path inside a 0700 directory via O_NOFOLLOW.
-func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, error) {
+func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, error) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if limit <= 0 {
 		limit = DefaultMaxPrivateJSONBytes
 	}
 	dfd, err := OpenPrivateDirFD(filepath.Dir(path), DirOptions{Create: false, DirMode: 0o700})
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || !strict {
-			return map[string]any{}, nil
+			return map[string]any{}, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		}
 		return nil, err
 	}
@@ -480,7 +483,7 @@ func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, err
 	fd, err := openRegularAt(dfd, filepath.Base(path), path, unix.O_RDONLY)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || !strict {
-			return map[string]any{}, nil
+			return map[string]any{}, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		}
 		return nil, err
 	}
@@ -490,7 +493,7 @@ func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, err
 		if strict {
 			return nil, err
 		}
-		return map[string]any{}, nil
+		return map[string]any{}, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
 
 	var parsed any
@@ -498,14 +501,14 @@ func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, err
 		if strict {
 			return nil, newError(path+": invalid JSON", err)
 		}
-		return map[string]any{}, nil
+		return map[string]any{}, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
-	obj, ok := parsed.(map[string]any)
+	obj, ok := parsed.(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if !ok || obj == nil {
 		if strict {
 			return nil, newError(path+": expected a JSON object", nil)
 		}
-		return map[string]any{}, nil
+		return map[string]any{}, nil //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
 	return obj, nil
 }

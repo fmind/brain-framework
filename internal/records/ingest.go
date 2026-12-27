@@ -28,7 +28,7 @@ type IngestOptions struct {
 	SchemaName   string
 	AllowRemoval bool
 	DryRun       bool
-	EmitEvent    func(kind, source string, data map[string]any) error
+	EmitEvent    func(kind, source string, data map[string]any) error //allow:dynamic-map emits schema-less ingest event payload
 	BuildSig     string
 }
 
@@ -308,7 +308,7 @@ func emitIngested(opts IngestOptions, res IngestResult) {
 	if opts.EmitEvent == nil {
 		return
 	}
-	data := map[string]any{
+	data := map[string]any{ //allow:dynamic-map emits schema-less ingest event payload
 		"source":  res.Source,
 		"mode":    res.Mode,
 		"added":   res.Added,

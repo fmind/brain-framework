@@ -282,7 +282,7 @@ func constructNode(node *yaml.Node, name string) (any, error) {
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		out := make(map[string]any, len(node.Content)/2)
+		out := make(map[string]any, len(node.Content)/2) //allow:dynamic-map deprecated v43 public SDK YAML decoder produces generic maps
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			val, err := constructNode(node.Content[i+1], name)
 			if err != nil {

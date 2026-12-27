@@ -85,12 +85,12 @@ func compileEvalSchema() (*jsonschema.Resolved, error) {
 }
 
 // ValidateConfigDoc validates a parsed bf.yaml object against the embedded bf.schema.json.
-func ValidateConfigDoc(obj map[string]any) error {
+func ValidateConfigDoc(obj map[string]any) error { //allow:dynamic-map validates arbitrary JSON/YAML config and eval documents
 	_, err := validateConfigDocBytes(obj)
 	return err
 }
 
-func validateConfigDocBytes(obj map[string]any) ([]byte, error) {
+func validateConfigDocBytes(obj map[string]any) ([]byte, error) { //allow:dynamic-map validates arbitrary JSON/YAML config and eval documents
 	sch, err := compileBFSchema()
 	if err != nil {
 		return nil, model.NewRuntimeError("config_error", "compile embedded bf.schema.json: "+err.Error(), err)
@@ -111,7 +111,7 @@ func validateConfigDocBytes(obj map[string]any) ([]byte, error) {
 
 // ValidateEvalDocBytes validates a parsed evals/cases.yaml object against the embedded eval.schema.json
 // and returns its canonical JSON encoding for typed decoding.
-func ValidateEvalDocBytes(obj map[string]any, label string) ([]byte, error) {
+func ValidateEvalDocBytes(obj map[string]any, label string) ([]byte, error) { //allow:dynamic-map validates arbitrary JSON/YAML config and eval documents
 	sch, err := compileEvalSchema()
 	if err != nil {
 		return nil, model.NewUsageError("compile embedded eval.schema.json: " + err.Error())

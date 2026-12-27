@@ -288,9 +288,20 @@ func (e *runtimeEnv) cmdPause() *cli.Command {
 				return err
 			}
 			if cmd.Bool("json") {
-				res := map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "paused": targets}
+				res := struct {
+					OK          bool     `json:"ok"`
+					Brain       string   `json:"brain"`
+					Root        string   `json:"root"`
+					Paused      []string `json:"paused"`
+					PausedUntil string   `json:"paused_until,omitempty"`
+				}{
+					OK:     true,
+					Brain:  cfg.Name,
+					Root:   store.RootPath(),
+					Paused: targets,
+				}
 				if !until.IsZero() {
-					res["paused_until"] = until.Format(time.RFC3339)
+					res.PausedUntil = until.Format(time.RFC3339)
 				}
 				return e.writeJSON(res)
 			}
@@ -322,7 +333,17 @@ func (e *runtimeEnv) cmdResume() *cli.Command {
 				return err
 			}
 			if cmd.Bool("json") {
-				return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "resumed": targets})
+				return e.writeJSON(struct {
+					OK      bool     `json:"ok"`
+					Brain   string   `json:"brain"`
+					Root    string   `json:"root"`
+					Resumed []string `json:"resumed"`
+				}{
+					OK:      true,
+					Brain:   cfg.Name,
+					Root:    store.RootPath(),
+					Resumed: targets,
+				})
 			}
 			return e.writeText("resumed: " + strings.Join(targets, ", ") + "\n")
 		},
@@ -346,7 +367,7 @@ func (e *runtimeEnv) cmdEmit() *cli.Command {
 				return model.NewUsageError("bf emit requires exactly one KIND argument")
 			}
 			kind := cmd.Args().First()
-			data := map[string]any{}
+			data := map[string]any{} //allow:dynamic-map event payload is arbitrary user JSON object
 			if raw := strings.TrimSpace(cmd.String("data")); raw != "" {
 				obj, err := model.DecodeJSONObjectStrict([]byte(raw), "--data", true)
 				if err != nil {
@@ -369,15 +390,22 @@ func (e *runtimeEnv) cmdEmit() *cli.Command {
 				return err
 			}
 			if cmd.Bool("json") {
-				res := map[string]any{
-					"ok":      true,
-					"brain":   cfg.Name,
-					"root":    store.RootPath(),
-					"deduped": deduped,
-					"dry_run": cmd.Bool("dry-run"),
+				res := struct {
+					OK     bool         `json:"ok"`
+					Brain  string       `json:"brain"`
+					Root   string       `json:"root"`
+					Dedup  bool         `json:"deduped"`
+					DryRun bool         `json:"dry_run"`
+					Event  *state.Event `json:"event,omitempty"`
+				}{
+					OK:     true,
+					Brain:  cfg.Name,
+					Root:   store.RootPath(),
+					Dedup:  deduped,
+					DryRun: cmd.Bool("dry-run"),
 				}
 				if len(evs) > 0 {
-					res["event"] = evs[0]
+					res.Event = &evs[0]
 				}
 				return e.writeJSON(res)
 			}
@@ -552,7 +580,19 @@ func (e *runtimeEnv) runStateShow(cmd *cli.Command) error {
 		return err
 	}
 	if cmd.Bool("json") {
-		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "loop": spec, "state": st})
+		return e.writeJSON(struct {
+			OK    bool             `json:"ok"`
+			Brain string           `json:"brain"`
+			Root  string           `json:"root"`
+			Loop  config.LoopSpec  `json:"loop"`
+			State *state.LoopState `json:"state"`
+		}{
+			OK:    true,
+			Brain: cfg.Name,
+			Root:  store.RootPath(),
+			Loop:  spec,
+			State: st,
+		})
 	}
 	return e.writeText(render.FormatStateShow(spec, st))
 }
@@ -571,7 +611,19 @@ func (e *runtimeEnv) runStateReset(cmd *cli.Command) error {
 		return err
 	}
 	if cmd.Bool("json") {
-		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "reset": targets, "errors_only": cmd.Bool("errors")})
+		return e.writeJSON(struct {
+			OK         bool     `json:"ok"`
+			Brain      string   `json:"brain"`
+			Root       string   `json:"root"`
+			Reset      []string `json:"reset"`
+			ErrorsOnly bool     `json:"errors_only"`
+		}{
+			OK:         true,
+			Brain:      cfg.Name,
+			Root:       store.RootPath(),
+			Reset:      targets,
+			ErrorsOnly: cmd.Bool("errors"),
+		})
 	}
 	mode := "reset"
 	if cmd.Bool("errors") {
@@ -617,7 +669,19 @@ func (e *runtimeEnv) runStatePrune(cmd *cli.Command) error {
 		return err
 	}
 	if cmd.Bool("json") {
-		return e.writeJSON(map[string]any{"ok": true, "brain": cfg.Name, "root": store.RootPath(), "dry_run": cmd.Bool("dry-run"), "pruned": pruned})
+		return e.writeJSON(struct {
+			OK     bool            `json:"ok"`
+			Brain  string          `json:"brain"`
+			Root   string          `json:"root"`
+			DryRun bool            `json:"dry_run"`
+			Pruned state.OrphanSet `json:"pruned"`
+		}{
+			OK:     true,
+			Brain:  cfg.Name,
+			Root:   store.RootPath(),
+			DryRun: cmd.Bool("dry-run"),
+			Pruned: pruned,
+		})
 	}
 	label := "pruned"
 	if cmd.Bool("dry-run") {

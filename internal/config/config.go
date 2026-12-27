@@ -247,7 +247,7 @@ func ParseBytes(raw []byte) (*Config, error) {
 	return parseConfigMap(obj)
 }
 
-func parseConfigMap(obj map[string]any) (*Config, error) {
+func parseConfigMap(obj map[string]any) (*Config, error) { //allow:dynamic-map decodes dynamic bf.yaml configuration tree
 	ver, err := requireInt(obj, "version", "bf.yaml")
 	if err != nil {
 		return nil, err
@@ -277,7 +277,7 @@ func parseConfigMap(obj map[string]any) (*Config, error) {
 	return cfg, nil
 }
 
-func requireInt(m map[string]any, key, label string) (int, error) {
+func requireInt(m map[string]any, key, label string) (int, error) { //allow:dynamic-map decodes dynamic bf.yaml configuration tree
 	v, ok := m[key]
 	if !ok || v == nil {
 		return 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s.%s is required", label, key), nil)

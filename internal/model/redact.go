@@ -266,8 +266,8 @@ func (r *Redactor) RedactValue(val any) any {
 			}
 		}
 		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
+	case map[string]any: //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
+		out := make(map[string]any, len(v)) //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
 		for k, item := range v {
 			ck := r.Redact(k)
 			if kvKeyRe.MatchString(k) && item != nil && item != "" {

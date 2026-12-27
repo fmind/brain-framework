@@ -415,11 +415,16 @@ func buildAndSwapExport(
 		}
 		return 0, model.NewRuntimeError("export_build_failed", "view export build failed: "+detail, nil)
 	}
-	marker := map[string]any{
-		"bf_view_export": exportMarkerVersion,
-		"source_brain":   cfg.Name,
-		"view":           view.Name,
-		"fingerprint":    fingerprint,
+	marker := struct {
+		BFViewExport int    `json:"bf_view_export"`
+		SourceBrain  string `json:"source_brain"`
+		View         string `json:"view"`
+		Fingerprint  string `json:"fingerprint"`
+	}{
+		BFViewExport: exportMarkerVersion,
+		SourceBrain:  cfg.Name,
+		View:         view.Name,
+		Fingerprint:  fingerprint,
 	}
 	markerRaw, err := model.EncodeJSON(marker)
 	if err != nil {
@@ -445,40 +450,51 @@ func buildAndSwapExport(
 }
 
 func writeStagedExport(store, stage *fsx.Store, cfg *config.Config, view config.ViewSpec, notePaths, srcNames []string) (int, error) {
-	sourcesOut := map[string]any{}
+	type exportSourceDoc struct {
+		Description string `yaml:"description,omitempty"`
+		Schema      string `yaml:"schema,omitempty"`
+	}
+	type exportViewDoc struct {
+		Description string   `yaml:"description,omitempty"`
+		Notes       []string `yaml:"notes,omitempty"`
+		Sources     []string `yaml:"sources,omitempty"`
+	}
+	type exportConfigDoc struct {
+		Version     int                        `yaml:"version"`
+		Name        string                     `yaml:"name"`
+		Timezone    string                     `yaml:"timezone"`
+		Description string                     `yaml:"description,omitempty"`
+		Sources     map[string]exportSourceDoc `yaml:"sources,omitempty"`
+		Views       map[string]exportViewDoc   `yaml:"views,omitempty"`
+	}
+	sourcesOut := make(map[string]exportSourceDoc, len(srcNames))
 	for _, src := range srcNames {
-		entry := map[string]any{}
+		var entry exportSourceDoc
 		if spec, ok := cfg.Sources[src]; ok && spec.Description != "" {
-			entry["description"] = spec.Description
+			entry.Description = spec.Description
 		}
 		if effSch := cfg.EffectiveSourceSchema(src); effSch != src {
-			entry["schema"] = effSch
+			entry.Schema = effSch
 		}
 		sourcesOut[src] = entry
 	}
-	cfgDoc := map[string]any{
-		"version":  model.FormatVersion,
-		"name":     clampBrainName(cfg.Name + "-" + view.Name),
-		"timezone": cfg.Timezone,
-	}
-	if view.Description != "" {
-		cfgDoc["description"] = view.Description
+	cfgDoc := exportConfigDoc{
+		Version:     model.FormatVersion,
+		Name:        clampBrainName(cfg.Name + "-" + view.Name),
+		Timezone:    cfg.Timezone,
+		Description: view.Description,
 	}
 	if len(sourcesOut) > 0 {
-		cfgDoc["sources"] = sourcesOut
+		cfgDoc.Sources = sourcesOut
 	}
 	if len(view.Notes) > 0 || len(srcNames) > 0 {
-		viewDoc := map[string]any{}
-		if view.Description != "" {
-			viewDoc["description"] = view.Description
+		cfgDoc.Views = map[string]exportViewDoc{
+			view.Name: {
+				Description: view.Description,
+				Notes:       view.Notes,
+				Sources:     srcNames,
+			},
 		}
-		if len(view.Notes) > 0 {
-			viewDoc["notes"] = view.Notes
-		}
-		if len(srcNames) > 0 {
-			viewDoc["sources"] = srcNames
-		}
-		cfgDoc["views"] = map[string]any{view.Name: viewDoc}
 	}
 	cfgBytes, err := yaml.Marshal(cfgDoc)
 	if err != nil {
@@ -707,11 +723,11 @@ func typedScalarToken(v any) string {
 	}
 }
 
-func memoryMatchesExcludeAttrs(rec map[string]any, excludeAttrs map[string][]string) bool {
+func memoryMatchesExcludeAttrs(rec map[string]any, excludeAttrs map[string][]string) bool { //allow:dynamic-map matches arbitrary record frontmatter attributes
 	if len(excludeAttrs) == 0 {
 		return false
 	}
-	if attrsMap, ok := rec["attributes"].(map[string]any); ok && markdown.AnyAttrsMatch(attrsMap, excludeAttrs) {
+	if attrsMap, ok := rec["attributes"].(map[string]any); ok && markdown.AnyAttrsMatch(attrsMap, excludeAttrs) { //allow:dynamic-map matches arbitrary record frontmatter attributes
 		return true
 	}
 	return markdown.AnyAttrsMatch(rec, excludeAttrs)

@@ -55,7 +55,7 @@ type ExecResult struct {
 	Status     string         `json:"status"` // "ok", "skipped", "deferred", "failed", "busy", "stopped", "dry_run"
 	ExitCode   int            `json:"exit_code"`
 	DurationMs int            `json:"duration_ms"`
-	Summary    map[string]any `json:"summary,omitempty"`
+	Summary    map[string]any `json:"summary,omitempty"` //allow:dynamic-map handles opaque loop summary and event data maps
 	Error      string         `json:"error,omitempty"`
 	Skipped    bool           `json:"skipped,omitzero"`
 	Deferred   bool           `json:"deferred,omitzero"`
@@ -189,7 +189,7 @@ func recordExecStopped(store *fsx.Store, loop config.LoopSpec, opts ExecOptions,
 		st.LastEnd = nowISO
 		st.DurationMs = durMs
 	})
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{
+	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
 		"time":        nowISO,
 		"severity":    "INFO",
 		"message":     "loop.stopped",
@@ -219,10 +219,10 @@ func processLoopStdout(
 	opts ExecOptions,
 	stdout []byte,
 	secrets []string,
-) (map[string]any, error) {
+) (map[string]any, error) { //allow:dynamic-map handles opaque loop summary and event data maps
 	trimmed := bytes.TrimSpace(stdout)
 	if len(trimmed) == 0 && (loop.Ingest == nil || loop.Ingest.Mode != "snapshot") {
-		return map[string]any{"ok": true}, nil
+		return map[string]any{"ok": true}, nil //allow:dynamic-map handles opaque loop summary and event data maps
 	}
 	if loop.Ingest != nil {
 		bus := opts.Bus
@@ -234,7 +234,7 @@ func processLoopStdout(
 			Mode:       loop.Ingest.Mode,
 			SchemaName: loop.Ingest.Schema,
 			BuildSig:   records.BuildSignature(store, cfg, opts.Version),
-			EmitEvent: func(kind, source string, data map[string]any) error {
+			EmitEvent: func(kind, source string, data map[string]any) error { //allow:dynamic-map handles opaque loop summary and event data maps
 				_, _, eerr := bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 				return eerr
 			},
@@ -242,7 +242,7 @@ func processLoopStdout(
 		if err != nil {
 			return nil, err
 		}
-		sum := map[string]any{
+		sum := map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
 			"ok":        true,
 			"mode":      loop.Ingest.Mode,
 			"added":     res.Added,
@@ -266,14 +266,14 @@ func processLoopStdout(
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "emitted": n}, nil
+		return map[string]any{"ok": true, "emitted": n}, nil //allow:dynamic-map handles opaque loop summary and event data maps
 	}
 	if trimmed[0] == '{' && !bytes.Contains(trimmed, []byte{'\n'}) {
 		if obj, err := model.DecodeJSONObjectStrict(trimmed, loop.Name, false); err == nil {
 			return state.CompactSummary(obj, secrets), nil
 		}
 	}
-	return map[string]any{"ok": true}, nil
+	return map[string]any{"ok": true}, nil //allow:dynamic-map handles opaque loop summary and event data maps
 }
 
 func recordExecOutcome(
@@ -284,7 +284,7 @@ func recordExecOutcome(
 	runID string,
 	durMs, exitCode int,
 	status string,
-	summary map[string]any,
+	summary map[string]any, //allow:dynamic-map handles opaque loop summary and event data maps
 	errMsg string,
 	secrets []string,
 ) ExecResult {
@@ -342,7 +342,7 @@ func recordExecOutcome(
 		logMsg = "loop.deferred"
 		sev = "WARN"
 	}
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{
+	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
 		"time":        nowISO,
 		"severity":    sev,
 		"message":     logMsg,
@@ -362,7 +362,7 @@ func recordExecOutcome(
 		}
 		_, _, _ = bus.EmitBatch(loop.Name, []state.EventEntry{{
 			Kind: "loop.succeeded",
-			Data: map[string]any{"loop": loop.Name, "run": runID, "duration_ms": durMs},
+			Data: map[string]any{"loop": loop.Name, "run": runID, "duration_ms": durMs}, //allow:dynamic-map handles opaque loop summary and event data maps
 		}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 	}
 	return ExecResult{
@@ -412,7 +412,7 @@ func recordExecFailure(
 			deadLettered = recordEventFailure(st, opts.Events, nowISO)
 		}
 	})
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{
+	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
 		"time":        nowISO,
 		"severity":    "ERROR",
 		"message":     "loop.failed",
@@ -431,7 +431,7 @@ func recordExecFailure(
 	}
 	_, _, _ = bus.EmitBatch(loop.Name, []state.EventEntry{{ //nolint:dogsled // best-effort notification event
 		Kind: "loop.failed",
-		Data: map[string]any{"loop": loop.Name, "run": runID, "exit_code": exitCode, "error": safeErr},
+		Data: map[string]any{"loop": loop.Name, "run": runID, "exit_code": exitCode, "error": safeErr}, //allow:dynamic-map handles opaque loop summary and event data maps
 	}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 	return ExecResult{
 		OK:         false,
@@ -499,7 +499,7 @@ func recordScheduleOutcome(st *state.LoopState, sc config.ScheduleTrigger, nowIS
 	st.LastScheduled = nowISO
 }
 
-func hasCorpusChange(summary map[string]any) bool {
+func hasCorpusChange(summary map[string]any) bool { //allow:dynamic-map handles opaque loop summary and event data maps
 	for _, k := range []string{"added", "updated", "removed", "emitted"} {
 		switch v := summary[k].(type) {
 		case int:

@@ -37,7 +37,7 @@ type LogsResult struct {
 	Count     int              `json:"count"`
 	Total     *int             `json:"total,omitempty"`
 	Truncated bool             `json:"truncated,omitzero"`
-	Items     []map[string]any `json:"items"`
+	Items     []map[string]any `json:"items"` //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 }
 
 // ReadLogs performs strictly read-only reverse-tail inspection of logs/<loop>.jsonl
@@ -56,7 +56,7 @@ func ReadLogs(store *fsx.Store, cfg *config.Config, opts LogsOptions) (LogsResul
 	if opts.All {
 		perLimit = 0
 	}
-	var selected []map[string]any
+	var selected []map[string]any //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	var truncated bool
 	if lp != "" {
 		selected, truncated, err = readOneLogFile(store, lp, opts.ErrorsOnly, rid, cutoff, perLimit)
@@ -67,9 +67,9 @@ func ReadLogs(store *fsx.Store, cfg *config.Config, opts LogsOptions) (LogsResul
 		return LogsResult{}, err
 	}
 	redactor := model.NewRedactor(nil)
-	items := make([]map[string]any, 0, len(selected))
+	items := make([]map[string]any, 0, len(selected)) //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	for _, it := range selected {
-		if safe, ok := redactor.RedactValue(it).(map[string]any); ok {
+		if safe, ok := redactor.RedactValue(it).(map[string]any); ok { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 			items = append(items, safe)
 		}
 	}
@@ -147,7 +147,7 @@ type rankedLogEntry struct {
 	ts   string
 	loop string
 	idx  int
-	item map[string]any
+	item map[string]any //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 }
 
 type logFileCandidate struct {
@@ -157,7 +157,7 @@ type logFileCandidate struct {
 
 const logMtimeSlack = 5 * time.Second
 
-func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {
+func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	candidates, err := discoverLogCandidates(store)
 	if err != nil || len(candidates) == 0 {
 		return nil, false, err
@@ -182,7 +182,7 @@ func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff tim
 		truncated = true
 		multi = multi[len(multi)-limit:]
 	}
-	out := make([]map[string]any, len(multi))
+	out := make([]map[string]any, len(multi)) //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	for i, r := range multi {
 		out[i] = r.item
 	}
@@ -235,7 +235,7 @@ func logCandidateBeforeBound(mtime, cutoff, threshold time.Time, hasThreshold bo
 	return hasThreshold && mtime.Before(threshold.Add(-logMtimeSlack))
 }
 
-func appendRankedLogRows(dst []rankedLogEntry, stem string, rows []map[string]any) []rankedLogEntry {
+func appendRankedLogRows(dst []rankedLogEntry, stem string, rows []map[string]any) []rankedLogEntry { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	for i, item := range rows {
 		dst = append(dst, rankedLogEntry{
 			ts:   model.TSKey(model.StringField(item, "time"), true),
@@ -265,7 +265,7 @@ func sortRankedLogs(multi []rankedLogEntry) {
 	})
 }
 
-func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {
+func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	rel := state.LogRel(loopName)
 	f, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
 	if err != nil {
@@ -277,7 +277,7 @@ func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID st
 	defer func() { _ = f.Close() }()
 	// Push filters and bounded limit straight into ReadLinesReverse so default --limit 20
 	// avoids decoding full 32 MiB log histories.
-	var matched []map[string]any
+	var matched []map[string]any //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	_, fileTrunc, err := fsx.ReadLinesReverse(f, maxLogReadBytes, limit, func(ln []byte) bool {
 		trimmed := bytes.TrimSpace(ln)
 		if len(trimmed) == 0 {
@@ -314,7 +314,7 @@ func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID st
 	return matched, fileTrunc, nil
 }
 
-func entryMatchesSince(entry map[string]any, cutoff time.Time) bool {
+func entryMatchesSince(entry map[string]any, cutoff time.Time) bool { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	for _, key := range []string{"time", "ended", "started"} {
 		if raw := model.StringField(entry, key); raw != "" {
 			ts, ok := model.ParseISOUTC(raw)
@@ -326,7 +326,7 @@ func entryMatchesSince(entry map[string]any, cutoff time.Time) bool {
 
 // IsErrorLogEntry reports whether a structured log entry represents a real failure,
 // explicitly excluding skipped (exit 10) and deferred (exit 75) runs.
-func IsErrorLogEntry(entry map[string]any) bool {
+func IsErrorLogEntry(entry map[string]any) bool { //allow:dynamic-map reads and filters heterogeneous JSONL loop log entries
 	msg := model.StringField(entry, "message")
 	if msg == "loop.skipped" || msg == "loop.deferred" {
 		return false

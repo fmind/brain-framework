@@ -282,8 +282,8 @@ type Record struct {
 	Headings      []Heading      `json:"headings,omitempty"`
 	Links         []Link         `json:"links,omitempty"`
 	Tasks         []Task         `json:"tasks,omitempty"`
-	Attributes    map[string]any `json:"attributes,omitempty"`
-	Extra         map[string]any `json:",embed"`
+	Attributes    map[string]any `json:"attributes,omitempty"` //allow:dynamic-map Record holds extensible attributes and embedded extra fields
+	Extra         map[string]any `json:",embed"`               //allow:dynamic-map Record holds extensible attributes and embedded extra fields
 }
 
 // EffectiveTS returns Updated when present, otherwise Created.
@@ -309,7 +309,7 @@ func (r Record) CombinedAliases() []string {
 }
 
 // StringField extracts a string value from m, returning "" if absent or wrong type.
-func StringField(m map[string]any, key string) string {
+func StringField(m map[string]any, key string) string { //allow:dynamic-map Record holds extensible attributes and embedded extra fields
 	if m == nil {
 		return ""
 	}
@@ -320,7 +320,7 @@ func StringField(m map[string]any, key string) string {
 }
 
 // StringSlice extracts string elements from a []any or []string field.
-func StringSlice(m map[string]any, key string) []string {
+func StringSlice(m map[string]any, key string) []string { //allow:dynamic-map Record holds extensible attributes and embedded extra fields
 	if m == nil {
 		return nil
 	}

@@ -345,9 +345,9 @@ func parseEventLine(raw []byte) (Event, bool) {
 	if !ok {
 		return Event{}, false
 	}
-	data, _ := obj["data"].(map[string]any)
+	data, _ := obj["data"].(map[string]any) //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 	if data == nil {
-		data = map[string]any{}
+		data = map[string]any{} //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 	}
 	return Event{
 		Seq:    seq,
@@ -372,18 +372,18 @@ func asPositiveInt(v any) (int, bool) {
 	}
 }
 
-func redactMap(m map[string]any) map[string]any {
+func redactMap(m map[string]any) map[string]any { //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 	return redactMapWithSecrets(m, nil)
 }
 
-func redactMapWithSecrets(m map[string]any, secrets []string) map[string]any {
+func redactMapWithSecrets(m map[string]any, secrets []string) map[string]any { //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 	if len(m) == 0 {
-		return map[string]any{}
+		return map[string]any{} //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 	}
-	if safe, ok := model.NewRedactor(secrets).RedactValue(m).(map[string]any); ok {
+	if safe, ok := model.NewRedactor(secrets).RedactValue(m).(map[string]any); ok { //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 		return safe
 	}
-	return map[string]any{}
+	return map[string]any{} //allow:dynamic-map scans and redacts arbitrary event JSON data maps
 }
 
 func randHex4() string {

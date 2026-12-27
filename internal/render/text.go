@@ -374,7 +374,7 @@ func FormatLogs(res retrieve.LogsResult) string {
 	return out
 }
 
-func formatOptionalNumber(m map[string]any, key, suffix string) string {
+func formatOptionalNumber(m map[string]any, key, suffix string) string { //allow:dynamic-map formats numeric field from arbitrary summary map
 	raw, ok := m[key]
 	if !ok || raw == nil {
 		return ""

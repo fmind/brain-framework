@@ -229,7 +229,7 @@ func validateMemoryRow(
 	}
 	if rawLinks, ok := rawMap["links"].([]any); ok {
 		for _, item := range rawLinks {
-			if lm, ok := item.(map[string]any); ok {
+			if lm, ok := item.(map[string]any); ok { //allow:dynamic-map inspects dynamic JSONL memory record link objects
 				rec.Links = append(rec.Links, model.Link{
 					To:   model.StringField(lm, "to"),
 					Kind: model.StringField(lm, "kind"),

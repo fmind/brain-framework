@@ -1,5 +1,8 @@
 // Package loopstate manages confined per-loop decisions, seen references,
 // and thread origin indexes for autonomous brain loops.
+//
+// Deprecated: brain-framework is a language-agnostic CLI; this Go SDK package
+// will move to internal/ in v44. Invoke the bf CLI instead.
 package loopstate
 
 import (
@@ -15,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/safeio"
+	"github.com/fmind/brain-framework/v43/safeio" //nolint:staticcheck // SA1019: deprecated SDK package shares helpers with safeio until both move to internal/ in v44
 )
 
 // Default caps and retention limits for loop state files.
@@ -127,7 +130,7 @@ func SeenRefsPath(brain, loopName string, env map[string]string) (string, bool) 
 }
 
 // PruneSeen drops malformed or expired entries from seen-refs.json and caps at SeenMaxEntries.
-func PruneSeen(entries map[string]any, now time.Time) map[string]map[string]string {
+func PruneSeen(entries map[string]any, now time.Time) map[string]map[string]string { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	cutoff := now.UTC().AddDate(0, 0, -SeenTTLDays)
 	type seenItem struct {
 		stamp  string
@@ -136,7 +139,7 @@ func PruneSeen(entries map[string]any, now time.Time) map[string]map[string]stri
 	}
 	var kept []seenItem
 	for ref, raw := range entries {
-		m, ok := raw.(map[string]any)
+		m, ok := raw.(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		if !ok {
 			continue
 		}
@@ -191,9 +194,9 @@ func RecordSeenRefsFile(path string, updates map[string]string, now time.Time) {
 		for ref, digest := range updates {
 			current[ref] = map[string]string{"hash": digest, "seen_at": stamp}
 		}
-		asAny := make(map[string]any, len(current))
+		asAny := make(map[string]any, len(current)) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		for k, v := range current {
-			asAny[k] = map[string]any{"hash": v["hash"], "seen_at": v["seen_at"]}
+			asAny[k] = map[string]any{"hash": v["hash"], "seen_at": v["seen_at"]} //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		}
 		return safeio.WritePrivateJSON(path, PruneSeen(asAny, now), true)
 	})
@@ -228,7 +231,7 @@ func isValidRecordDecisionAction(action string) bool {
 }
 
 // PruneDecisions drops invalid or expired entries from decisions.json and caps at DecisionsMaxEntries.
-func PruneDecisions(entries map[string]any, now time.Time) map[string]map[string]string {
+func PruneDecisions(entries map[string]any, now time.Time) map[string]map[string]string { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	nowUTC := now.UTC()
 	type decItem struct {
 		updated string
@@ -238,7 +241,7 @@ func PruneDecisions(entries map[string]any, now time.Time) map[string]map[string
 	var kept []decItem
 	for key, raw := range entries {
 		trimmedKey := safeio.TruncateRunes(strings.TrimSpace(key), 256)
-		m, ok := raw.(map[string]any)
+		m, ok := raw.(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		if trimmedKey == "" || !ok {
 			continue
 		}
@@ -314,7 +317,7 @@ func LoadActiveDecisions(brain, loopName string, env map[string]string, now time
 }
 
 // RecordDecisions validates and persists ignore/snooze/done/unignore decisions, returning saved entries.
-func RecordDecisions(brain string, updates []map[string]any, loopName string, env map[string]string, now time.Time) []map[string]string {
+func RecordDecisions(brain string, updates []map[string]any, loopName string, env map[string]string, now time.Time) []map[string]string { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	path, ok := DecisionsPath(brain, loopName, env)
 	if !ok {
 		return nil
@@ -375,9 +378,9 @@ func RecordDecisions(brain string, updates []map[string]any, loopName string, en
 				"updated": item.entry["updated"],
 			})
 		}
-		asAny := make(map[string]any, len(current))
+		asAny := make(map[string]any, len(current)) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		for k, v := range current {
-			asAny[k] = map[string]any{
+			asAny[k] = map[string]any{ //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 				"action":  v["action"],
 				"until":   v["until"],
 				"reason":  v["reason"],
@@ -427,7 +430,7 @@ func IsSuppressedByDecision(key, ref string, decisions map[string]map[string]str
 }
 
 // ExtractDecisionBlocks strips fenced ```loop-decision JSON object blocks in O(n) time.
-func ExtractDecisionBlocks(reply string) (cleaned string, items []map[string]any, malformed int) {
+func ExtractDecisionBlocks(reply string) (cleaned string, items []map[string]any, malformed int) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if !strings.Contains(reply, decisionFenceOpen) {
 		return reply, nil, 0
 	}
@@ -465,7 +468,7 @@ func ExtractDecisionBlocks(reply string) (cleaned string, items []map[string]any
 	return cleaned, items, malformed
 }
 
-func parseDecisionObject(raw string) (obj map[string]any, ok, bad bool) {
+func parseDecisionObject(raw string) (obj map[string]any, ok, bad bool) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, false, false
@@ -474,7 +477,7 @@ func parseDecisionObject(raw string) (obj map[string]any, ok, bad bool) {
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return nil, false, true
 	}
-	m, isObj := parsed.(map[string]any)
+	m, isObj := parsed.(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if !isObj || m == nil {
 		return nil, false, true
 	}
@@ -552,7 +555,7 @@ func RecordThreadOrigin(brain, messageSource, conversation string, input ThreadO
 		if len(cleanRefs) == 0 {
 			cleanRefs = preservedGatedRefs(origins[conversation])
 		}
-		entry := map[string]any{
+		entry := map[string]any{ //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 			"source":  input.Source,
 			"ref":     input.Ref,
 			"title":   safeio.TruncateRunes(input.Title, 120),
@@ -570,25 +573,25 @@ func RecordThreadOrigin(brain, messageSource, conversation string, input ThreadO
 	})
 }
 
-func loadThreadOriginsMap(path string) (map[string]map[string]any, error) {
+func loadThreadOriginsMap(path string) (map[string]map[string]any, error) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	loaded, err := safeio.ReadPrivateJSON(path, MaxThreadOriginsBytes, true)
 	if err != nil {
 		ioErr, ok := errors.AsType[*safeio.Error](err)
 		if !ok || (!strings.Contains(ioErr.Error(), "invalid JSON") && !strings.Contains(ioErr.Error(), "expected a JSON object")) {
 			return nil, err
 		}
-		loaded = map[string]any{}
+		loaded = map[string]any{} //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
-	origins := make(map[string]map[string]any, len(loaded)+1)
+	origins := make(map[string]map[string]any, len(loaded)+1) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	for k, v := range loaded {
-		if m, ok := v.(map[string]any); ok {
+		if m, ok := v.(map[string]any); ok { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 			origins[k] = m
 		}
 	}
 	return origins, nil
 }
 
-func preservedGatedRefs(prev map[string]any) []string {
+func preservedGatedRefs(prev map[string]any) []string { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if prev == nil {
 		return nil
 	}
@@ -608,11 +611,11 @@ func filterGatedRefs(refs []string) []string {
 	return out
 }
 
-func trimOrigins(origins map[string]map[string]any, limit int) map[string]map[string]any {
+func trimOrigins(origins map[string]map[string]any, limit int) map[string]map[string]any { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	type kv struct {
 		key     string
 		updated string
-		val     map[string]any
+		val     map[string]any //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	}
 	items := make([]kv, 0, len(origins))
 	for k, v := range origins {
@@ -628,7 +631,7 @@ func trimOrigins(origins map[string]map[string]any, limit int) map[string]map[st
 		}
 		return cmp.Compare(a.key, b.key)
 	})
-	trimmed := make(map[string]map[string]any, limit)
+	trimmed := make(map[string]map[string]any, limit) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	for _, item := range items[:min(len(items), limit)] {
 		trimmed[item.key] = item.val
 	}
@@ -636,7 +639,7 @@ func trimOrigins(origins map[string]map[string]any, limit int) map[string]map[st
 }
 
 // LookupReplyOrigin finds the recorded assistant origin for conversation in the O(1) thread-origins.json index.
-func LookupReplyOrigin(brain, messageSource, conversation string) (map[string]any, bool) {
+func LookupReplyOrigin(brain, messageSource, conversation string) (map[string]any, bool) { //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if brain == "" || messageSource == "" || conversation == "" {
 		return nil, false
 	}
@@ -648,7 +651,7 @@ func LookupReplyOrigin(brain, messageSource, conversation string) (map[string]an
 	if err != nil {
 		return nil, false
 	}
-	entry, ok := loaded[conversation].(map[string]any)
+	entry, ok := loaded[conversation].(map[string]any) //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 	if !ok {
 		return nil, false
 	}
@@ -656,7 +659,7 @@ func LookupReplyOrigin(brain, messageSource, conversation string) (map[string]an
 	if !ok || src == "" {
 		return nil, false
 	}
-	info := map[string]any{
+	info := map[string]any{ //allow:dynamic-map deprecated v43 public SDK preserves exported signatures until v44
 		"source": src,
 		"ref":    stringField(entry["ref"]),
 		"title":  safeio.TruncateRunes(stringField(entry["title"]), 120),

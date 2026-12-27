@@ -7,7 +7,7 @@ import (
 )
 
 // MatchesWhere reports whether obj satisfies every dot-path predicate in where.
-func MatchesWhere(obj map[string]any, where map[string]EventPredicate) bool {
+func MatchesWhere(obj map[string]any, where map[string]EventPredicate) bool { //allow:dynamic-map evaluates predicates over schema-less event payloads
 	for path, pred := range where {
 		val, found := WalkMapPath(obj, strings.Split(path, "."))
 		if !EvalPredicate(pred, val, found) {
@@ -21,7 +21,7 @@ func MatchesWhere(obj map[string]any, where map[string]EventPredicate) bool {
 func WalkMapPath(cur any, parts []string) (any, bool) {
 	node := cur
 	for _, seg := range parts {
-		m, ok := node.(map[string]any)
+		m, ok := node.(map[string]any) //allow:dynamic-map evaluates predicates over schema-less event payloads
 		if !ok {
 			return nil, false
 		}

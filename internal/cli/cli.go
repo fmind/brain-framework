@@ -296,12 +296,16 @@ func (e *runtimeEnv) handleError(ctx context.Context, args []string, err error) 
 		msg = ae.Message
 	}
 	if isJSONErrorMode(args) {
-		payload := map[string]any{
-			"error_code": errCode,
-			"message":    model.EscapeTerminalOneLine(msg),
+		payload := struct {
+			ErrorCode string `json:"error_code"`
+			Message   string `json:"message"`
+			Hint      string `json:"hint,omitempty"`
+		}{
+			ErrorCode: errCode,
+			Message:   model.EscapeTerminalOneLine(msg),
 		}
 		if hint != "" {
-			payload["hint"] = model.EscapeTerminalOneLine(hint)
+			payload.Hint = model.EscapeTerminalOneLine(hint)
 		}
 		if raw, merr := model.EncodeJSONLine(payload); merr == nil {
 			_, _ = e.stderr.Write(raw)

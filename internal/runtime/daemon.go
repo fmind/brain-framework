@@ -293,7 +293,7 @@ func drainDaemonStdout(r io.Reader, store *fsx.Store, bus *state.EventBus, loopN
 			dropping = true
 		}
 		if dropping {
-			_ = state.AppendLoopRecord(store, loopName, map[string]any{
+			_ = state.AppendLoopRecord(store, loopName, map[string]any{ //allow:dynamic-map appends structured loop JSONL record via AppendLoopRecord
 				"time":     model.NowUTC(time.Time{}),
 				"severity": "WARN",
 				"message":  "emit.oversized",
@@ -301,7 +301,7 @@ func drainDaemonStdout(r io.Reader, store *fsx.Store, bus *state.EventBus, loopN
 			}, secrets)
 		} else if len(line) > 0 && emitKind != "" {
 			if _, eerr := bus.EmitOutputEvents(loopName, emitKind, line, secrets); eerr != nil {
-				_ = state.AppendLoopRecord(store, loopName, map[string]any{
+				_ = state.AppendLoopRecord(store, loopName, map[string]any{ //allow:dynamic-map appends structured loop JSONL record via AppendLoopRecord
 					"time":     model.NowUTC(time.Time{}),
 					"severity": "WARN",
 					"message":  "emit.failed",

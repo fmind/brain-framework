@@ -70,7 +70,7 @@ type ReadEnvelope struct {
 	Shallow      bool                        `json:"shallow,omitzero"`
 	Subheadings  []markdown.SubheadingMetric `json:"subheadings,omitempty"`
 	Text         string                      `json:"text,omitempty"`
-	Meta         map[string]any              `json:"meta,omitempty"`
+	Meta         map[string]any              `json:"meta,omitempty"` //allow:dynamic-map returns extensible record meta and extra fields
 	Record       *model.Record               `json:"record,omitempty"`
 	Headings     []OutlineHeading            `json:"headings,omitempty"`
 	LinksCount   int                         `json:"links_count,omitzero"`
@@ -625,8 +625,8 @@ func buildNoteTextEnvelope(cn *markdown.CompiledNote, anchor string, env ReadEnv
 	return env, nil
 }
 
-func recordExtrasMap(rec model.Record, includeCore bool) map[string]any {
-	out := make(map[string]any, len(rec.Extra)+8)
+func recordExtrasMap(rec model.Record, includeCore bool) map[string]any { //allow:dynamic-map returns extensible record meta and extra fields
+	out := make(map[string]any, len(rec.Extra)+8) //allow:dynamic-map returns extensible record meta and extra fields
 	maps.Copy(out, rec.Extra)
 	if rec.Description != "" {
 		out["description"] = rec.Description
@@ -661,7 +661,7 @@ func recordExtrasMap(rec model.Record, includeCore bool) map[string]any {
 	return out
 }
 
-func addCoreExtras(out map[string]any, rec model.Record) {
+func addCoreExtras(out map[string]any, rec model.Record) { //allow:dynamic-map returns extensible record meta and extra fields
 	if rec.Title != "" {
 		out["title"] = rec.Title
 	}

@@ -118,8 +118,8 @@ func sanitizeWalk(item any, label string, depth int) (any, error) {
 			out[i] = clean
 		}
 		return out, nil
-	case map[string]any:
-		out := make(map[string]any, len(v))
+	case map[string]any: //allow:dynamic-map recursively normalizes strings in arbitrary JSON/YAML maps
+		out := make(map[string]any, len(v)) //allow:dynamic-map recursively normalizes strings in arbitrary JSON/YAML maps
 		for k, sub := range v {
 			cleanK := StripUnsafeText(k)
 			if cleanK != k {

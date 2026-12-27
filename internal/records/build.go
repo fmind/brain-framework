@@ -86,7 +86,7 @@ func BuildNotes(
 	cfg *config.Config,
 	version string,
 	dryRun bool,
-	emitEvent func(kind, source string, data map[string]any) error,
+	emitEvent func(kind, source string, data map[string]any) error, //allow:dynamic-map emits schema-less notes.built event payload
 ) (BuildResult, error) {
 	if !dryRun {
 		lk, err := fsx.AcquireLock(store.Root(), index.CorpusLockRel, 30*time.Second)
@@ -136,7 +136,7 @@ func BuildNotes(
 		}
 	}
 	if changed && emitEvent != nil {
-		_ = emitEvent("notes.built", "bf", map[string]any{
+		_ = emitEvent("notes.built", "bf", map[string]any{ //allow:dynamic-map emits schema-less notes.built event payload
 			"built":   res.Built,
 			"reused":  res.Reused,
 			"removed": res.Removed,

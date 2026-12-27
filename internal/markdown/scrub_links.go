@@ -39,7 +39,7 @@ func ScrubOutOfViewLinks(
 }
 
 func scrubFrontmatterOutOfView(
-	fm map[string]any,
+	fm map[string]any, //allow:dynamic-map scrubs links across arbitrary YAML frontmatter trees
 	rawFM, noteRef string,
 	allowedNotes, allowedSources map[string]bool,
 	allowedAnchors map[string]map[string]bool,
@@ -73,7 +73,7 @@ func scrubFrontmatterOutOfView(
 }
 
 func scrubSupersededByFM(
-	fm map[string]any,
+	fm map[string]any, //allow:dynamic-map scrubs links across arbitrary YAML frontmatter trees
 	noteRef string,
 	opts ParseLinkOptions,
 	allowedNotes, allowedSources map[string]bool,
@@ -92,7 +92,7 @@ func scrubSupersededByFM(
 }
 
 func scrubLinksListFM(
-	fm map[string]any,
+	fm map[string]any, //allow:dynamic-map scrubs links across arbitrary YAML frontmatter trees
 	noteRef string,
 	opts ParseLinkOptions,
 	allowedNotes, allowedSources map[string]bool,
@@ -134,7 +134,7 @@ func isFMLinkEntryAllowed(
 	switch tv := item.(type) {
 	case string:
 		target = tv
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map scrubs links across arbitrary YAML frontmatter trees
 		target = model.StringField(tv, "to")
 	default:
 		return false

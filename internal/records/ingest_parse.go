@@ -13,7 +13,7 @@ import (
 
 // ParsedBatch holds validated incoming records and optional incomplete metadata.
 type ParsedBatch struct {
-	Items      []map[string]any
+	Items      []map[string]any //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	Incomplete bool
 	Missed     int
 }
@@ -92,10 +92,10 @@ func parseSingleObjectOrEnvelope(trimmed []byte) (ParsedBatch, bool, error) {
 		}
 		return ParsedBatch{Incomplete: inc, Missed: missed}, true, nil
 	}
-	return ParsedBatch{Items: []map[string]any{obj}}, true, nil
+	return ParsedBatch{Items: []map[string]any{obj}}, true, nil //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 }
 
-func hasKey(m map[string]any, k string) bool {
+func hasKey(m map[string]any, k string) bool { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	_, ok := m[k]
 	return ok
 }
@@ -128,9 +128,9 @@ func parseJSONLBatch(trimmed []byte) (ParsedBatch, error) {
 }
 
 func batchFromSlice(arr []any, inc bool, missed int) (ParsedBatch, error) {
-	items := make([]map[string]any, 0, len(arr))
+	items := make([]map[string]any, 0, len(arr)) //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	for i, elem := range arr {
-		m, ok := elem.(map[string]any)
+		m, ok := elem.(map[string]any) //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 		if !ok {
 			return ParsedBatch{}, model.NewRuntimeError("invalid_batch", fmt.Sprintf("record[%d] must be a JSON object", i), nil)
 		}
@@ -149,7 +149,7 @@ func parseIncompleteField(raw any, present bool) (bool, int, error) {
 	switch v := raw.(type) {
 	case bool:
 		return v, 0, nil
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 		mVal, ok := v["missed"]
 		if !ok {
 			return true, 0, nil
@@ -177,7 +177,7 @@ func parseAndPrepareInput(raw []byte, source, nowISO string, siblingRoots map[st
 	return incoming, batch, nil
 }
 
-func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (map[string]preparedRecord, error) {
+func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (map[string]preparedRecord, error) { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	out := make(map[string]preparedRecord, len(items))
 	for i, raw := range items {
 		items[i] = nil
@@ -193,12 +193,12 @@ func prepareBatch(items []map[string]any, source, nowISO string, siblingRoots ma
 	return out, nil
 }
 
-func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (preparedRecord, error) {
+func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, siblingRoots map[string]string, coreSch, domainSch *jsonschema.Resolved) (preparedRecord, error) { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	sanitized, err := model.SanitizeRecordStrings(raw, fmt.Sprintf("%s:%d", source, lineNo))
 	if err != nil {
 		return preparedRecord{}, err
 	}
-	rec, ok := sanitized.(map[string]any)
+	rec, ok := sanitized.(map[string]any) //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	if !ok {
 		return preparedRecord{}, model.NewRuntimeError("invalid_record", "record must be an object", nil)
 	}
@@ -240,7 +240,7 @@ func prepareOneRecord(raw map[string]any, source, nowISO string, lineNo int, sib
 	}, nil
 }
 
-func normalizeOptionalStringField(rec map[string]any, key, label string, normalize func(string, string) (string, error)) error {
+func normalizeOptionalStringField(rec map[string]any, key, label string, normalize func(string, string) (string, error)) error { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	raw, exists := rec[key]
 	if !exists {
 		return nil
@@ -261,7 +261,7 @@ func normalizeOptionalStringField(rec map[string]any, key, label string, normali
 	return nil
 }
 
-func normalizeMemoryFields(rec map[string]any, label string, siblingRoots map[string]string) error {
+func normalizeMemoryFields(rec map[string]any, label string, siblingRoots map[string]string) error { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	if rawText, exists := rec["text"]; exists && rawText == nil {
 		rec["text"] = ""
 	}
@@ -295,7 +295,7 @@ func normalizeMemoryFields(rec map[string]any, label string, siblingRoots map[st
 	return normalizeMemoryLinks(rec, label, siblingRoots)
 }
 
-func normalizeMemoryLinks(rec map[string]any, label string, siblingRoots map[string]string) error {
+func normalizeMemoryLinks(rec map[string]any, label string, siblingRoots map[string]string) error { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	rawLinks, ok := rec["links"].([]any)
 	if !ok {
 		return nil
@@ -318,12 +318,12 @@ func normalizeMemoryLinks(rec map[string]any, label string, siblingRoots map[str
 			if pl.Kind == "brain" && pl.Host != "" {
 				to = pl.Host + "/" + pl.To
 			}
-			lm := map[string]any{"to": to, "kind": pl.Kind}
+			lm := map[string]any{"to": to, "kind": pl.Kind} //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 			if pl.Anchor != "" {
 				lm["anchor"] = pl.Anchor
 			}
 			out = append(out, lm)
-		case map[string]any:
+		case map[string]any: //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 			norm, err := normalizeObjectLink(tv, label, opts)
 			if err != nil {
 				return err
@@ -338,7 +338,7 @@ func normalizeMemoryLinks(rec map[string]any, label string, siblingRoots map[str
 }
 
 // normalizeObjectLink auto-infers link kind when omitted and moves top-level rel into meta.rel.
-func normalizeObjectLink(tv map[string]any, label string, opts markdown.ParseLinkOptions) (map[string]any, error) {
+func normalizeObjectLink(tv map[string]any, label string, opts markdown.ParseLinkOptions) (map[string]any, error) { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	toVal := model.StringField(tv, "to")
 	if toVal == "" {
 		return nil, model.NewRuntimeError("invalid_link", label+": link missing 'to'", nil)
@@ -362,7 +362,7 @@ func normalizeObjectLink(tv map[string]any, label string, opts markdown.ParseLin
 	return tv, nil
 }
 
-func normalizeParsedObjectLink(tv map[string]any, toVal, kindVal, label string, opts markdown.ParseLinkOptions) error {
+func normalizeParsedObjectLink(tv map[string]any, toVal, kindVal, label string, opts markdown.ParseLinkOptions) error { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	pl, err := markdown.ParseLink(toVal, opts)
 	if err != nil {
 		return model.NewRuntimeError("invalid_link", label+": "+err.Error(), err)
@@ -383,14 +383,14 @@ func normalizeParsedObjectLink(tv map[string]any, toVal, kindVal, label string, 
 	return nil
 }
 
-func hoistLinkRel(tv map[string]any, label string) error {
+func hoistLinkRel(tv map[string]any, label string) error { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	rel := model.StringField(tv, "rel")
 	if rel == "" {
 		return nil
 	}
-	meta, _ := tv["meta"].(map[string]any)
+	meta, _ := tv["meta"].(map[string]any) //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	if meta == nil {
-		meta = map[string]any{}
+		meta = map[string]any{} //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	}
 	if existing := model.StringField(meta, "rel"); existing != "" && existing != rel {
 		return model.NewRuntimeError("invalid_link", label+": conflicting rel and meta.rel", nil)
@@ -401,7 +401,7 @@ func hoistLinkRel(tv map[string]any, label string) error {
 	return nil
 }
 
-func compareHash(rec map[string]any) (string, error) {
+func compareHash(rec map[string]any) (string, error) { //allow:dynamic-map parses and normalizes arbitrary schema-less JSONL records
 	saved, had := rec["ingested_at"]
 	if had {
 		delete(rec, "ingested_at")

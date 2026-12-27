@@ -57,8 +57,8 @@ type SectionSpan struct {
 type CompiledNote struct {
 	Record    model.Record
 	RawBody   string
-	RawFM     string // original frontmatter block including delimiters
-	FrontMatt map[string]any
+	RawFM     string         // original frontmatter block including delimiters
+	FrontMatt map[string]any //allow:dynamic-map stores arbitrary parsed YAML frontmatter
 	Sections  []SectionSpan
 	Citations [][2]string
 	AnchorIDs map[string]bool
