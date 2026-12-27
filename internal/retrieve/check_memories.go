@@ -3,7 +3,10 @@ package retrieve
 import (
 	"bytes"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -13,6 +16,18 @@ import (
 	"github.com/fmind/brain-framework/v42/internal/model"
 	"github.com/fmind/brain-framework/v42/internal/records"
 )
+
+type memCheckTask struct {
+	src string
+	rel string
+}
+
+type memCheckResult struct {
+	count   int
+	refSet  map[string]bool
+	aliases map[string]bool
+	issues  *issueCollector
+}
 
 func checkMemories(
 	store *fsx.Store,
@@ -33,8 +48,7 @@ func checkMemories(
 	if err != nil {
 		return 0
 	}
-	total := 0
-	scanned := 0
+	var tasks []memCheckTask
 	for _, e := range entries {
 		name := e.Name()
 		rel := "memories/" + name
@@ -58,12 +72,66 @@ func checkMemories(
 			issues.err("memory", rel, fmt.Sprintf("%s: invalid or reserved source %q", rel, src), "")
 			continue
 		}
-		effSchema := cfg.EffectiveSourceSchema(src)
-		n, s := checkMemoryFile(store, src, rel, coreSch, validators[effSchema], sourceRefs, knownAliases, collectAliases, scanned, issues)
-		total += n
-		scanned = s
+		tasks = append(tasks, memCheckTask{src: src, rel: rel})
+	}
+	if len(tasks) == 0 {
+		return 0
+	}
+	results := make([]memCheckResult, len(tasks))
+	var scanned atomic.Int64
+	workers := min(max(1, runtime.GOMAXPROCS(0)), 8, len(tasks))
+	jobs := make(chan int, len(tasks))
+	for i := range tasks {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for idx := range jobs {
+				t := tasks[idx]
+				localIssues := newIssueCollector()
+				localRefs := make(map[string]map[string]bool, 1)
+				localAliases := make(map[string]bool)
+				effSchema := cfg.EffectiveSourceSchema(t.src)
+				n := checkMemoryFile(store, t.src, t.rel, coreSch, validators[effSchema], localRefs, localAliases, collectAliases, &scanned, localIssues)
+				results[idx] = memCheckResult{
+					count:   n,
+					refSet:  localRefs[t.src],
+					aliases: localAliases,
+					issues:  localIssues,
+				}
+			}
+		})
+	}
+	wg.Wait()
+	total := 0
+	for i, r := range results {
+		total += r.count
+		if r.refSet != nil {
+			sourceRefs[tasks[i].src] = r.refSet
+		}
+		for a := range r.aliases {
+			knownAliases[a] = true
+		}
+		mergeIssues(issues, r.issues)
 	}
 	return total
+}
+
+func mergeIssues(dst, src *issueCollector) {
+	if src == nil {
+		return
+	}
+	for _, iss := range src.errors {
+		dst.err(iss.Kind, iss.Ref, iss.Message, iss.Hint)
+	}
+	for _, iss := range src.warnings {
+		dst.warn(iss.Kind, iss.Ref, iss.Message, iss.Hint)
+	}
+	for _, iss := range src.advisories {
+		dst.advisory(iss.Kind, iss.Ref, iss.Message, iss.Hint)
+	}
 }
 
 func checkForgottenFile(store *fsx.Store, rel, src string, forgottenMap map[string]map[string]bool, issues *issueCollector) {
@@ -97,13 +165,13 @@ func checkMemoryFile(
 	sourceRefs map[string]map[string]bool,
 	knownAliases map[string]bool,
 	collectAliases bool,
-	scanned int,
+	scanned *atomic.Int64,
 	issues *issueCollector,
-) (count, nextScanned int) {
+) int {
 	f, info, err := fsx.OpenRegularNoFollow(store.Root(), rel, false)
 	if err != nil {
 		issues.err("memory", rel, rel+": "+err.Error(), "")
-		return 0, scanned
+		return 0
 	}
 	defer func() { _ = f.Close() }()
 	warnModeInfo(info, rel, "0600", "memory", issues)
@@ -117,8 +185,7 @@ func checkMemoryFile(
 			return nil
 		}
 		lineNo++
-		scanned++
-		if scanned > model.MaxTotalFiles {
+		if scanned.Add(1) > model.MaxTotalFiles {
 			return model.NewRuntimeError("too_many_records", "check exceeded 1,000,000 total records", nil)
 		}
 		validateMemoryRow(trimmed, src, rel, lineNo, coreSch, userSch, seenIDs, refSet, knownAliases, collectAliases, issues)
@@ -131,7 +198,7 @@ func checkMemoryFile(
 		mb := float64(info.Size()) / float64(1<<20)
 		issues.advisory("scale", rel, fmt.Sprintf("%s: %d records (%.1f MiB) exceeds single-file sweet spot", rel, lineNo, mb), "Consider partitioning into smaller sources.")
 	}
-	return lineNo, scanned
+	return lineNo
 }
 
 func validateMemoryRow(

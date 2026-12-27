@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/fmind/brain-framework/v42/internal/config"
 	"github.com/fmind/brain-framework/v42/internal/fsx"
+	"github.com/fmind/brain-framework/v42/internal/index"
 	"github.com/fmind/brain-framework/v42/internal/model"
 	"github.com/fmind/brain-framework/v42/internal/records"
 )
@@ -67,6 +69,30 @@ type EvalOptions struct {
 	AllowMissingMemories bool
 	Workers              int
 	Version              string
+	BaselinePath         string
+	UpdateBaseline       bool
+}
+
+// EvalRankDrop reports a passing scored case whose expected ref ranked worse than baseline.
+type EvalRankDrop struct {
+	Name     string `json:"name"`
+	Ref      string `json:"ref"`
+	Previous int    `json:"previous"`
+	Current  int    `json:"current"`
+}
+
+// EvalBaselineDiff summarizes comparison against an optional --baseline JSON file.
+type EvalBaselineDiff struct {
+	Path        string         `json:"path"`
+	Exists      bool           `json:"exists"`
+	Updated     bool           `json:"updated,omitzero"`
+	PreviousMRR float64        `json:"previous_mrr,omitzero"`
+	MRRDelta    float64        `json:"mrr_delta,omitzero"`
+	CommonCases int            `json:"common_cases,omitzero"`
+	Regressions []string       `json:"regressions,omitempty"`
+	NewFailures []string       `json:"new_failures,omitempty"`
+	RankDrops   []EvalRankDrop `json:"rank_drops,omitempty"`
+	MRRDropped  bool           `json:"mrr_dropped,omitzero"`
 }
 
 // EvalCase describes one deterministic retrieval assertion from evals/cases.yaml.
@@ -117,16 +143,17 @@ type EvalCaseResult struct {
 
 // EvalResult is the top-level bf eval JSON envelope.
 type EvalResult struct {
-	OK      bool             `json:"ok"`
-	Brain   string           `json:"brain"`
-	Root    string           `json:"root"`
-	File    string           `json:"file"`
-	Passed  int              `json:"passed"`
-	Failed  int              `json:"failed"`
-	Skipped int              `json:"skipped"`
-	Total   int              `json:"total"`
-	MRR     float64          `json:"mrr"`
-	Cases   []EvalCaseResult `json:"cases"`
+	OK       bool              `json:"ok"`
+	Brain    string            `json:"brain"`
+	Root     string            `json:"root"`
+	File     string            `json:"file"`
+	Passed   int               `json:"passed"`
+	Failed   int               `json:"failed"`
+	Skipped  int               `json:"skipped"`
+	Total    int               `json:"total"`
+	MRR      float64           `json:"mrr"`
+	Cases    []EvalCaseResult  `json:"cases"`
+	Baseline *EvalBaselineDiff `json:"baseline,omitempty"`
 }
 
 // LoadEvalCases reads and strictly validates evaluation cases from a confined brain-relative YAML 1.2 file.
@@ -317,6 +344,9 @@ func fillEvalExpectations(ec *EvalCase, entry map[string]any, label, name string
 
 // Eval runs deterministic retrieval evaluation cases strictly in-process (zero subprocess forks).
 func Eval(ctx context.Context, store *fsx.Store, cfg *config.Config, opts EvalOptions) (EvalResult, error) {
+	if opts.UpdateBaseline && strings.TrimSpace(opts.BaselinePath) == "" {
+		return EvalResult{}, model.NewUsageError("--update-baseline requires --baseline PATH")
+	}
 	relFile := opts.File
 	if relFile == "" {
 		relFile = DefaultEvalFile
@@ -324,6 +354,18 @@ func Eval(ctx context.Context, store *fsx.Store, cfg *config.Config, opts EvalOp
 	cases, err := LoadEvalCases(store, relFile)
 	if err != nil {
 		return EvalResult{}, err
+	}
+	var baselineTarget evalBaselineTarget
+	var prevBaseline *EvalResult
+	if strings.TrimSpace(opts.BaselinePath) != "" {
+		baselineTarget, err = resolveEvalBaselinePath(store, opts.BaselinePath)
+		if err != nil {
+			return EvalResult{}, err
+		}
+		prevBaseline, err = loadEvalBaseline(baselineTarget)
+		if err != nil {
+			return EvalResult{}, err
+		}
 	}
 	workers := opts.Workers
 	if workers <= 0 {
@@ -336,17 +378,11 @@ func Eval(ctx context.Context, store *fsx.Store, cfg *config.Config, opts EvalOp
 	}
 	defer cleanup()
 
-	results := make([]EvalCaseResult, len(cases))
-	sem := make(chan struct{}, workers)
-	var wg sync.WaitGroup
-	for i, tc := range cases {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			results[i] = runOneEvalCase(ctx, store, cfg, tc, exports, opts.AllowMissingMemories)
-		})
-	}
-	wg.Wait()
+	primaryFirstRdr := index.OpenReader(ctx, store)
+	defer func() { _ = primaryFirstRdr.Close() }()
+	primaryMeta := newSharedQueryMeta(store, cfg, primaryFirstRdr)
+
+	results := runEvalWorkers(ctx, store, cfg, cases, workers, primaryFirstRdr, primaryMeta, exports, opts.AllowMissingMemories)
 
 	passed, failed, skipped := 0, 0, 0
 	for _, r := range results {
@@ -359,7 +395,7 @@ func Eval(ctx context.Context, store *fsx.Store, cfg *config.Config, opts EvalOp
 			failed++
 		}
 	}
-	return EvalResult{
+	out := EvalResult{
 		OK:      failed == 0,
 		Brain:   cfg.Name,
 		Root:    store.RootPath(),
@@ -370,12 +406,375 @@ func Eval(ctx context.Context, store *fsx.Store, cfg *config.Config, opts EvalOp
 		Total:   len(results),
 		MRR:     computeEvalMRR(results),
 		Cases:   results,
+	}
+	if strings.TrimSpace(opts.BaselinePath) != "" {
+		diff := compareEvalBaseline(out, prevBaseline, baselineTarget.display)
+		if opts.UpdateBaseline && out.OK && len(diff.RankDrops) == 0 && !diff.MRRDropped {
+			if err := saveEvalBaseline(baselineTarget, out); err != nil {
+				return EvalResult{}, err
+			}
+			diff.Updated = true
+		}
+		out.Baseline = diff
+	}
+	return out, nil
+}
+
+type evalBaselineTarget struct {
+	root    *os.Root
+	rel     string
+	display string
+	abs     string
+}
+
+func resolveEvalBaselinePath(store *fsx.Store, raw string) (evalBaselineTarget, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return evalBaselineTarget{}, model.NewUsageError("--baseline PATH must be non-empty")
+	}
+	if !strings.HasPrefix(cleaned, "/") && !strings.HasPrefix(cleaned, "~") {
+		rel := filepath.ToSlash(cleaned)
+		if err := fsx.ValidateRel(rel); err != nil {
+			return evalBaselineTarget{}, model.NewUsageError(fmt.Sprintf("invalid --baseline path %q: %v", raw, err))
+		}
+		return evalBaselineTarget{
+			root:    store.Root(),
+			rel:     rel,
+			display: rel,
+			abs:     store.Abs(rel),
+		}, nil
+	}
+	exp, err := config.ExpandHome(cleaned)
+	if err != nil {
+		return evalBaselineTarget{}, err
+	}
+	for seg := range strings.SplitSeq(filepath.ToSlash(exp), "/") {
+		if seg == ".." {
+			return evalBaselineTarget{}, model.NewUsageError("--baseline PATH must not contain '..' segments")
+		}
+	}
+	abs, err := filepath.Abs(exp)
+	if err != nil {
+		return evalBaselineTarget{}, err
+	}
+	abs = fsx.CanonicalizeOSPrefix(abs)
+	if err := fsx.RejectSymlinkAncestors(abs); err != nil {
+		return evalBaselineTarget{}, model.NewUsageError(abs + ": " + err.Error())
+	}
+	return evalBaselineTarget{
+		display: abs,
+		abs:     abs,
 	}, nil
 }
 
+func loadEvalBaseline(tgt evalBaselineTarget) (*EvalResult, error) {
+	var raw []byte
+	var err error
+	if tgt.root != nil {
+		raw, err = fsx.ReadRegular(tgt.root, tgt.rel, model.MaxSchema, false)
+	} else {
+		f, _, oerr := fsx.OpenRegularAbsNoFollow(tgt.abs, false)
+		if oerr != nil {
+			err = oerr
+		} else {
+			defer func() { _ = f.Close() }()
+			raw, err = readBoundedFile(f, model.MaxSchema)
+		}
+	}
+	if err != nil {
+		if fsx.IsNotExist(err) {
+			return nil, nil //nolint:nilnil // absent baseline returns nil pointer
+		}
+		return nil, model.NewUsageError(fmt.Sprintf("cannot read baseline %s: %v", tgt.display, err))
+	}
+	var prev EvalResult
+	if err := json.Unmarshal(raw, &prev); err != nil {
+		return nil, model.NewUsageError(fmt.Sprintf("invalid baseline JSON %s: %v", tgt.display, err))
+	}
+	return &prev, nil
+}
+
+func readBoundedFile(f *os.File, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+func saveEvalBaseline(tgt evalBaselineTarget, res EvalResult) error {
+	toSave := res
+	toSave.Baseline = nil
+	encoded, err := model.EncodeJSONPretty(toSave)
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	if tgt.root != nil {
+		_, err = fsx.WriteAtomic(tgt.root, tgt.rel, encoded, fsx.FileModePrivate, true)
+		return err
+	}
+	parent := filepath.Dir(tgt.abs)
+	if err := fsx.OpenOrCreatePrivateDir(parent); err != nil {
+		return err
+	}
+	parentRoot, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parentRoot.Close() }()
+	_, err = fsx.WriteAtomic(parentRoot, filepath.Base(tgt.abs), encoded, fsx.FileModePrivate, true)
+	return err
+}
+
+func compareEvalBaseline(cur EvalResult, prev *EvalResult, displayPath string) *EvalBaselineDiff {
+	diff := &EvalBaselineDiff{
+		Path:   displayPath,
+		Exists: prev != nil,
+	}
+	if prev == nil {
+		for _, cc := range cur.Cases {
+			if !cc.Skipped && !cc.OK {
+				diff.NewFailures = append(diff.NewFailures, cc.Name)
+			}
+		}
+		return diff
+	}
+	prevByName := make(map[string]EvalCaseResult, len(prev.Cases))
+	for _, pc := range prev.Cases {
+		prevByName[pc.Name] = pc
+	}
+	curByName := make(map[string]EvalCaseResult, len(cur.Cases))
+	for _, cc := range cur.Cases {
+		curByName[cc.Name] = cc
+		if cc.Skipped {
+			continue
+		}
+		pc, hadPrev := prevByName[cc.Name]
+		if !cc.OK {
+			if hadPrev && pc.OK && !pc.Skipped {
+				diff.Regressions = append(diff.Regressions, cc.Name)
+			} else {
+				diff.NewFailures = append(diff.NewFailures, cc.Name)
+			}
+			continue
+		}
+		if hadPrev && pc.OK && !pc.Skipped && cc.Scored {
+			diff.RankDrops = append(diff.RankDrops, caseRankDrops(cc, pc)...)
+		}
+	}
+	prevMRR, curMRR, common, ok := compareBaselineMRR(cur, *prev, curByName, prevByName)
+	if ok {
+		diff.PreviousMRR = prevMRR
+		diff.MRRDelta = math.Round((curMRR-prevMRR)*10000) / 10000
+		diff.CommonCases = common
+		diff.MRRDropped = curMRR < prevMRR
+	}
+	return diff
+}
+
+func caseRankDrops(cur, prev EvalCaseResult) []EvalRankDrop {
+	refs := make([]string, 0, len(prev.Rank))
+	for ref := range prev.Rank {
+		refs = append(refs, ref)
+	}
+	slices.Sort(refs)
+	var drops []EvalRankDrop
+	for _, ref := range refs {
+		prevRank := prev.Rank[ref]
+		curRank, ok := cur.Rank[ref]
+		if ok && curRank > prevRank {
+			drops = append(drops, EvalRankDrop{
+				Name:     cur.Name,
+				Ref:      ref,
+				Previous: prevRank,
+				Current:  curRank,
+			})
+		}
+	}
+	return drops
+}
+
+func compareBaselineMRR(cur, prev EvalResult, curByName, prevByName map[string]EvalCaseResult) (prevMRR, curMRR float64, common int, ok bool) {
+	curScored := scoredCaseSet(cur.Cases)
+	prevScored := scoredCaseSet(prev.Cases)
+	if len(prevScored) == 0 {
+		return 0, 0, 0, false
+	}
+	if sameStringSet(curScored, prevScored) {
+		return prev.MRR, cur.MRR, len(curScored), true
+	}
+	var commonNames []string
+	for name := range curScored {
+		if prevScored[name] {
+			commonNames = append(commonNames, name)
+		}
+	}
+	if len(commonNames) == 0 {
+		return 0, 0, 0, false
+	}
+	var sumPrev, sumCur float64
+	for _, name := range commonNames {
+		sumPrev += evalReciprocalRank(prevByName[name])
+		sumCur += evalReciprocalRank(curByName[name])
+	}
+	n := float64(len(commonNames))
+	return math.Round((sumPrev/n)*10000) / 10000, math.Round((sumCur/n)*10000) / 10000, len(commonNames), true
+}
+
+func scoredCaseSet(cases []EvalCaseResult) map[string]bool {
+	out := make(map[string]bool)
+	for _, c := range cases {
+		if c.Scored && !c.Skipped {
+			out[c.Name] = true
+		}
+	}
+	return out
+}
+
+func sameStringSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func evalReciprocalRank(r EvalCaseResult) float64 {
+	if !r.OK || len(r.Rank) == 0 {
+		return 0
+	}
+	maxPos := 0
+	for _, pos := range r.Rank {
+		if pos > maxPos {
+			maxPos = pos
+		}
+	}
+	if maxPos <= 0 {
+		return 0
+	}
+	return 1.0 / float64(maxPos)
+}
+
 type exportedEvalBrain struct {
-	store *fsx.Store
-	cfg   *config.Config
+	store    *fsx.Store
+	cfg      *config.Config
+	meta     *sharedQueryMeta
+	firstRdr *index.Reader
+}
+
+func runEvalWorkers(
+	ctx context.Context,
+	store *fsx.Store,
+	cfg *config.Config,
+	cases []EvalCase,
+	workers int,
+	primaryFirstRdr *index.Reader,
+	primaryMeta *sharedQueryMeta,
+	exports map[string]*exportedEvalBrain,
+	allowMissing bool,
+) []EvalCaseResult {
+	results := make([]EvalCaseResult, len(cases))
+	workerCount := min(workers, len(cases))
+	jobs := make(chan int, len(cases))
+	for i := range cases {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for workerID := range workerCount {
+		wg.Go(func() {
+			workerRdrs := evalWorkerReaders{
+				primaryStore:    store,
+				primaryFirstRdr: primaryFirstRdr,
+				exports:         exports,
+				reuseFirst:      workerID == 0,
+			}
+			defer workerRdrs.close()
+			for idx := range jobs {
+				results[idx] = dispatchEvalCase(ctx, store, cfg, cases[idx], primaryMeta, exports, &workerRdrs, allowMissing)
+			}
+		})
+	}
+	wg.Wait()
+	return results
+}
+
+func dispatchEvalCase(
+	ctx context.Context,
+	store *fsx.Store,
+	cfg *config.Config,
+	tc EvalCase,
+	primaryMeta *sharedQueryMeta,
+	exports map[string]*exportedEvalBrain,
+	workerRdrs *evalWorkerReaders,
+	allowMissing bool,
+) EvalCaseResult {
+	if tc.ExportView != "" {
+		eb := exports[tc.ExportView]
+		return runOneEvalCase(ctx, eb.store, eb.cfg, tc, &sharedQueryContext{
+			rdr:  workerRdrs.forView(ctx, tc.ExportView, eb),
+			meta: eb.meta,
+		}, allowMissing)
+	}
+	return runOneEvalCase(ctx, store, cfg, tc, &sharedQueryContext{
+		rdr:  workerRdrs.forPrimary(ctx),
+		meta: primaryMeta,
+	}, allowMissing)
+}
+
+type evalWorkerReaders struct {
+	primaryStore    *fsx.Store
+	primaryFirstRdr *index.Reader
+	exports         map[string]*exportedEvalBrain
+	reuseFirst      bool
+	primary         *index.Reader
+	byView          map[string]*index.Reader
+	owned           []*index.Reader
+}
+
+func (w *evalWorkerReaders) forPrimary(ctx context.Context) *index.Reader {
+	if w.primary != nil {
+		return w.primary
+	}
+	if w.reuseFirst && w.primaryFirstRdr != nil {
+		w.primary = w.primaryFirstRdr
+		return w.primary
+	}
+	rdr := index.OpenReader(ctx, w.primaryStore)
+	w.primary = rdr
+	w.owned = append(w.owned, rdr)
+	return rdr
+}
+
+func (w *evalWorkerReaders) forView(ctx context.Context, name string, eb *exportedEvalBrain) *index.Reader {
+	if rdr, ok := w.byView[name]; ok {
+		return rdr
+	}
+	if w.byView == nil {
+		w.byView = make(map[string]*index.Reader, len(w.exports))
+	}
+	if w.reuseFirst && eb.firstRdr != nil {
+		w.byView[name] = eb.firstRdr
+		return eb.firstRdr
+	}
+	rdr := index.OpenReader(ctx, eb.store)
+	w.byView[name] = rdr
+	w.owned = append(w.owned, rdr)
+	return rdr
+}
+
+func (w *evalWorkerReaders) close() {
+	for _, rdr := range w.owned {
+		_ = rdr.Close()
+	}
 }
 
 func prepareEvalViewExports(ctx context.Context, store *fsx.Store, cfg *config.Config, version string, cases []EvalCase) (map[string]*exportedEvalBrain, func(), error) {
@@ -398,6 +797,9 @@ func prepareEvalViewExports(ctx context.Context, store *fsx.Store, cfg *config.C
 	exports := make(map[string]*exportedEvalBrain, len(names))
 	cleanup := func() {
 		for _, eb := range exports {
+			if eb.firstRdr != nil {
+				_ = eb.firstRdr.Close()
+			}
 			if eb.store != nil {
 				_ = eb.store.Close()
 			}
@@ -424,7 +826,13 @@ func prepareEvalViewExports(ctx context.Context, store *fsx.Store, cfg *config.C
 			cleanup()
 			return nil, func() {}, err
 		}
-		exports[name] = &exportedEvalBrain{store: es, cfg: ecfg}
+		erdr := index.OpenReader(ctx, es)
+		exports[name] = &exportedEvalBrain{
+			store:    es,
+			cfg:      ecfg,
+			meta:     newSharedQueryMeta(es, ecfg, erdr),
+			firstRdr: erdr,
+		}
 	}
 	return exports, cleanup, nil
 }
@@ -434,16 +842,11 @@ func runOneEvalCase(
 	store *fsx.Store,
 	cfg *config.Config,
 	tc EvalCase,
-	exports map[string]*exportedEvalBrain,
+	shared *sharedQueryContext,
 	allowMissing bool,
 ) EvalCaseResult {
-	targetStore, targetCfg := store, cfg
-	if tc.ExportView != "" {
-		eb := exports[tc.ExportView]
-		targetStore, targetCfg = eb.store, eb.cfg
-	}
 	if allowMissing {
-		if reason := evalMissingMemoryReason(targetStore, targetCfg, tc); reason != "" {
+		if reason := evalMissingMemoryReason(store, cfg, tc); reason != "" {
 			return EvalCaseResult{
 				Name:       tc.Name,
 				Engine:     tc.Engine,
@@ -454,9 +857,9 @@ func runOneEvalCase(
 		}
 	}
 	if tc.Engine == "read" {
-		return evalReadCase(ctx, targetStore, targetCfg, tc)
+		return evalReadCase(ctx, store, cfg, tc, shared.rdr)
 	}
-	return evalQueryCase(ctx, targetStore, targetCfg, tc)
+	return evalQueryCase(ctx, store, cfg, tc, shared)
 }
 
 func evalMissingMemoryReason(store *fsx.Store, cfg *config.Config, tc EvalCase) string {
@@ -503,7 +906,7 @@ func isDeclaredMemorySource(cfg *config.Config, name string) bool {
 	return false
 }
 
-func evalReadCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc EvalCase) EvalCaseResult {
+func evalReadCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc EvalCase, rdr *index.Reader) EvalCaseResult {
 	var view *config.ViewSpec
 	if tc.View != "" {
 		resolved, err := config.ResolveView(cfg, tc.View, "")
@@ -512,11 +915,11 @@ func evalReadCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc 
 		}
 		view = resolved
 	}
-	env, err := ReadOne(ctx, store, cfg, ReadOptions{
+	env, err := readOneWithReader(ctx, store, cfg, ReadOptions{
 		Targets: []string{tc.Query},
 		Format:  "json",
 		View:    view,
-	}, tc.Query)
+	}, tc.Query, rdr)
 	if err != nil {
 		return evalErrorResult(tc, false, err)
 	}
@@ -550,7 +953,7 @@ func evalReadCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc 
 	return scoreEvalCase(tc, false, refs, sources, blob, len(refs), reasons)
 }
 
-func evalQueryCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc EvalCase) EvalCaseResult {
+func evalQueryCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc EvalCase, shared *sharedQueryContext) EvalCaseResult {
 	scored := tc.Query != "" && len(tc.ExpectRefs) > 0 && tc.ExpectError == ""
 	var view *config.ViewSpec
 	if tc.View != "" {
@@ -560,7 +963,7 @@ func evalQueryCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc
 		}
 		view = resolved
 	}
-	res, err := Query(ctx, store, cfg, QueryOptions{
+	res, err := queryWithShared(ctx, store, cfg, QueryOptions{
 		Query:       tc.Query,
 		Kind:        tc.Kind,
 		Scopes:      tc.Scopes,
@@ -576,7 +979,7 @@ func evalQueryCase(ctx context.Context, store *fsx.Store, cfg *config.Config, tc
 		AllStatuses: tc.AllStatuses,
 		View:        view,
 		Limit:       tc.Limit,
-	})
+	}, shared)
 	if err != nil {
 		return evalErrorResult(tc, scored, err)
 	}

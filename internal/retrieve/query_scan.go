@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"math"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/fmind/brain-framework/v42/internal/config"
@@ -18,6 +21,35 @@ import (
 type scoredHit struct {
 	item   QueryItem
 	sortTS string
+}
+
+type scanClause struct {
+	clause       index.QueryClause
+	toks         []string
+	phraseNeedle string
+}
+
+func compileScanClauses(clauses []index.QueryClause) []scanClause {
+	if len(clauses) == 0 {
+		return nil
+	}
+	out := make([]scanClause, 0, len(clauses))
+	for _, c := range clauses {
+		toks := tokenizeFolded(c.Text)
+		if len(toks) == 0 {
+			continue
+		}
+		needle := ""
+		if c.Phrase || len(toks) > 1 {
+			needle = " " + strings.Join(toks, " ") + " "
+		}
+		out = append(out, scanClause{
+			clause:       c,
+			toks:         toks,
+			phraseNeedle: needle,
+		})
+	}
+	return out
 }
 
 // scanFallback streams JSONL buckets directly without SQLite when cache is stale or excluded.
@@ -33,13 +65,25 @@ func scanFallback(store *fsx.Store, cfg *config.Config, f index.SearchFilter, vi
 			return []QueryItem{}, 0, nil
 		}
 	}
-	var matches []scoredHit
-	scanned := 0
+	eligible := make([]index.SourceStat, 0, len(buckets))
 	for _, b := range buckets {
-		if !bucketEligible(b, f) {
-			continue
+		if bucketEligible(b, f) {
+			eligible = append(eligible, b)
 		}
-		if err := scanOneBucket(store, b, f, view, allowedFromTargets, &matches, &scanned); err != nil {
+	}
+	if len(eligible) == 0 {
+		return []QueryItem{}, 0, nil
+	}
+	compiled := compileScanClauses(f.Clauses)
+	var scanned atomic.Int64
+	var matches []scoredHit
+	if len(eligible) == 1 {
+		if err := scanOneBucket(store, eligible[0], f, compiled, view, allowedFromTargets, &matches, &scanned); err != nil {
+			return nil, 0, err
+		}
+	} else {
+		matches, err = scanBucketsParallel(store, eligible, f, compiled, view, allowedFromTargets, &scanned)
+		if err != nil {
 			return nil, 0, err
 		}
 	}
@@ -58,7 +102,49 @@ func scanFallback(store *fsx.Store, cfg *config.Config, f index.SearchFilter, vi
 	return items, total, nil
 }
 
-func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, view *config.ViewSpec, allowedFromTargets map[string]bool, matches *[]scoredHit, scanned *int) error {
+func scanBucketsParallel(
+	store *fsx.Store,
+	eligible []index.SourceStat,
+	f index.SearchFilter,
+	compiled []scanClause,
+	view *config.ViewSpec,
+	allowedFromTargets map[string]bool,
+	scanned *atomic.Int64,
+) ([]scoredHit, error) {
+	bucketMatches := make([][]scoredHit, len(eligible))
+	bucketErrs := make([]error, len(eligible))
+	jobs := make(chan int, len(eligible))
+	for i := range eligible {
+		jobs <- i
+	}
+	close(jobs)
+	workers := min(max(1, runtime.GOMAXPROCS(0)), 8, len(eligible))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for idx := range jobs {
+				var local []scoredHit
+				bucketErrs[idx] = scanOneBucket(store, eligible[idx], f, compiled, view, allowedFromTargets, &local, scanned)
+				bucketMatches[idx] = local
+			}
+		})
+	}
+	wg.Wait()
+	totalHits := 0
+	for i, err := range bucketErrs {
+		if err != nil {
+			return nil, err
+		}
+		totalHits += len(bucketMatches[i])
+	}
+	matches := make([]scoredHit, 0, totalHits)
+	for _, local := range bucketMatches {
+		matches = append(matches, local...)
+	}
+	return matches, nil
+}
+
+func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, compiled []scanClause, view *config.ViewSpec, allowedFromTargets map[string]bool, matches *[]scoredHit, scanned *atomic.Int64) error {
 	file, _, err := fsx.OpenRegularNoFollow(store.Root(), b.Rel, true)
 	if err != nil {
 		if fsx.IsNotExist(err) {
@@ -68,8 +154,7 @@ func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, v
 	}
 	defer func() { _ = file.Close() }()
 	return fsx.ScanJSONLLines(file, model.MaxFile, func(_ int64, line []byte) error {
-		*scanned++
-		if *scanned > model.MaxTotalFiles {
+		if scanned.Add(1) > model.MaxTotalFiles {
 			return model.NewRuntimeError("too_many_records", "scan exceeded 1,000,000 records", nil)
 		}
 		trimmed := bytes.TrimSpace(line)
@@ -80,7 +165,7 @@ func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, v
 		if err := json.Unmarshal(trimmed, &rec); err != nil {
 			return nil //nolint:nilerr // tolerate isolated bad lines during fallback scan
 		}
-		score, ok := matchRecordScan(rec, f, view, allowedFromTargets)
+		score, ok := matchRecordScan(rec, f, compiled, view, allowedFromTargets)
 		if !ok {
 			return nil
 		}
@@ -131,7 +216,7 @@ func bucketEligible(b index.SourceStat, f index.SearchFilter) bool {
 	return slices.Contains(f.Sources, b.Source)
 }
 
-func matchRecordScan(rec model.Record, f index.SearchFilter, view *config.ViewSpec, allowedFromTargets map[string]bool) (float64, bool) {
+func matchRecordScan(rec model.Record, f index.SearchFilter, compiled []scanClause, view *config.ViewSpec, allowedFromTargets map[string]bool) (float64, bool) {
 	if view != nil && !view.AllowsRecord(rec) {
 		return 0, false
 	}
@@ -167,7 +252,7 @@ func matchRecordScan(rec model.Record, f index.SearchFilter, view *config.ViewSp
 	if len(f.Clauses) == 0 {
 		return 0, true
 	}
-	return scoreRecordScan(rec, f.Clauses)
+	return scoreRecordScan(rec, compiled)
 }
 
 func loadOutgoingTargetsScan(store *fsx.Store, buckets []index.SourceStat, linksFrom []string, view *config.ViewSpec) map[string]bool {
@@ -260,7 +345,13 @@ func tokenizeFolded(s string) []string {
 }
 
 func makeTokenizedField(raw string, weight float64) tokenizedField {
-	words := tokenizeFolded(raw)
+	return makeTokenizedFieldFromFolded(model.FoldASCII(raw), weight)
+}
+
+func makeTokenizedFieldFromFolded(folded string, weight float64) tokenizedField {
+	words := strings.FieldsFunc(folded, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
 	set := make(map[string]bool, len(words))
 	for _, w := range words {
 		set[w] = true
@@ -287,31 +378,82 @@ func (tf tokenizedField) matches(c index.QueryClause, toks []string) bool {
 	return tf.set[tok]
 }
 
-func scoreRecordScan(rec model.Record, clauses []index.QueryClause) (float64, bool) {
-	fields := []tokenizedField{
-		makeTokenizedField(rec.Title, 10.0),
-		makeTokenizedField(rec.Description, 5.0),
-		makeTokenizedField(strings.Join(rec.Tags, " "), 3.0),
-		makeTokenizedField(strings.Join(rec.CombinedAliases(), " "), 4.0),
-		makeTokenizedField(rec.Ref, 2.0),
-		makeTokenizedField(rec.Text, 1.0),
+func (tf tokenizedField) matchesParsed(sc scanClause) bool {
+	if len(sc.toks) == 0 {
+		return false
 	}
-	total := 0.0
-	for _, c := range clauses {
-		toks := tokenizeFolded(c.Text)
-		if len(toks) == 0 {
-			continue
+	if sc.phraseNeedle != "" {
+		return strings.Contains(tf.joined, sc.phraseNeedle)
+	}
+	tok := sc.toks[0]
+	if sc.clause.Prefix {
+		return slices.ContainsFunc(tf.words, func(w string) bool { return strings.HasPrefix(w, tok) })
+	}
+	return tf.set[tok]
+}
+
+func containsAllSubstrings(haystack string, toks []string) bool {
+	for _, tok := range toks {
+		if !strings.Contains(haystack, tok) {
+			return false
 		}
+	}
+	return true
+}
+
+func buildScanFields(rec model.Record) [6]string {
+	var raw [6]string
+	raw[0] = rec.Title
+	raw[1] = rec.Description
+	if len(rec.Tags) > 0 {
+		raw[2] = strings.Join(rec.Tags, " ")
+	}
+	if aliases := rec.CombinedAliases(); len(aliases) > 0 {
+		raw[3] = strings.Join(aliases, " ")
+	}
+	raw[4] = rec.Ref
+	raw[5] = rec.Text
+	return raw
+}
+
+func scoreRecordScan(rec model.Record, clauses []scanClause) (float64, bool) {
+	if len(clauses) == 0 {
+		return 0, true
+	}
+	raw := buildScanFields(rec)
+	weights := [6]float64{10.0, 5.0, 3.0, 4.0, 2.0, 1.0}
+	var folded [6]string
+	var foldedDone [6]bool
+	var tokFields [6]tokenizedField
+	var tokDone [6]bool
+	total := 0.0
+	for _, sc := range clauses {
+		clauseScore := 0.0
 		matched := false
-		for _, fl := range fields {
-			if fl.matches(c, toks) {
-				total += fl.weight
+		for i := range raw {
+			if raw[i] == "" {
+				continue
+			}
+			if !foldedDone[i] {
+				folded[i] = model.FoldASCII(raw[i])
+				foldedDone[i] = true
+			}
+			if !containsAllSubstrings(folded[i], sc.toks) {
+				continue
+			}
+			if !tokDone[i] {
+				tokFields[i] = makeTokenizedFieldFromFolded(folded[i], weights[i])
+				tokDone[i] = true
+			}
+			if tokFields[i].matchesParsed(sc) {
+				clauseScore += weights[i]
 				matched = true
 			}
 		}
 		if !matched {
 			return 0, false
 		}
+		total += clauseScore
 	}
 	if rec.Kind == "note" {
 		total *= index.NoteBoost

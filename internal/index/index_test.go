@@ -86,7 +86,7 @@ Médéric approuve la décision sécurité pour [item](issues:1).
 	if !rdr.Available() {
 		t.Fatalf("expected available reader, warning=%q", rdr.Warning())
 	}
-	// Verify SourceCounts, SourceCount, and LoadReviewGraph (including note_tasks).
+	// Verify SourceCounts, SourceCount, and LoadReviewForNotes (including note_tasks).
 	counts, err := rdr.SourceCounts(ctx)
 	if err != nil || counts["issues"] != 1 || counts["_notes"] < 1 {
 		t.Fatalf("SourceCounts = %+v err=%v", counts, err)
@@ -94,11 +94,17 @@ Médéric approuve la décision sécurité pour [item](issues:1).
 	if cnt, ok, err := rdr.SourceCount(ctx, "issues"); err != nil || !ok || cnt != 1 {
 		t.Fatalf("SourceCount = %d %v %v", cnt, ok, err)
 	}
-	graph, err := rdr.LoadReviewGraph(ctx)
+	revData, err := rdr.LoadReviewForNotes(ctx, nil, nil, nil)
 	if err != nil {
-		t.Fatalf("LoadReviewGraph: %v", err)
+		t.Fatalf("LoadReviewForNotes: %v", err)
 	}
-	pn := graph.Nodes["concepts/policy.md"]
+	var pn *index.ReviewNode
+	for _, n := range revData.Notes {
+		if n.Ref == "concepts/policy.md" {
+			pn = n
+			break
+		}
+	}
 	if pn == nil || len(pn.Tasks) != 1 || pn.Tasks[0].Due() != "2026-12-31" {
 		t.Fatalf("unexpected review node: %+v", pn)
 	}

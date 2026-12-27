@@ -244,35 +244,51 @@ func loadReviewData(
 ) (notes []noteReviewRow, recTimes map[string]string, incomingByTo map[string][]edgeRef, problems []string, err error) {
 	rdr := index.OpenReader(ctx, store)
 	defer func() { _ = rdr.Close() }()
-	if rdr.Available() {
-		if fresh, ferr := rdr.IsFresh(cfg.SearchExcl, nil); ferr == nil && fresh {
-			if graph, gerr := rdr.LoadReviewGraph(ctx); gerr == nil {
-				notes, recTimes, incomingByTo, problems = buildReviewFromSQLite(graph, cfg, opts, nowKey)
-				return notes, recTimes, incomingByTo, problems, nil
-			}
-		}
+	if data, filterRefs, ok := tryLoadReviewSQLite(ctx, rdr, cfg, opts); ok {
+		notes, recTimes, incomingByTo, problems = buildReviewFromSQLite(data, filterRefs, nowKey)
+		return notes, recTimes, incomingByTo, problems, nil
 	}
 	return loadReviewJSONL(store, cfg, opts, nowKey)
 }
 
-func buildReviewFromSQLite(graph index.ReviewGraph, cfg *config.Config, opts ReviewOptions, nowKey string) (notes []noteReviewRow, recTimes map[string]string, incomingByTo map[string][]edgeRef, problems []string) {
-	recTimes = make(map[string]string, len(graph.Nodes))
-	incomingByTo = map[string][]edgeRef{}
-	wanted := map[string]bool{}
+func tryLoadReviewSQLite(ctx context.Context, rdr *index.Reader, cfg *config.Config, opts ReviewOptions) (index.ReviewNotesData, []string, bool) {
+	if !rdr.Available() {
+		return index.ReviewNotesData{}, nil, false
+	}
+	if fresh, err := rdr.IsFresh(cfg.SearchExcl, nil); err != nil || !fresh {
+		return index.ReviewNotesData{}, nil, false
+	}
+	var viewScope *index.ViewScope
+	if opts.View != nil {
+		viewScope = &index.ViewScope{Sources: opts.View.Sources, NotePrefixes: opts.View.Notes}
+	}
+	filterRefs := make([]string, 0, len(opts.Refs))
 	for _, r := range opts.Refs {
-		wanted[strings.TrimPrefix(r, "/")] = true
+		filterRefs = append(filterRefs, strings.TrimPrefix(r, "/"))
 	}
-	foundRefs := map[string]bool{}
-	for _, nd := range graph.Nodes {
-		if nd.Kind == "note" {
-			if row, ok := collectSQLiteReviewNote(nd, opts.View, wanted, foundRefs, recTimes, incomingByTo); ok {
-				notes = append(notes, row)
-			}
-			continue
+	data, err := rdr.LoadReviewForNotes(ctx, filterRefs, viewScope, cfg.SearchExcl)
+	if err != nil {
+		return index.ReviewNotesData{}, nil, false
+	}
+	return data, filterRefs, true
+}
+
+func buildReviewFromSQLite(data index.ReviewNotesData, filterRefs []string, nowKey string) (notes []noteReviewRow, recTimes map[string]string, incomingByTo map[string][]edgeRef, problems []string) {
+	recTimes = make(map[string]string, len(data.Notes)+len(data.TargetTimes))
+	incomingByTo = make(map[string][]edgeRef, len(data.IncomingByTo))
+	foundRefs := make(map[string]bool, len(data.Notes))
+	notes = make([]noteReviewRow, 0, len(data.Notes))
+	for _, nd := range data.Notes {
+		row := noteReviewRowFromNode(nd)
+		if row.effTS != "" {
+			recTimes[row.ref] = row.effTS
 		}
-		collectSQLiteReviewMemory(nd, cfg, opts.View, nowKey, recTimes, incomingByTo)
+		foundRefs[row.ref] = true
+		notes = append(notes, row)
 	}
-	for ref := range wanted {
+	populateReviewIncoming(data.IncomingByTo, incomingByTo, recTimes, nowKey)
+	populateReviewTargetTimes(data.TargetTimes, recTimes, nowKey)
+	for _, ref := range filterRefs {
 		if !foundRefs[ref] {
 			problems = append(problems, "note not found in compiled index: "+ref)
 		}
@@ -280,52 +296,31 @@ func buildReviewFromSQLite(graph index.ReviewGraph, cfg *config.Config, opts Rev
 	return notes, recTimes, incomingByTo, problems
 }
 
-func collectSQLiteReviewNote(
-	nd *index.ReviewNode,
-	view *config.ViewSpec,
-	wanted, foundRefs map[string]bool,
-	recTimes map[string]string,
-	incomingByTo map[string][]edgeRef,
-) (noteReviewRow, bool) {
-	if view != nil && !view.AllowsNote(nd.Ref) {
-		return noteReviewRow{}, false
+func populateReviewIncoming(src map[string][]index.ReviewIncomingEdge, dst map[string][]edgeRef, recTimes map[string]string, nowKey string) {
+	for toRef, edges := range src {
+		for _, e := range edges {
+			dst[toRef] = append(dst[toRef], edgeRef{to: e.SrcRef, kind: e.Kind, rel: e.Rel})
+			recordNodeTS(recTimes, e.SrcRef, e.Kind, e.EffTS, e.IngestedAt, nowKey)
+		}
 	}
-	row := noteReviewRowFromNode(nd)
-	if row.effTS != "" {
-		recTimes[row.ref] = row.effTS
-	}
-	for _, lk := range row.links {
-		incomingByTo[lk.to] = append(incomingByTo[lk.to], edgeRef{to: row.ref, kind: "note", rel: lk.rel, section: lk.section})
-	}
-	if len(wanted) > 0 && !wanted[row.ref] {
-		return noteReviewRow{}, false
-	}
-	if wanted[row.ref] {
-		foundRefs[row.ref] = true
-	}
-	return row, true
 }
 
-func collectSQLiteReviewMemory(
-	nd *index.ReviewNode,
-	cfg *config.Config,
-	view *config.ViewSpec,
-	nowKey string,
-	recTimes map[string]string,
-	incomingByTo map[string][]edgeRef,
-) {
-	if view != nil && !view.AllowsSource(nd.Source) {
+func populateReviewTargetTimes(targets map[string]index.ReviewRecordTime, recTimes map[string]string, nowKey string) {
+	for ref, rt := range targets {
+		recordNodeTS(recTimes, ref, rt.Kind, rt.EffTS, rt.IngestedAt, nowKey)
+	}
+}
+
+func recordNodeTS(recTimes map[string]string, ref, kind, effTS, ingestedAt, nowKey string) {
+	if _, exists := recTimes[ref]; exists {
 		return
 	}
-	ts := effectiveNodeTime(nd.EffTS, nd.IngestedAt, nowKey)
+	ts := effTS
+	if kind == "memory" {
+		ts = effectiveNodeTime(effTS, ingestedAt, nowKey)
+	}
 	if ts != "" {
-		recTimes[nd.Ref] = ts
-	}
-	if view == nil && cfg.SearchExcl[nd.Source] {
-		return
-	}
-	for _, lk := range nd.Links {
-		incomingByTo[lk.To] = append(incomingByTo[lk.To], edgeRef{to: nd.Ref, kind: "memory", rel: lk.Rel})
+		recTimes[ref] = ts
 	}
 }
 

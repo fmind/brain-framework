@@ -3,6 +3,7 @@ package retrieve
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -149,49 +150,34 @@ type rankedLogEntry struct {
 	item map[string]any
 }
 
+type logFileCandidate struct {
+	stem  string
+	mtime time.Time
+}
+
+const logMtimeSlack = 5 * time.Second
+
 func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {
-	entries, err := readDirSafe(store, state.LogsDirRel)
-	if err != nil {
-		if fsx.IsNotExist(err) {
-			return nil, false, nil
-		}
+	candidates, err := discoverLogCandidates(store)
+	if err != nil || len(candidates) == 0 {
 		return nil, false, err
 	}
 	var multi []rankedLogEntry
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			continue
+	var thresholdTime time.Time
+	hasThreshold := false
+	for _, cand := range candidates {
+		if logCandidateBeforeBound(cand.mtime, cutoff, thresholdTime, hasThreshold) {
+			break
 		}
-		stem := strings.TrimSuffix(name, ".jsonl")
-		if !model.NameRe.MatchString(stem) {
-			continue
-		}
-		rows, fileTrunc, rerr := readOneLogFile(store, stem, errorsOnly, runID, cutoff, limit)
+		rows, fileTrunc, rerr := readOneLogFile(store, cand.stem, errorsOnly, runID, cutoff, limit)
 		if rerr != nil {
 			return nil, false, rerr
 		}
-		if fileTrunc {
-			truncated = true
-		}
-		for i, item := range rows {
-			multi = append(multi, rankedLogEntry{
-				ts:   model.TSKey(model.StringField(item, "time"), true),
-				loop: stem,
-				idx:  i,
-				item: item,
-			})
-		}
+		truncated = truncated || fileTrunc
+		multi = appendRankedLogRows(multi, cand.stem, rows)
+		multi, thresholdTime, hasThreshold, truncated = trimRankedLogs(multi, limit, thresholdTime, hasThreshold, truncated)
 	}
-	sort.Slice(multi, func(i, j int) bool {
-		if multi[i].ts != multi[j].ts {
-			return multi[i].ts < multi[j].ts
-		}
-		if multi[i].loop != multi[j].loop {
-			return multi[i].loop < multi[j].loop
-		}
-		return multi[i].idx < multi[j].idx
-	})
+	sortRankedLogs(multi)
 	if limit > 0 && len(multi) > limit {
 		truncated = true
 		multi = multi[len(multi)-limit:]
@@ -201,6 +187,91 @@ func readAllLogFiles(store *fsx.Store, errorsOnly bool, runID string, cutoff tim
 		out[i] = r.item
 	}
 	return out, truncated, nil
+}
+
+func discoverLogCandidates(store *fsx.Store) ([]logFileCandidate, error) {
+	entries, err := readDirSafe(store, state.LogsDirRel)
+	if err != nil {
+		if fsx.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	candidates := make([]logFileCandidate, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		stem := strings.TrimSuffix(name, ".jsonl")
+		if !model.NameRe.MatchString(stem) {
+			continue
+		}
+		info, lerr := store.Root().Lstat(state.LogRel(stem))
+		if lerr != nil {
+			if fsx.IsNotExist(lerr) {
+				continue
+			}
+			return nil, lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: %s", fsx.ErrSymlink, state.LogRel(stem))
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s: not a regular log file", state.LogRel(stem))
+		}
+		candidates = append(candidates, logFileCandidate{stem: stem, mtime: info.ModTime().UTC()})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].mtime.Equal(candidates[j].mtime) {
+			return candidates[i].mtime.After(candidates[j].mtime)
+		}
+		return candidates[i].stem < candidates[j].stem
+	})
+	return candidates, nil
+}
+
+func logCandidateBeforeBound(mtime, cutoff, threshold time.Time, hasThreshold bool) bool {
+	if !cutoff.IsZero() && mtime.Before(cutoff.Add(-logMtimeSlack)) {
+		return true
+	}
+	return hasThreshold && mtime.Before(threshold.Add(-logMtimeSlack))
+}
+
+func appendRankedLogRows(dst []rankedLogEntry, stem string, rows []map[string]any) []rankedLogEntry {
+	for i, item := range rows {
+		dst = append(dst, rankedLogEntry{
+			ts:   model.TSKey(model.StringField(item, "time"), true),
+			loop: stem,
+			idx:  i,
+			item: item,
+		})
+	}
+	return dst
+}
+
+func trimRankedLogs(multi []rankedLogEntry, limit int, threshold time.Time, hasThreshold, truncated bool) (out []rankedLogEntry, nextThreshold time.Time, nextHasThreshold, nextTruncated bool) {
+	if limit <= 0 || len(multi) <= limit {
+		return multi, threshold, hasThreshold, truncated
+	}
+	sortRankedLogs(multi)
+	multi = multi[len(multi)-limit:]
+	if ts, ok := model.ParseISOUTC(model.StringField(multi[0].item, "time")); ok {
+		return multi, ts, true, true
+	}
+	return multi, threshold, hasThreshold, true
+}
+
+func sortRankedLogs(multi []rankedLogEntry) {
+	sort.Slice(multi, func(i, j int) bool {
+		if multi[i].ts != multi[j].ts {
+			return multi[i].ts < multi[j].ts
+		}
+		if multi[i].loop != multi[j].loop {
+			return multi[i].loop < multi[j].loop
+		}
+		return multi[i].idx < multi[j].idx
+	})
 }
 
 func readOneLogFile(store *fsx.Store, loopName string, errorsOnly bool, runID string, cutoff time.Time, limit int) (items []map[string]any, truncated bool, err error) {

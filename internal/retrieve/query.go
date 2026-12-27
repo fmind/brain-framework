@@ -85,10 +85,45 @@ func rejectLiveExcludeAttrs(view *config.ViewSpec) error {
 	return nil
 }
 
+type sharedQueryMeta struct {
+	allFresh        bool
+	unbuiltNotes    []string
+	knownMemSources map[string]bool
+}
+
+type sharedQueryContext struct {
+	rdr  *index.Reader
+	meta *sharedQueryMeta
+}
+
+func newSharedQueryMeta(store *fsx.Store, cfg *config.Config, rdr *index.Reader) *sharedQueryMeta {
+	fresh, _ := rdr.IsFresh(cfg.SearchExcl, nil)
+	unbuilt, _ := records.UnbuiltNoteRefs(store)
+	return &sharedQueryMeta{
+		allFresh:        fresh,
+		unbuiltNotes:    unbuilt,
+		knownMemSources: knownMemorySources(store, cfg, nil),
+	}
+}
+
+func splitSharedQuery(shared *sharedQueryContext) (rdr *index.Reader, meta *sharedQueryMeta, cachedMem map[string]bool) {
+	if shared == nil {
+		return nil, nil, nil
+	}
+	if shared.meta != nil {
+		return shared.rdr, shared.meta, shared.meta.knownMemSources
+	}
+	return shared.rdr, nil, nil
+}
+
 // Query runs ranked BM25 FTS5 search, structured filters, --links-to, and --links-from
 // strictly read-only, falling back cleanly to streaming JSONL scans when stale or when
 // querying search: exclude sources with free text.
 func Query(ctx context.Context, store *fsx.Store, cfg *config.Config, opts QueryOptions) (QueryResult, error) {
+	return queryWithShared(ctx, store, cfg, opts, nil)
+}
+
+func queryWithShared(ctx context.Context, store *fsx.Store, cfg *config.Config, opts QueryOptions, shared *sharedQueryContext) (QueryResult, error) {
 	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
 		return QueryResult{}, err
 	}
@@ -104,13 +139,16 @@ func Query(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Query
 	if err != nil {
 		return QueryResult{}, err
 	}
-	plan, err := resolveScopePlan(store, cfg, opts)
+	rdr, meta, cachedMem := splitSharedQuery(shared)
+	plan, err := resolveScopePlanWithMem(store, cfg, opts, cachedMem)
 	if err != nil {
 		return QueryResult{}, err
 	}
 
-	rdr := index.OpenReader(ctx, store)
-	defer func() { _ = rdr.Close() }()
+	if rdr == nil {
+		rdr = index.OpenReader(ctx, store)
+		defer func() { _ = rdr.Close() }()
+	}
 
 	res := QueryResult{
 		OK:           true,
@@ -119,8 +157,17 @@ func Query(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Query
 		IndexWarning: rdr.Warning(),
 		Items:        []QueryItem{},
 	}
-	res.UnbuiltNotes = queryUnbuiltNotes(store, plan, opts.View)
-	fresh, _ := rdr.IsFresh(cfg.SearchExcl, plan.freshBuckets)
+	if meta != nil {
+		res.UnbuiltNotes = filterUnbuiltForPlan(meta.unbuiltNotes, plan, opts.View)
+	} else {
+		res.UnbuiltNotes = queryUnbuiltNotes(store, plan, opts.View)
+	}
+	var fresh bool
+	if meta != nil && meta.allFresh {
+		fresh = true
+	} else {
+		fresh, _ = rdr.IsFresh(cfg.SearchExcl, plan.freshBuckets)
+	}
 	res.IndexStale = !rdr.Available() || !fresh
 	needsFTSScan := len(clauses) > 0 && needsScanForExcludedFTS(rdr, cfg, plan, opts)
 	canFTS := rdr.Available() && fresh && !needsFTSScan
@@ -152,6 +199,17 @@ func Query(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Query
 	res.Truncated = res.Count < total
 	res.ExcludedCount = countExcluded(cfg, opts, plan)
 	return res, nil
+}
+
+func filterUnbuiltForPlan(unbuilt []string, plan scopePlan, view *config.ViewSpec) []string {
+	memoryOnly := plan.kind == "memory" || (plan.explicitScope && len(plan.notePrefixes) == 0 && !slices.ContainsFunc(plan.sources, model.IsNoteDir))
+	if memoryOnly || len(unbuilt) == 0 {
+		return nil
+	}
+	if view != nil {
+		return filterUnbuiltForView(unbuilt, view)
+	}
+	return unbuilt
 }
 
 func queryUnbuiltNotes(store *fsx.Store, plan scopePlan, view *config.ViewSpec) []string {
@@ -325,13 +383,18 @@ func knownMemorySources(store *fsx.Store, cfg *config.Config, view *config.ViewS
 	return out
 }
 
-func resolveScopePlan(store *fsx.Store, cfg *config.Config, opts QueryOptions) (scopePlan, error) {
+func resolveScopePlanWithMem(store *fsx.Store, cfg *config.Config, opts QueryOptions, cachedMem map[string]bool) (scopePlan, error) {
 	plan := scopePlan{
 		kind:           opts.Kind,
 		excludeSources: slices.Clone(opts.Exclude),
 		explicitScope:  len(opts.Scopes) > 0,
 	}
-	memSet := knownMemorySources(store, cfg, opts.View)
+	var memSet map[string]bool
+	if opts.View == nil && cachedMem != nil {
+		memSet = cachedMem
+	} else {
+		memSet = knownMemorySources(store, cfg, opts.View)
+	}
 	for _, raw := range opts.Scopes {
 		if err := addOneScope(&plan, opts.Kind, raw, memSet, opts.View); err != nil {
 			return plan, err

@@ -205,7 +205,33 @@ func FormatEval(res retrieve.EvalResult, verbose bool, p ColorProfile) string {
 		}
 		fmt.Fprintf(&b, "  [%s] %s%s\n", Colorize(p, color, label), SanitizeLine(c.Name), detail)
 	}
+	if res.Baseline != nil {
+		writeEvalBaseline(&b, res.Baseline, p)
+	}
 	return b.String()
+}
+
+func writeEvalBaseline(b *strings.Builder, bl *retrieve.EvalBaselineDiff, p ColorProfile) {
+	if !bl.Exists {
+		if bl.Updated {
+			fmt.Fprintf(b, "  baseline created: %s\n", SanitizeLine(bl.Path))
+		} else {
+			fmt.Fprintf(b, "  baseline missing: %s\n", SanitizeLine(bl.Path))
+		}
+		return
+	}
+	for _, name := range bl.Regressions {
+		fmt.Fprintf(b, "  %s %s\n", Colorize(p, "31", "regression:"), SanitizeLine(name))
+	}
+	for _, rd := range bl.RankDrops {
+		fmt.Fprintf(b, "  %s %s (%s: #%d -> #%d)\n", Colorize(p, "33", "rank drop:"), SanitizeLine(rd.Name), SanitizeLine(rd.Ref), rd.Previous, rd.Current)
+	}
+	if bl.MRRDropped {
+		fmt.Fprintf(b, "  %s %.4f -> %.4f (delta %.4f, %d common)\n", Colorize(p, "33", "mrr dropped:"), bl.PreviousMRR, bl.PreviousMRR+bl.MRRDelta, bl.MRRDelta, bl.CommonCases)
+	}
+	if bl.Updated {
+		fmt.Fprintf(b, "  baseline updated: %s\n", SanitizeLine(bl.Path))
+	}
 }
 
 func writeCheckIssues(b *strings.Builder, label string, issues []retrieve.CheckIssue) {

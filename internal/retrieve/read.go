@@ -170,11 +170,18 @@ func validateProjectionConflicts(opts ReadOptions) error {
 
 // ReadOne reads a single target strictly read-only.
 func ReadOne(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReadOptions, target string) (ReadEnvelope, error) {
+	return readOneWithReader(ctx, store, cfg, opts, target, nil)
+}
+
+func readOneWithReader(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReadOptions, target string, sharedRdr *index.Reader) (ReadEnvelope, error) {
 	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
 		return ReadEnvelope{}, err
 	}
-	rdr := index.OpenReader(ctx, store)
-	defer func() { _ = rdr.Close() }()
+	rdr := sharedRdr
+	if rdr == nil {
+		rdr = index.OpenReader(ctx, store)
+		defer func() { _ = rdr.Close() }()
+	}
 	env, err := resolveAndRead(ctx, store, cfg, rdr, opts, target)
 	if err != nil {
 		return ReadEnvelope{}, err

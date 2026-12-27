@@ -330,6 +330,8 @@ func (e *runtimeEnv) cmdEval() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "file", Value: retrieve.DefaultEvalFile, Usage: "brain-relative YAML 1.2 cases file"},
 			&cli.BoolFlag{Name: "allow-missing-memories", Usage: "skip cases whose declared memory source file is absent"},
+			&cli.StringFlag{Name: "baseline", Usage: "compare results against baseline JSON file"},
+			&cli.BoolFlag{Name: "update-baseline", Usage: "write baseline JSON when eval passes without regressions or rank/MRR drops"},
 			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "print passing and skipped cases alongside failures"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -352,6 +354,8 @@ func (e *runtimeEnv) cmdEval() *cli.Command {
 				File:                 evalFile,
 				AllowMissingMemories: cmd.Bool("allow-missing-memories"),
 				Version:              e.version,
+				BaselinePath:         cmd.String("baseline"),
+				UpdateBaseline:       cmd.Bool("update-baseline"),
 			})
 			if err != nil {
 				return err
