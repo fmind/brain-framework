@@ -135,9 +135,32 @@ func (e *watcherEngine) pendingFor(name string) *PendingEventState {
 	return ps
 }
 
-func (e *watcherEngine) dispatchDue(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
+func (e *watcherEngine) recoverySweep(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
 	e.mu.Lock()
-	if now.Before(e.wakeHoldUntil) {
+	e.recentNotice = "SIGUSR1 recovery sweep"
+	e.wakeHoldUntil = time.Time{}
+	e.lastNetProbe = time.Time{}
+	e.online = true
+	clear(e.runHistory)
+	e.mu.Unlock()
+	e.invalidateState("")
+	e.reloadConfigAndReconcile(ctx, now)
+	if e.daemons != nil {
+		e.daemons.WakeBackoffs()
+	}
+	e.runBuildIfNeeded(ctx)
+	e.pollEvents(now)
+	e.dispatchDueMode(ctx, wg, now, true)
+	e.broadcastSnapshot(now)
+}
+
+func (e *watcherEngine) dispatchDue(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
+	e.dispatchDueMode(ctx, wg, now, false)
+}
+
+func (e *watcherEngine) dispatchDueMode(ctx context.Context, wg *sync.WaitGroup, now time.Time, forceRetry bool) {
+	e.mu.Lock()
+	if !forceRetry && now.Before(e.wakeHoldUntil) {
 		e.mu.Unlock()
 		return
 	}
@@ -151,11 +174,11 @@ func (e *watcherEngine) dispatchDue(ctx context.Context, wg *sync.WaitGroup, now
 	slices.Sort(names)
 
 	for _, name := range names {
-		e.dispatchOneLoop(ctx, wg, cfg, name, now)
+		e.dispatchOneLoop(ctx, wg, cfg, name, now, forceRetry)
 	}
 }
 
-func (e *watcherEngine) dispatchOneLoop(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, name string, now time.Time) {
+func (e *watcherEngine) dispatchOneLoop(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, name string, now time.Time, forceRetry bool) {
 	lp := cfg.Loops[name]
 	if !lp.Enabled || lp.Mode == "daemon" {
 		return
@@ -169,16 +192,16 @@ func (e *watcherEngine) dispatchOneLoop(ctx context.Context, wg *sync.WaitGroup,
 	e.mu.Unlock()
 
 	st := e.cachedLoopState(name)
-	if st.IsPaused(now) || (lp.Network && !e.checkOnline(ctx, now)) {
+	if st.IsPaused(now) || (lp.Network && !forceRetry && !e.checkOnline(ctx, now)) {
 		return
 	}
-	if e.tryLaunchPending(ctx, wg, cfg, lp, st, ps, now) {
+	if e.tryLaunchPending(ctx, wg, cfg, lp, st, ps, now, forceRetry) {
 		return
 	}
-	e.tryLaunchDue(ctx, wg, cfg, lp, st, now)
+	e.tryLaunchDue(ctx, wg, cfg, lp, st, now, forceRetry)
 }
 
-func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, ps *PendingEventState, now time.Time) bool {
+func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, ps *PendingEventState, now time.Time, forceRetry bool) bool {
 	if ps == nil {
 		return false
 	}
@@ -188,7 +211,7 @@ func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup
 	if !hasEvents {
 		return false
 	}
-	if st != nil && schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, schedule.BackoffCap(lp), now) > 0 {
+	if !forceRetry && st != nil && schedule.EventBackoffRemaining(lp, st, now) > 0 {
 		return true
 	}
 	var lastEvOK time.Time
@@ -197,6 +220,9 @@ func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup
 	}
 	e.mu.Lock()
 	ready := ps.Ready(now, lastEvOK, cfg.Location)
+	if !ready && forceRetry {
+		ready = schedule.InActiveHours(ps.ActiveHrs, now, cfg.Location)
+	}
 	e.mu.Unlock()
 	if !ready {
 		return false
@@ -221,7 +247,7 @@ func (e *watcherEngine) tryLaunchPending(ctx context.Context, wg *sync.WaitGroup
 			return
 		}
 		delay := time.Duration(0)
-		if res.Status == "deferred" || res.Status == "busy" {
+		if res.Status == "busy" {
 			delay = 15 * time.Second
 		}
 		e.requeueEvents(lp.Name, batch, time.Now().UTC(), delay)
@@ -283,8 +309,13 @@ func mergeEventTriggerTiming(ps *PendingEventState, name string, ev state.Event,
 	}
 }
 
-func (e *watcherEngine) tryLaunchDue(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, now time.Time) {
-	due := schedule.DueSchedules(lp, st, now, cfg.Location)
+func (e *watcherEngine) tryLaunchDue(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, st *state.LoopState, now time.Time, forceRetry bool) {
+	var due []config.ScheduleTrigger
+	if forceRetry {
+		due = schedule.DueSchedulesIgnoreBackoff(lp, st, now, cfg.Location)
+	} else {
+		due = schedule.DueSchedules(lp, st, now, cfg.Location)
+	}
 	if len(due) == 0 {
 		return
 	}

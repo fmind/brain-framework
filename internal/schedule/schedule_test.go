@@ -180,3 +180,37 @@ func TestLegacyV40ScheduleLastKeys(t *testing.T) {
 		t.Fatal("unexpected ScheduleKey")
 	}
 }
+
+func TestDeferredBackoffAndIgnoreBackoff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+	lp := config.LoopSpec{
+		Name: "flaky", Enabled: true, Mode: "cycle",
+		Schedules: []config.ScheduleTrigger{{Raw: "1h", Every: time.Hour}},
+		Events:    []config.EventTrigger{{Kind: "item.added"}},
+	}
+	st := &state.LoopState{
+		Name:          "flaky",
+		Status:        "deferred",
+		DeferredCount: 2,
+		DeferredSince: now.Add(-2 * time.Minute).Format(time.RFC3339),
+		LastEnd:       now.Add(-10 * time.Second).Format(time.RFC3339),
+		ScheduleLast:  map[string]string{"1h": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}
+	if rem := schedule.ScheduleBackoffRemaining(lp, st, now); rem <= 0 {
+		t.Fatalf("expected active deferred schedule backoff, got %v", rem)
+	}
+	if rem := schedule.EventBackoffRemaining(lp, st, now); rem <= 0 {
+		t.Fatalf("expected active deferred event backoff, got %v", rem)
+	}
+	if due := schedule.DueSchedules(lp, st, now, time.UTC); len(due) != 0 {
+		t.Fatalf("expected deferred loop held by backoff, got %+v", due)
+	}
+	if due := schedule.DueSchedulesIgnoreBackoff(lp, st, now, time.UTC); len(due) != 1 {
+		t.Fatalf("expected recovery sweep to ignore backoff, got %+v", due)
+	}
+	// Backoff expires after 30s (2^(2-1) * 15s).
+	if rem := schedule.ScheduleBackoffRemaining(lp, st, now.Add(25*time.Second)); rem != 0 {
+		t.Fatalf("expected expired deferred schedule backoff, got %v", rem)
+	}
+}

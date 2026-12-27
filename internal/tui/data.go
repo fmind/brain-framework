@@ -402,7 +402,7 @@ func primaryReason(r retrieve.LoopStatusRow, rawStatus string) string {
 	for _, rsn := range r.Reasons {
 		set[rsn] = true
 	}
-	if set["failed"] || rawStatus == "failed" || r.ConsecutiveFailures > 0 {
+	if set["failed"] || rawStatus == "failed" || (rawStatus != "deferred" && r.ConsecutiveFailures > 0) {
 		return "failed"
 	}
 	for _, rsn := range retrieve.ReasonOrder[1:] {

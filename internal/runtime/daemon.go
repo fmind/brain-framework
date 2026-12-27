@@ -31,6 +31,7 @@ const (
 type daemonEntry struct {
 	specHash string
 	cancel   context.CancelFunc
+	wakeCh   chan struct{}
 	done     chan struct{}
 }
 
@@ -95,10 +96,23 @@ func (s *DaemonSupervisor) Reconcile(parentCtx context.Context, cfg *config.Conf
 			continue
 		}
 		ctx, cancel := context.WithCancel(parentCtx)
+		wakeCh := make(chan struct{}, 1)
 		done := make(chan struct{})
-		s.running[name] = &daemonEntry{specHash: hashes[name], cancel: cancel, done: done}
+		s.running[name] = &daemonEntry{specHash: hashes[name], cancel: cancel, wakeCh: wakeCh, done: done}
 		s.mu.Unlock()
-		go s.superviseOne(ctx, cfg, lp, done)
+		go s.superviseOne(ctx, cfg, lp, wakeCh, done)
+	}
+}
+
+// WakeBackoffs immediately wakes every running daemon currently sleeping in retry backoff.
+func (s *DaemonSupervisor) WakeBackoffs() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ent := range s.running {
+		select {
+		case ent.wakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -117,7 +131,7 @@ func (s *DaemonSupervisor) StopAll() {
 	}
 }
 
-func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config, lp config.LoopSpec, done chan struct{}) {
+func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config, lp config.LoopSpec, wakeCh <-chan struct{}, done chan struct{}) {
 	defer close(done)
 	backoff := daemonInitialBackoff
 	for ctx.Err() == nil {
@@ -142,15 +156,21 @@ func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config,
 				st.ConsecutiveFailures = 0
 				st.FirstFailedAt = ""
 				st.DeferredSince = ""
+				st.DeferredCount = 0
 				st.LastEnd = nowISO
 			})
 			s.notify(lp.Name, "ok")
 		case exitCode == model.ExitDeferred:
+			errMsg := model.NewRedactor(secrets).Redact(stderrTail)
 			_, _ = state.UpdateLoopState(s.store, lp.Name, secrets, func(st *state.LoopState) {
 				st.Status = "deferred"
+				st.DeferredCount++
 				if st.DeferredSince == "" {
 					st.DeferredSince = nowISO
 				}
+				st.ConsecutiveFailures = 0
+				st.FirstFailedAt = ""
+				st.Error = errMsg
 				st.LastEnd = nowISO
 			})
 			s.notify(lp.Name, "deferred")
@@ -167,6 +187,8 @@ func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config,
 				st.Failures++
 				st.ConsecutiveFailures++
 				st.Status = "failed"
+				st.DeferredSince = ""
+				st.DeferredCount = 0
 				st.Error = errMsg
 				st.LastEnd = nowISO
 				if st.FirstFailedAt == "" {
@@ -178,6 +200,9 @@ func (s *DaemonSupervisor) superviseOne(ctx context.Context, cfg *config.Config,
 		select {
 		case <-ctx.Done():
 			return
+		case <-wakeCh:
+			backoff = daemonInitialBackoff
+			continue
 		case <-time.After(schedule.JitteredBackoff(backoff)):
 		}
 		backoff = min(daemonMaxBackoff, backoff*2)

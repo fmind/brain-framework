@@ -112,15 +112,66 @@ func JitteredBackoff(base time.Duration) time.Duration {
 	return time.Duration(float64(base) * factor)
 }
 
+// ScheduleBackoffRemaining returns remaining backoff duration for scheduled triggers,
+// covering both consecutive failures and deferred (exit 75) runs.
+func ScheduleBackoffRemaining(loop config.LoopSpec, st *state.LoopState, now time.Time) time.Duration {
+	if st == nil {
+		return 0
+	}
+	capDur := BackoffCap(loop)
+	failRem := BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, capDur, now)
+	if st.Status != "deferred" {
+		return failRem
+	}
+	endISO := st.LastScheduleEnd
+	if endISO == "" {
+		endISO = st.LastEnd
+	}
+	defRem := BackoffRemaining(endISO, max(1, st.DeferredCount), capDur, now)
+	return max(failRem, defRem)
+}
+
+// EventBackoffRemaining returns remaining backoff duration for event triggers,
+// covering both consecutive failures and deferred (exit 75) runs.
+func EventBackoffRemaining(loop config.LoopSpec, st *state.LoopState, now time.Time) time.Duration {
+	if st == nil {
+		return 0
+	}
+	capDur := BackoffCap(loop)
+	failRem := BackoffRemaining(st.LastEventEnd, st.EventFailures, capDur, now)
+	if st.Status != "deferred" {
+		return failRem
+	}
+	endISO := st.LastEventEnd
+	if endISO == "" {
+		endISO = st.LastEnd
+	}
+	defRem := BackoffRemaining(endISO, max(1, st.DeferredCount), capDur, now)
+	return max(failRem, defRem)
+}
+
 // DueSchedules evaluates all schedule triggers on loop at now, honoring active_hours,
-// max_delay, schedule_last dedupe keys, and exponential schedule backoff.
+// max_delay, schedule_last dedupe keys, and exponential schedule/deferred backoff.
 func DueSchedules(loop config.LoopSpec, st *state.LoopState, now time.Time, loc *time.Location) []config.ScheduleTrigger {
 	if !loop.Enabled || !loop.HasSchedule() || st.IsPaused(now) {
 		return nil
 	}
-	if BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, BackoffCap(loop), now) > 0 {
+	if ScheduleBackoffRemaining(loop, st, now) > 0 {
 		return nil
 	}
+	return dueSchedulesNoBackoff(loop, st, now, loc)
+}
+
+// DueSchedulesIgnoreBackoff evaluates all due schedule triggers on loop at now
+// while bypassing failure/deferred backoff (used by SIGUSR1 recovery sweeps).
+func DueSchedulesIgnoreBackoff(loop config.LoopSpec, st *state.LoopState, now time.Time, loc *time.Location) []config.ScheduleTrigger {
+	if !loop.Enabled || !loop.HasSchedule() || st.IsPaused(now) {
+		return nil
+	}
+	return dueSchedulesNoBackoff(loop, st, now, loc)
+}
+
+func dueSchedulesNoBackoff(loop config.LoopSpec, st *state.LoopState, now time.Time, loc *time.Location) []config.ScheduleTrigger {
 	var due []config.ScheduleTrigger
 	for _, sc := range loop.Schedules {
 		if scheduleTriggerDue(sc, st, now, loc) {

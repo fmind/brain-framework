@@ -300,3 +300,122 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "recov", "Recovery test", "42.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	countFile := filepath.Join(dir, "runs.log")
+	script := filepath.Join(dir, "job.sh")
+	body := "#!/bin/sh\necho run >> '" + countFile + "'\nexit 75\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	daemonFile := filepath.Join(dir, "daemon.log")
+	daemonScript := filepath.Join(dir, "dm.sh")
+	dBody := "#!/bin/sh\necho dm >> '" + daemonFile + "'\nexit 75\n"
+	if err := os.WriteFile(daemonScript, []byte(dBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := "version: 25\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.UpdateLoopState(store, "cyc", nil, func(s *state.LoopState) {
+		s.ConsecutiveFailures = 3
+		s.FirstFailedAt = "2026-06-01T00:00:00Z"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	res := ExecuteLoop(ctx, store, cfg, cfg.Loops["cyc"], ExecOptions{Trigger: "schedule", Schedule: &cfg.Loops["cyc"].Schedules[0], Now: now, Version: "42.0.0"})
+	if !res.OK || !res.Deferred || res.Status != "deferred" {
+		t.Fatalf("expected deferred result, got %+v", res)
+	}
+	st, err := state.ReadLoopState(store, "cyc")
+	if err != nil || st == nil || st.DeferredCount != 1 || st.ConsecutiveFailures != 0 || st.FirstFailedAt != "" {
+		t.Fatalf("unexpected deferred state: %+v err=%v", st, err)
+	}
+	evRes := ExecuteLoop(ctx, store, cfg, cfg.Loops["ev"], ExecOptions{Trigger: "event", Events: []state.Event{{Seq: 1, Kind: "custom.ping"}}, Now: now, Version: "42.0.0"})
+	if !evRes.Deferred || evRes.DeadLetter {
+		t.Fatalf("expected deferred event without dead-letter: %+v", evRes)
+	}
+
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fsw.Close() }()
+	eng := &watcherEngine{
+		store:       store,
+		version:     "42.0.0",
+		bus:         state.NewEventBus(store),
+		netProbe:    func(context.Context) bool { return true },
+		cfg:         cfg,
+		pools:       makePools(cfg),
+		active:      map[string]bool{},
+		pending:     map[string]*PendingEventState{},
+		loopStates:  map[string]*state.LoopState{},
+		runHistory:  map[string][]time.Time{},
+		online:      true,
+		fsWatcher:   fsw,
+		watchedDirs: map[string]bool{},
+	}
+	dmCtx, dmCancel := context.WithCancel(ctx)
+	eng.daemons = NewDaemonSupervisor(store, eng.bus, nil)
+	defer func() {
+		dmCancel()
+		eng.daemons.StopAll()
+	}()
+	eng.daemons.Reconcile(dmCtx, cfg, now)
+
+	var wg sync.WaitGroup
+	eng.dispatchDue(dmCtx, &wg, now.Add(time.Second))
+	wg.Wait()
+	rawRuns, _ := os.ReadFile(countFile)
+	if lines := strings.Count(string(rawRuns), "run"); lines != 2 {
+		t.Fatalf("expected deferred cyc held by backoff (2 total runs), got %d (%q)", lines, string(rawRuns))
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rawDM, _ := os.ReadFile(daemonFile)
+		if strings.Count(string(rawDM), "dm") >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	rawDMBefore, _ := os.ReadFile(daemonFile)
+	dmBefore := strings.Count(string(rawDMBefore), "dm")
+	if dmBefore < 1 {
+		t.Fatal("daemon never ran initially")
+	}
+
+	eng.recoverySweep(dmCtx, &wg, now.Add(2*time.Second))
+	wg.Wait()
+	rawRunsAfter, _ := os.ReadFile(countFile)
+	if lines := strings.Count(string(rawRunsAfter), "run"); lines < 3 {
+		t.Fatalf("expected recoverySweep to retry deferred cyc immediately, got %d runs", lines)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rawDMAfter, _ := os.ReadFile(daemonFile)
+		if strings.Count(string(rawDMAfter), "dm") > dmBefore {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected recoverySweep to wake backed-off daemon immediately")
+}

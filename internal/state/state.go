@@ -63,6 +63,7 @@ type LoopState struct {
 	LastChange          string            `json:"last_change"`
 	LastScheduled       string            `json:"last_scheduled"`
 	DeferredSince       string            `json:"deferred_since"`
+	DeferredCount       int               `json:"deferred_count,omitzero"`
 	FirstFailedAt       string            `json:"first_failed_at"`
 	Error               string            `json:"error"`
 	Runs                int               `json:"runs"`
@@ -350,6 +351,7 @@ func ResetLoops(store *fsx.Store, targets []string, errorsOnly bool) error {
 				st.DeadLettered = 0
 				st.LastDeadLetterSeq = 0
 				st.DeferredSince = ""
+				st.DeferredCount = 0
 				st.PendingEventsMissed = 0
 			}); err != nil {
 				return err

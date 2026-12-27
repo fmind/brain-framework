@@ -301,19 +301,24 @@ func recordExecOutcome(
 			st.Error = ""
 			st.FirstFailedAt = ""
 			st.DeferredSince = ""
+			st.DeferredCount = 0
 			st.ConsecutiveFailures = 0
 			st.PendingEventsMissed = 0
 		case "deferred":
 			st.Status = "deferred"
+			st.DeferredCount++
 			if st.DeferredSince == "" {
 				st.DeferredSince = nowISO
 			}
+			st.ConsecutiveFailures = 0
+			st.FirstFailedAt = ""
 			st.Error = errMsg
 		default:
 			st.Status = "idle"
 			st.Error = ""
 			st.FirstFailedAt = ""
 			st.DeferredSince = ""
+			st.DeferredCount = 0
 			st.ConsecutiveFailures = 0
 			st.PendingEventsMissed = 0
 			st.LastSuccess = nowISO
@@ -394,6 +399,8 @@ func recordExecFailure(
 		st.DurationMs = durMs
 		st.Status = "failed"
 		st.Error = safeErr
+		st.DeferredSince = ""
+		st.DeferredCount = 0
 		if st.FirstFailedAt == "" {
 			st.FirstFailedAt = nowISO
 		}

@@ -264,9 +264,7 @@ func (e *watcherEngine) eventLoop(
 			cancel(model.NewRuntimeError("signal", sig.String(), nil))
 			return *sigCode
 		case <-usr1Ch:
-			e.setNotice("SIGUSR1 recovery sweep")
-			e.reloadConfigAndReconcile(ctx, time.Now().UTC())
-			e.runBuildIfNeeded(ctx)
+			e.recoverySweep(ctx, wg, time.Now().UTC())
 		case ev := <-e.fsWatcher.Events:
 			e.handleFSEvent(ev, resetDebounce)
 		case err := <-e.fsWatcher.Errors:

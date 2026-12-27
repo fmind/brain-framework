@@ -151,12 +151,13 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 		t.Fatalf("review sorting: %+v err=%v", rev, err)
 	}
 
-	// Deferred overdue status + multi-trigger loop labels.
+	// Deferred overdue status + stale consecutive_failures suppressed + multi-trigger loop labels.
 	stLoop, err := state.LoadLoopState(store, "evloop", -1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stLoop.Status = "deferred"
+	stLoop.ConsecutiveFailures = 1
 	stLoop.DeferredSince = "2026-06-09T00:00:00Z"
 	if err := state.SaveLoopState(store, stLoop, nil, false); err != nil {
 		t.Fatal(err)
@@ -172,6 +173,11 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 	foundDeferred, foundMulti := false, false
 	for _, lr := range statusRes.Loops {
 		if lr.Name == "evloop" && lr.Status == "deferred" {
+			for _, r := range lr.Reasons {
+				if r == "failed" {
+					t.Fatalf("deferred loop should not report failed reason: %+v", lr)
+				}
+			}
 			foundDeferred = true
 		}
 		if lr.Name == "multiloop" && strings.Contains(lr.Trigger, "2 schedules") && strings.Contains(lr.Trigger, "2 events") {

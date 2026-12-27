@@ -359,7 +359,7 @@ func readStatusEventAndWatch(store *fsx.Store, view *config.ViewSpec) (firstSeq,
 
 func computeReasons(status string, consec, deadLettered, evMissed int, crashed, degraded, overdue bool) []string {
 	flags := map[string]bool{
-		"failed":        status == "failed" || consec > 0,
+		"failed":        status == "failed" || (status != "deferred" && consec > 0),
 		"crashed":       crashed,
 		"dead_lettered": deadLettered > 0,
 		"events_missed": evMissed > 0,
@@ -379,9 +379,8 @@ func computeBackoffUntil(lp config.LoopSpec, st *state.LoopState, pausedNow bool
 	if !lp.Enabled || pausedNow || lp.Mode == "daemon" {
 		return ""
 	}
-	capDur := schedule.BackoffCap(lp)
-	schedRem := schedule.BackoffRemaining(st.LastScheduleEnd, st.ScheduleFailures, capDur, now)
-	evRem := schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, capDur, now)
+	schedRem := schedule.ScheduleBackoffRemaining(lp, st, now)
+	evRem := schedule.EventBackoffRemaining(lp, st, now)
 	rem := max(schedRem, evRem)
 	if rem <= 0 {
 		return ""
