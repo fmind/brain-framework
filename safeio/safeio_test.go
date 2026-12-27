@@ -480,6 +480,10 @@ func TestSafeIORawTraversalAndCanonicalStateDir(t *testing.T) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	wantStateDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sym := filepath.Join(tmp, "sym")
 	if err := os.Symlink(brain, sym); err != nil {
 		t.Fatal(err)
@@ -494,12 +498,12 @@ func TestSafeIORawTraversalAndCanonicalStateDir(t *testing.T) {
 		t.Error("expected raw '..' rejection in ReadConfinedBytes")
 	}
 	// ResolveStateDir rejects raw '..' traversal in BF_STATE and falls back to loop dir.
-	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/../brain/.bf/state/evil"}); !ok || got != stateDir {
-		t.Errorf("ResolveStateDir raw '..' = (%q, %v), want %q", got, ok, stateDir)
+	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/../brain/.bf/state/evil"}); !ok || got != wantStateDir {
+		t.Errorf("ResolveStateDir raw '..' = (%q, %v), want %q", got, ok, wantStateDir)
 	}
 	// ResolveStateDir rejects intermediate symlink in BF_STATE.
-	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/.bf/state/evil"}); !ok || got != stateDir {
-		t.Errorf("ResolveStateDir intermediate symlink = (%q, %v), want %q", got, ok, stateDir)
+	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/.bf/state/evil"}); !ok || got != wantStateDir {
+		t.Errorf("ResolveStateDir intermediate symlink = (%q, %v), want %q", got, ok, wantStateDir)
 	}
 	// RuntimeDir rejects raw '..'.
 	t.Setenv("XDG_RUNTIME_DIR", sym+"/../brain/.bf/state/demo")
