@@ -40,8 +40,8 @@ views:
     exclude_attrs:
       scope: private
 `, 0o600)
-		writeBrainFile(c, dir, "concepts/pub.md", "# Sécurité\n\n## Décision {#sec-dec}\n\nMédéric valide la décision.\n\n## Privé {: scope=private}\n\nHidden detail.\n", 0o644)
-		writeBrainFile(c, dir, "concepts/priv.md", "---\nscope: private\n---\n\n# Secret\n\nDo not export.\n", 0o644)
+		writeBrainFile(c, dir, "concepts/pub.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\ndescription: Public note.\nlinks:\n  - /concepts/priv.md\n  - inbox:m1\n---\n\n# Sécurité\n\n## Décision {#sec-dec}\n\nMédéric valide la décision. See [private](priv.md) and [ok](inbox:m1).\n\n## Privé {: scope=private}\n\nHidden detail.\n", 0o644)
+		writeBrainFile(c, dir, "concepts/priv.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\nscope: private\n---\n\n# Secret\n\nDo not export.\n", 0o644)
 		_ = runBF(c, "", `{"id":"m1","title":"Alpha Mail","text":"Urgent alpha mail"}`+"\n", nil, "ingest", "inbox", "--brain", dir)
 		if b := runBF(c, "", "", nil, "build", "--brain", dir); b.code != 0 {
 			c.Fatalf("build failed: %s %s", b.stdout, b.stderr)
@@ -87,8 +87,12 @@ views:
 				c.Fatal("private note leaked into exported view")
 			}
 			pubRaw, _ := os.ReadFile(filepath.Join(dest, "concepts/pub.md"))
-			if strings.Contains(string(pubRaw), "Hidden detail") {
-				c.Fatalf("private section leaked: %s", pubRaw)
+			if strings.Contains(string(pubRaw), "Hidden detail") || strings.Contains(string(pubRaw), "priv.md") {
+				c.Fatalf("private section or out-of-view link leaked: %s", pubRaw)
+			}
+			chkExp := runBF(c, "", "", nil, "check", "--strict", "--brain", dest)
+			if chkExp.code != 0 {
+				c.Fatalf("bf check --strict failed on exported view: code=%d out=%q err=%q", chkExp.code, chkExp.stdout, chkExp.stderr)
 			}
 			yamlRaw, _ := os.ReadFile(filepath.Join(dest, "bf.yaml"))
 			if strings.Contains(string(yamlRaw), "exclude") {

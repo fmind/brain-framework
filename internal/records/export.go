@@ -52,7 +52,7 @@ type ExportViewResult struct {
 }
 
 // ExportView materializes a declared view allowlist as a standalone, scrubbed,
-// indexed brain (version 24, omitting search: exclude on view-allowlisted sources),
+// indexed brain (version 25, omitting search: exclude on view-allowlisted sources),
 // locking .bf/locks/view-<viewName>.lock before validation or reuse checks.
 func ExportView(ctx context.Context, store *fsx.Store, cfg *config.Config, version string, opts ExportViewOptions) (ExportViewResult, error) {
 	viewName := strings.TrimSpace(opts.ViewName)
@@ -275,7 +275,7 @@ func exportFingerprint(store *fsx.Store, cfg *config.Config, version string, vie
 		}
 		_, _ = h.Write([]byte{'\n'})
 	}
-	write("v", version, "brain", cfg.Name, "tz", cfg.Timezone, "view", view.Name, "desc", view.Description)
+	write("v", version, "fmt", "export-v2", "brain", cfg.Name, "tz", cfg.Timezone, "view", view.Name, "desc", view.Description)
 	eaKeys := make([]string, 0, len(view.ExcludeAttrs))
 	for k := range view.ExcludeAttrs {
 		eaKeys = append(eaKeys, k)
@@ -482,14 +482,13 @@ func writeStagedExport(store, stage *fsx.Store, cfg *config.Config, view config.
 	if err := copyExportSchemas(store, stage, cfg, srcNames); err != nil {
 		return 0, err
 	}
-	exportedNotes, err := copyAndScrubNotes(store, stage, notePaths, view.ExcludeAttrs)
-	if err != nil {
+	if err := copyAndScrubNotes(store, stage, cfg, notePaths, srcNames, view.ExcludeAttrs); err != nil {
 		return 0, err
 	}
 	if err := copyExportMemories(store, stage, srcNames, view.ExcludeAttrs); err != nil {
 		return 0, err
 	}
-	return exportedNotes, nil
+	return countSurvivingNotes(stage, notePaths), nil
 }
 
 func copyExportSchemas(store, stage *fsx.Store, cfg *config.Config, srcNames []string) error {
@@ -516,30 +515,79 @@ func copyExportSchemas(store, stage *fsx.Store, cfg *config.Config, srcNames []s
 	return nil
 }
 
-func copyAndScrubNotes(store, stage *fsx.Store, notePaths []string, excludeAttrs map[string][]string) (int, error) {
-	exported := 0
+func countSurvivingNotes(stage *fsx.Store, notePaths []string) int {
+	n := 0
 	for _, ref := range notePaths {
-		raw, err := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if ok, _ := fsx.ExistsRegular(stage.Root(), ref); ok {
+			n++
+		}
+	}
+	return n
+}
+
+func copyAndScrubNotes(store, stage *fsx.Store, cfg *config.Config, notePaths, srcNames []string, excludeAttrs map[string][]string) error {
+	surviving, allowedNotes, allowedAnchors, order, err := scrubNotesByAttrsPhase(store, notePaths, excludeAttrs)
+	if err != nil {
+		return err
+	}
+	allowedSources := make(map[string]bool, len(srcNames))
+	for _, src := range srcNames {
+		allowedSources[src] = true
+	}
+	siblingRoots := config.SiblingRelRoots(store.RootPath(), cfg)
+	for _, ref := range order {
+		cleaned, err := markdown.ScrubOutOfViewLinks(surviving[ref], ref, allowedNotes, allowedSources, allowedAnchors, siblingRoots)
 		if err != nil {
-			return 0, err
+			return fmt.Errorf("%s: %w", ref, err)
+		}
+		if _, err := fsx.WriteAtomic(stage.Root(), ref, cleaned, fsx.FileModePrivate, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func scrubNotesByAttrsPhase(store *fsx.Store, notePaths []string, excludeAttrs map[string][]string) (surviving map[string][]byte, allowedNotes map[string]bool, allowedAnchors map[string]map[string]bool, order []string, err error) {
+	surviving = make(map[string][]byte, len(notePaths))
+	allowedNotes = make(map[string]bool, len(notePaths))
+	allowedAnchors = make(map[string]map[string]bool, len(notePaths))
+	for _, ref := range notePaths {
+		raw, rerr := fsx.ReadRegular(store.Root(), ref, model.MaxNote, false)
+		if rerr != nil {
+			return nil, nil, nil, nil, rerr
 		}
 		out := raw
 		if len(excludeAttrs) > 0 {
-			scrubbed, dropNote, err := markdown.ScrubMarkdownByAttrs(raw, excludeAttrs)
-			if err != nil {
-				return 0, fmt.Errorf("%s: %w", ref, err)
+			scrubbed, dropNote, serr := markdown.ScrubMarkdownByAttrs(raw, excludeAttrs)
+			if serr != nil {
+				return nil, nil, nil, nil, fmt.Errorf("%s: %w", ref, serr)
 			}
 			if dropNote {
 				continue
 			}
 			out = scrubbed
 		}
-		if _, err := fsx.WriteAtomic(stage.Root(), ref, out, fsx.FileModePrivate, true); err != nil {
-			return 0, err
-		}
-		exported++
+		surviving[ref] = out
+		allowedNotes[ref] = true
+		order = append(order, ref)
+		allowedAnchors[ref] = collectSurvivingAnchors(ref, out)
 	}
-	return exported, nil
+	return surviving, allowedNotes, allowedAnchors, order, nil
+}
+
+func collectSurvivingAnchors(ref string, raw []byte) map[string]bool {
+	_, _, body, err := markdown.SplitFrontmatter(raw, ref, false)
+	if err != nil {
+		return nil
+	}
+	secs := markdown.ParseMarkdownSections(body)
+	ancs := make(map[string]bool, len(secs))
+	for _, s := range secs {
+		if s.ID != "" {
+			ancs[s.ID] = true
+		}
+	}
+	return ancs
 }
 
 func copyExportMemories(store, stage *fsx.Store, srcNames []string, excludeAttrs map[string][]string) error {
