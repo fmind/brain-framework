@@ -81,17 +81,6 @@ const starterActionSchema = `{
 }
 `
 
-const starterSmokeSH = `#!/bin/sh
-set -eu
-brain="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
-bf check --brain "$brain" >/dev/null
-if [ -f "$brain/evals/cases.yaml" ]; then
-  bf eval --brain "$brain" >/dev/null
-else
-  bf query "welcome" --brain "$brain" >/dev/null
-fi
-`
-
 const starterCasesYAML = `cases:
   - name: welcome-note
     engine: query
@@ -202,9 +191,6 @@ func writeStarterLayout(store *fsx.Store, name, description string) error {
 		if _, err := fsx.WriteAtomic(store.Root(), rel, []byte(content), fsx.FileModeDefault, false); err != nil {
 			return err
 		}
-	}
-	if _, err := fsx.WriteAtomic(store.Root(), "evals/smoke.sh", []byte(starterSmokeSH), 0o755, false); err != nil {
-		return err
 	}
 	return nil
 }

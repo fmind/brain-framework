@@ -29,7 +29,7 @@ const (
 	maxDelaySecs        = 7 * 86400
 )
 
-// Config represents a validated bf.yaml (version 24).
+// Config represents a validated bf.yaml (version 25).
 type Config struct {
 	Version     int                   `json:"version"`
 	Name        string                `json:"name"`

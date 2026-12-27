@@ -33,7 +33,6 @@ bf read "projects/website.md#decision" --json  # Read one #anchor section with m
 bf read "policy:launch" --json                 # Resolve a note alias
 bf review                                      # Check open tasks and newer linked evidence
 bf eval                                       # Run declarative retrieval eval (evals/cases.yaml)
-sh evals/smoke.sh                              # Run the smoke wrapper script
 ```
 
 ## 3. Run routines, continuous daemons, and always-on agents

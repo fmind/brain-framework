@@ -21,7 +21,7 @@ On an interactive terminal, `bf watch` opens a read-only **Bubble Tea v2** cockp
 
 `bf status --watch N` attaches the same strictly read-only cockpit on an interactive TTY (plain text when piped, `TERM=dumb`, or `--json`).
 
-For 24/7 operation, run `bf watch --jsonl --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` detects wall-clock wake jumps, applies `watch.wake_settle`, runs periodic recovery sweeps, and responds to `SIGUSR1` (POSIX).
+For 24/7 operation, run `bf watch --jsonl --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` detects wall-clock wake jumps, applies `watch.wake_settle`, runs periodic recovery sweeps, and responds to `SIGUSR1` (POSIX) by waking daemon backoffs and retrying backed-off scheduled/event loops immediately.
 
 ## 2. Control live loops and forgotten records
 

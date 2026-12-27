@@ -26,7 +26,7 @@ Reference for authoring, running, debugging, and recovering Brain Framework loop
 - **Home isolation**: `home: isolated` confines `HOME` to `0700` `.bf/state/<loop>/home/`.
 - **Network gating**: `network: true` holds loops while offline using `watch: {wake_settle}` and a built-in TCP dial probe.
 - **Exit `10` (`skipped`)**: Marks a cycle skipped and advances cursors without `last_change`.
-- **Exit `75` (`EX_TEMPFAIL`)**: Marks a cycle or daemon deferred, holds watermarks, backs off silently, and stays excluded from `bf logs --errors`.
+- **Exit `75` (`EX_TEMPFAIL`)**: Marks a cycle or daemon deferred, holds watermarks, backs off exponentially without setting `failed`, and stays excluded from `bf logs --errors`.
 
 ### Triggers and secrets
 
@@ -62,7 +62,7 @@ bf watch --jsonl                                 # Headless streaming JSONL tele
 ## Recover
 
 - **Observe `bf watch`**: Inspect with `bf status --watch 2` and never launch two supervisors.
-- **Immediate sweep**: Send `SIGUSR1` to run an immediate recovery sweep.
+- **Immediate sweep**: Send `SIGUSR1` to wake daemon backoffs and retry backed-off scheduled/event loops immediately.
 - **Clear errors only**: Run `bf state reset <loop> --errors` to clear failure, backoff, and dead-letter state without wiping cursors.
 - **Reset cursors**: Run `bf state reset <loop>` to reset cursors completely.
 - **Prune orphans**: Run `bf state prune` to clean orphaned state files, dirs, logs, and unlocked lock files.

@@ -78,7 +78,7 @@ duckdb -c "SELECT source, count(*) FROM read_json_auto('memories/*.jsonl', union
 - **Section size**: Subdivide sections over ~100 lines or ~8 KiB with `###` subheadings.
 - **Links**: Use pure relative CommonMark links in prose (same-folder `x.md#sec`, record `source:id`, or relative paths into a declared `brains:` sibling) with no `bf://`, `{rel=...}`, or `?rel=...`.
 - **Frontmatter edges**: Keep `links:` lean with structural note edges (`owner|part-of|depends-on|resource|superseded-by` or `cites|evidence|follows`).
-- **Verify**: Run `bf build && bf check --only notes` (or `bf check --strict`) and `evals/smoke.sh` when present.
+- **Verify**: Run `bf build && bf check --only notes` (or `bf check --strict`) and `bf eval` (`--baseline PATH`, `--update-baseline`).
 - **Immutable JSONL**: Never hand-edit `memories/*.jsonl`.
 
 ## 3. Loops, Daemons, and Recovery
