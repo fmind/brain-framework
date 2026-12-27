@@ -14,6 +14,15 @@ import (
 	"github.com/fmind/brain-framework/v42/safeio"
 )
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	return dir
+}
+
 func TestExitErrorContract(t *testing.T) {
 	t.Parallel()
 
@@ -89,6 +98,14 @@ func TestReadConfinedAndVerify_EnforcesBoundsAndSymlinks(t *testing.T) {
 	if err != nil || string(raw) != "bonjour\n" {
 		t.Fatalf("ReadConfinedBytes abs = (%q, %v)", raw, err)
 	}
+	rootLink := filepath.Join(tmp, "root-link")
+	if err := os.Symlink(root, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = safeio.ReadConfinedBytes(rootLink, filepath.Join(rootLink, "sub", "hello.txt"), safeio.ReadOptions{})
+	if err != nil || string(raw) != "bonjour\n" {
+		t.Fatalf("ReadConfinedBytes symlinked root abs = (%q, %v)", raw, err)
+	}
 	verified, err := safeio.VerifyConfinedFile(root, "sub/hello.txt", true)
 	if err != nil || !strings.HasSuffix(verified, "sub/hello.txt") {
 		t.Fatalf("VerifyConfinedFile = (%q, %v)", verified, err)
@@ -124,7 +141,7 @@ func TestReadConfinedAndVerify_EnforcesBoundsAndSymlinks(t *testing.T) {
 func TestPrivateDirAtomicWriteJSONAndLock(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	loose := filepath.Join(tmp, "loose")
 	if err := os.Mkdir(loose, 0o755); err != nil {
 		t.Fatal(err)
@@ -208,7 +225,7 @@ func TestPrivateDirAtomicWriteJSONAndLock(t *testing.T) {
 func TestResolveStateDirAndSubprocessBounded(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	brain := filepath.Join(tmp, "brain")
 	if err := os.MkdirAll(filepath.Join(brain, ".bf", "state", "demo"), 0o700); err != nil {
 		t.Fatal(err)
@@ -269,7 +286,7 @@ func TestResolveStateDirAndSubprocessBounded(t *testing.T) {
 }
 
 func TestRuntimeDir(t *testing.T) {
-	rtDir := filepath.Join(t.TempDir(), "rt")
+	rtDir := filepath.Join(realTempDir(t), "rt")
 	if err := os.Mkdir(rtDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +299,7 @@ func TestRuntimeDir(t *testing.T) {
 	if _, ok := safeio.RuntimeDir(); ok {
 		t.Error("relative XDG_RUNTIME_DIR should be rejected")
 	}
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(t.TempDir(), "missing"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(realTempDir(t), "missing"))
 	if _, ok := safeio.RuntimeDir(); ok {
 		t.Error("missing XDG_RUNTIME_DIR should be rejected")
 	}
@@ -291,7 +308,7 @@ func TestRuntimeDir(t *testing.T) {
 func TestSafeIO_AdditionalErrorPathsAndEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	val, err := safeio.LoadStrictYAML("k: true\nw: no\n", "ok.yaml")
 	if err != nil {
 		t.Fatalf("LoadStrictYAML error: %v", err)

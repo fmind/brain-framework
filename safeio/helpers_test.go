@@ -68,7 +68,7 @@ func TestHelpers(t *testing.T) {
 
 	t.Run("HasAnySymlink", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
+		dir := realTempDir(t)
 		realDir := filepath.Join(dir, "real")
 		if err := os.MkdirAll(realDir, 0o700); err != nil {
 			t.Fatal(err)

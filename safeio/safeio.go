@@ -802,7 +802,11 @@ func (w *rollingTailWriter) Bytes() []byte {
 }
 
 func resolveRelativeParts(root, rel string) (string, []string, error) {
-	resolvedRoot, err := filepath.EvalSymlinks(root)
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", nil, newError(root+": cannot resolve root", err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
 	if err != nil {
 		return "", nil, newError(root+": cannot resolve root", err)
 	}
@@ -813,10 +817,14 @@ func resolveRelativeParts(root, rel string) (string, []string, error) {
 
 	relPath := rel
 	if filepath.IsAbs(rel) {
+		base := resolvedRoot
 		if !isWithinDir(resolvedRoot, rel) {
-			return "", nil, newError("path must be inside root", nil)
+			if !isWithinDir(absRoot, rel) {
+				return "", nil, newError("path must be inside root", nil)
+			}
+			base = absRoot
 		}
-		computed, err := filepath.Rel(resolvedRoot, rel)
+		computed, err := filepath.Rel(base, rel)
 		if err != nil {
 			return "", nil, newError("path must be inside root", err)
 		}
