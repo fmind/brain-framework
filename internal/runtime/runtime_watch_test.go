@@ -12,11 +12,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
@@ -27,7 +27,7 @@ func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "watchtest", "Watch tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: watchtest
 timezone: UTC
 watch:
@@ -139,8 +139,8 @@ loops:
 	if strings.Contains(pemTail, "MIIEvQIBADAN") {
 		t.Fatalf("split PEM header leaked key body: %q", pemTail)
 	}
-	if !scalarsEqual(int64(3), float64(3)) || !scalarsEqual("x", "x") || !scalarsEqual(true, true) || scalarsEqual("a", 1) {
-		t.Fatal("scalarsEqual mismatch")
+	if !config.ScalarsEqual(int64(3), float64(3)) || !config.ScalarsEqual("x", "x") || !config.ScalarsEqual(true, true) || config.ScalarsEqual("a", 1) {
+		t.Fatal("ScalarsEqual mismatch")
 	}
 	ev := state.Event{Kind: "test.ev", Data: map[string]any{"nested": map[string]any{"tag": "urgent", "count": int64(2)}}}
 	if v, ok := lookupDotPath(ev, "data.nested.tag"); !ok || v != "urgent" {
@@ -194,7 +194,7 @@ loops:
 	if err := state.ResumeLoops(store, []string{"sched-lp"}); err != nil {
 		t.Fatal(err)
 	}
-	eng.handleStatSweep(ctx, base.Add(20*time.Second))
+	eng.handleStatSweep(ctx, &wg, base.Add(20*time.Second))
 	eng.dispatchDue(ctx, &wg, base.Add(2*time.Minute))
 	wg.Wait()
 
@@ -260,7 +260,7 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 		}
 	}
 	writeDaemon("v1")
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 25\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,7 +320,7 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 	if err := os.WriteFile(daemonScript, []byte(dBody), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
+	bfYAML := "version: 26\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -418,4 +418,98 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("expected recoverySweep to wake backed-off daemon immediately")
+}
+
+func TestNextWakeDelayAndDetectWakeJump(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	if detectWakeJump(now, now.Add(30*time.Second), 30*time.Second) {
+		t.Fatal("normal 30s sleep must not trigger wake jump")
+	}
+	if !detectWakeJump(now, now.Add(60*time.Second), 5*time.Second) {
+		t.Fatal("expected wake jump when wall clock leaped past slept duration")
+	}
+	if !detectWakeJump(now, now.Add(45*time.Second), 0) {
+		t.Fatal("expected wake jump for synthetic jump with zero slept duration")
+	}
+
+	dir := t.TempDir()
+	bfYAML := "version: 26\nname: waketest\ntimezone: UTC\nloops:\n  idle:\n    run: [/bin/true]\n    when: 1h\n"
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.UpdateLoopState(store, "idle", nil, func(st *state.LoopState) {
+		st.ScheduleLast = map[string]string{"1h": now.Format(time.RFC3339)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng := &watcherEngine{
+		store:      store,
+		cfg:        cfg,
+		pools:      makePools(cfg),
+		active:     map[string]bool{},
+		pending:    map[string]*PendingEventState{},
+		loopStates: map[string]*state.LoopState{},
+		runHistory: map[string][]time.Time{},
+		online:     true,
+		wakeCh:     make(chan struct{}, 1),
+	}
+	if d := eng.nextWakeDelay(now); d != statSweepInterval {
+		t.Fatalf("expected idle nextWakeDelay=%v, got %v", statSweepInterval, d)
+	}
+	eng.pending["idle"] = &PendingEventState{
+		Events: []state.Event{{Seq: 1, Kind: "x.y"}},
+		DueAt:  now.Add(2 * time.Second),
+	}
+	if d := eng.nextWakeDelay(now); d != 2*time.Second {
+		t.Fatalf("expected debounced nextWakeDelay=2s, got %v", d)
+	}
+	eng.pending = map[string]*PendingEventState{}
+	eng.invalidateState("idle")
+	if _, err := state.UpdateLoopState(store, "idle", nil, func(st *state.LoopState) {
+		st.Paused = true
+		st.PausedUntil = now.Add(7 * time.Second).Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d := eng.nextWakeDelay(now); d != 7*time.Second {
+		t.Fatalf("expected pause-expiry nextWakeDelay=7s, got %v", d)
+	}
+	// Indefinite pause must NOT arm a short wake timer.
+	if _, err := state.UpdateLoopState(store, "idle", nil, func(st *state.LoopState) {
+		st.Paused = true
+		st.PausedUntil = ""
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.invalidateState("idle")
+	if d := eng.nextWakeDelay(now); d != statSweepInterval {
+		t.Fatalf("expected indefinite pause nextWakeDelay=%v, got %v", statSweepInterval, d)
+	}
+	// Expired runaway history must fall through to pending event due delay.
+	if _, err := state.UpdateLoopState(store, "idle", nil, func(st *state.LoopState) {
+		st.Paused = false
+		st.PausedUntil = ""
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.invalidateState("idle")
+	oldHist := make([]time.Time, runawayMaxRuns)
+	for i := range oldHist {
+		oldHist[i] = now.Add(-2 * runawayWindow)
+	}
+	eng.runHistory["idle"] = oldHist
+	eng.pending["idle"] = &PendingEventState{Events: []state.Event{{Seq: 1}}, DueAt: now.Add(4 * time.Second)}
+	if d := eng.nextWakeDelay(now); d != 4*time.Second {
+		t.Fatalf("expected expired runaway fallthrough nextWakeDelay=4s, got %v", d)
+	}
 }

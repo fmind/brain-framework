@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestListEventsFailsClosedOnSymlink(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
 )
 
 func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {

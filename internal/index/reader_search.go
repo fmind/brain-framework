@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 // ParseQueryClauses tokenizes user search text into phrases, prefixes, and terms.
@@ -109,14 +109,14 @@ func (r *Reader) Search(ctx context.Context, filter SearchFilter) ([]SearchHit, 
 	var selectSQL string
 	if ftsExpr != "" {
 		selectSQL = "WITH matched AS (" +
-			"SELECT r.ref, r.source, r.kind, r.file_offset, r.byte_len, r.sort_ts, " +
+			"SELECT r.rowid AS rec_id, r.ref, r.source, r.kind, r.file_offset, r.byte_len, r.sort_ts, " +
 			"(bm25(fts, 10.0, 5.0, 3.0, 4.0, 2.0, 1.0) * CASE WHEN r.kind = 'note' THEN 2.5 ELSE 1.0 END) AS score " +
 			"FROM fts JOIN records r ON r.rowid = fts.rowid WHERE fts MATCH ? " + where +
-			") SELECT ref, source, kind, file_offset, byte_len, score, COUNT(*) OVER() AS total_count " +
+			") SELECT rec_id, ref, source, kind, file_offset, byte_len, score, COUNT(*) OVER() AS total_count " +
 			"FROM matched ORDER BY score ASC, sort_ts DESC, ref ASC"
 		args = append([]any{ftsExpr}, args...)
 	} else {
-		selectSQL = "SELECT r.ref, r.source, r.kind, r.file_offset, r.byte_len, 0.0 AS score, " +
+		selectSQL = "SELECT r.rowid, r.ref, r.source, r.kind, r.file_offset, r.byte_len, 0.0 AS score, " +
 			"COUNT(*) OVER() AS total_count " +
 			"FROM records r WHERE 1=1 " + where +
 			" ORDER BY CASE WHEN r.kind = 'note' THEN 0 ELSE 1 END, r.sort_ts DESC, r.ref ASC"
@@ -173,32 +173,34 @@ func (r *Reader) loadNoteSections(ctx context.Context, rawRows []rawHitRow, ftsE
 	if ftsExpr == "" {
 		return map[string][]SectionHit{}, nil
 	}
-	noteRefs := make([]string, 0, len(rawRows))
+	noteIDs := make([]int64, 0, len(rawRows))
+	idToRef := make(map[int64]string, len(rawRows))
 	for _, rr := range rawRows {
 		if rr.kind == "note" {
-			noteRefs = append(noteRefs, rr.ref)
+			noteIDs = append(noteIDs, rr.recID)
+			idToRef[rr.recID] = rr.ref
 		}
 	}
-	if len(noteRefs) == 0 {
+	if len(noteIDs) == 0 {
 		return map[string][]SectionHit{}, nil
 	}
-	secByRef, err := r.matchingSectionsBatch(ctx, noteRefs, ftsExpr)
+	secByRef, err := r.matchingSectionsBatch(ctx, noteIDs, idToRef, ftsExpr)
 	if err != nil {
 		return nil, err
 	}
 	if len(clauses) <= 1 {
 		return secByRef, nil
 	}
-	var unmatched []string
-	for _, ref := range noteRefs {
-		if len(secByRef[ref]) == 0 {
-			unmatched = append(unmatched, ref)
+	var unmatched []int64
+	for _, id := range noteIDs {
+		if len(secByRef[idToRef[id]]) == 0 {
+			unmatched = append(unmatched, id)
 		}
 	}
 	if len(unmatched) == 0 {
 		return secByRef, nil
 	}
-	orByRef, err := r.matchingSectionsORRanked(ctx, unmatched, clauses)
+	orByRef, err := r.matchingSectionsORRanked(ctx, unmatched, idToRef, clauses)
 	if err != nil {
 		return nil, err
 	}
@@ -212,31 +214,31 @@ type scoredSection struct {
 	ord     int
 }
 
-func (r *Reader) matchingSectionsORRanked(ctx context.Context, refs []string, clauses []QueryClause) (map[string][]SectionHit, error) {
+func (r *Reader) matchingSectionsORRanked(ctx context.Context, recIDs []int64, idToRef map[int64]string, clauses []QueryClause) (map[string][]SectionHit, error) {
 	ftsExpr := buildFTSQueryOp(clauses, " OR ")
-	byRef := make(map[string][]scoredSection, len(refs))
+	byRef := make(map[string][]scoredSection, len(recIDs))
 	const chunkSize = 400
-	for start := 0; start < len(refs); start += chunkSize {
-		chunk := refs[start:min(start+chunkSize, len(refs))]
+	for start := 0; start < len(recIDs); start += chunkSize {
+		chunk := recIDs[start:min(start+chunkSize, len(recIDs))]
 		counts, err := r.collectSectionClauseCounts(ctx, chunk, clauses)
 		if err != nil {
 			return nil, err
 		}
-		if err := r.collectSectionORChunk(ctx, chunk, ftsExpr, counts, byRef); err != nil {
+		if err := r.collectSectionORChunk(ctx, chunk, idToRef, ftsExpr, counts, byRef); err != nil {
 			return nil, err
 		}
 	}
 	return topRankedSections(byRef), nil
 }
 
-func (r *Reader) collectSectionClauseCounts(ctx context.Context, chunk []string, clauses []QueryClause) (map[int64]int, error) {
+func (r *Reader) collectSectionClauseCounts(ctx context.Context, chunk []int64, clauses []QueryClause) (map[int64]int, error) {
 	counts := map[int64]int{}
 	ph := strings.Repeat("?,", len(chunk)-1) + "?"
 	baseArgs := make([]any, len(chunk)+1)
-	for i, ref := range chunk {
-		baseArgs[i] = ref
+	for i, id := range chunk {
+		baseArgs[i] = id
 	}
-	q := "SELECT s.rowid FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.ref IN (" + ph + ") AND sections_fts MATCH ?"
+	q := "SELECT s.rowid FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.rec_id IN (" + ph + ") AND sections_fts MATCH ?"
 	seenExpr := make(map[string]bool, len(clauses))
 	for _, c := range clauses {
 		expr := buildFTSQueryOp([]QueryClause{c}, " AND ")
@@ -268,26 +270,26 @@ func (r *Reader) tallyMatchingSectionRows(ctx context.Context, q string, args []
 	return rows.Err()
 }
 
-func (r *Reader) collectSectionORChunk(ctx context.Context, chunk []string, ftsExpr string, counts map[int64]int, byRef map[string][]scoredSection) error {
+func (r *Reader) collectSectionORChunk(ctx context.Context, chunk []int64, idToRef map[int64]string, ftsExpr string, counts map[int64]int, byRef map[string][]scoredSection) error {
 	ph := strings.Repeat("?,", len(chunk)-1) + "?"
 	args := make([]any, 0, len(chunk)+1)
-	for _, ref := range chunk {
-		args = append(args, ref)
+	for _, id := range chunk {
+		args = append(args, id)
 	}
 	args = append(args, ftsExpr)
-	rows, err := r.db.QueryContext(ctx, "SELECT s.rowid, s.ref, s.anchor, s.start_byte, s.byte_len, s.ord FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.ref IN ("+ph+") AND sections_fts MATCH ? ORDER BY s.ref ASC, s.ord ASC", args...) //nolint:gosec // parameterized placeholders only
+	rows, err := r.db.QueryContext(ctx, "SELECT s.rowid, s.rec_id, s.anchor, s.start_byte, s.byte_len, s.ord FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.rec_id IN ("+ph+") AND sections_fts MATCH ? ORDER BY s.rec_id ASC, s.ord ASC", args...) //nolint:gosec // parameterized placeholders only
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var rowid int64
-		var ref string
+		var rowid, recID int64
 		var sh SectionHit
 		var ord int
-		if err := rows.Scan(&rowid, &ref, &sh.Anchor, &sh.StartByte, &sh.Bytes, &ord); err != nil {
+		if err := rows.Scan(&rowid, &recID, &sh.Anchor, &sh.StartByte, &sh.Bytes, &ord); err != nil {
 			return err
 		}
+		ref := idToRef[recID]
 		byRef[ref] = append(byRef[ref], scoredSection{hit: sh, matches: counts[rowid], ord: ord})
 	}
 	return rows.Err()
@@ -313,6 +315,7 @@ func topRankedSections(byRef map[string][]scoredSection) map[string][]SectionHit
 }
 
 type rawHitRow struct {
+	recID  int64
 	ref    string
 	source string
 	kind   string
@@ -331,7 +334,7 @@ func (r *Reader) queryRawRows(ctx context.Context, selectSQL string, args []any)
 	var out []rawHitRow
 	for rows.Next() {
 		var rr rawHitRow
-		if err := rows.Scan(&rr.ref, &rr.source, &rr.kind, &rr.off, &rr.length, &rr.score, &rr.total); err != nil {
+		if err := rows.Scan(&rr.recID, &rr.ref, &rr.source, &rr.kind, &rr.off, &rr.length, &rr.score, &rr.total); err != nil {
 			return nil, err
 		}
 		out = append(out, rr)
@@ -339,36 +342,37 @@ func (r *Reader) queryRawRows(ctx context.Context, selectSQL string, args []any)
 	return out, rows.Err()
 }
 
-func (r *Reader) matchingSectionsBatch(ctx context.Context, refs []string, ftsExpr string) (map[string][]SectionHit, error) {
+func (r *Reader) matchingSectionsBatch(ctx context.Context, recIDs []int64, idToRef map[int64]string, ftsExpr string) (map[string][]SectionHit, error) {
 	const chunkSize = 400
-	out := make(map[string][]SectionHit, len(refs))
-	for start := 0; start < len(refs); start += chunkSize {
-		chunk := refs[start:min(start+chunkSize, len(refs))]
-		if err := r.collectSectionChunk(ctx, chunk, ftsExpr, out); err != nil {
+	out := make(map[string][]SectionHit, len(recIDs))
+	for start := 0; start < len(recIDs); start += chunkSize {
+		chunk := recIDs[start:min(start+chunkSize, len(recIDs))]
+		if err := r.collectSectionChunk(ctx, chunk, idToRef, ftsExpr, out); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-func (r *Reader) collectSectionChunk(ctx context.Context, chunk []string, ftsExpr string, out map[string][]SectionHit) error {
+func (r *Reader) collectSectionChunk(ctx context.Context, chunk []int64, idToRef map[int64]string, ftsExpr string, out map[string][]SectionHit) error {
 	ph := strings.Repeat("?,", len(chunk)-1) + "?"
 	args := make([]any, 0, len(chunk)+1)
-	for _, ref := range chunk {
-		args = append(args, ref)
+	for _, id := range chunk {
+		args = append(args, id)
 	}
 	args = append(args, ftsExpr)
-	rows, err := r.db.QueryContext(ctx, "SELECT s.ref, s.anchor, s.start_byte, s.byte_len FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.ref IN ("+ph+") AND sections_fts MATCH ? ORDER BY s.ref ASC, s.ord ASC", args...) //nolint:gosec // parameterized placeholders only
+	rows, err := r.db.QueryContext(ctx, "SELECT s.rec_id, s.anchor, s.start_byte, s.byte_len FROM sections_fts JOIN sections s ON s.rowid = sections_fts.rowid WHERE s.rec_id IN ("+ph+") AND sections_fts MATCH ? ORDER BY s.rec_id ASC, s.ord ASC", args...) //nolint:gosec // parameterized placeholders only
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var ref string
+		var recID int64
 		var sh SectionHit
-		if err := rows.Scan(&ref, &sh.Anchor, &sh.StartByte, &sh.Bytes); err != nil {
+		if err := rows.Scan(&recID, &sh.Anchor, &sh.StartByte, &sh.Bytes); err != nil {
 			return err
 		}
+		ref := idToRef[recID]
 		if len(out[ref]) < 3 {
 			out[ref] = append(out[ref], sh)
 		}
@@ -406,7 +410,7 @@ func buildWhereSQL(f SearchFilter) (string, []any) {
 		b.WriteString(" AND NOT (r.kind = 'note' AND r.source = 'actions' AND r.status IN ('done', 'cancelled'))")
 	}
 	if f.Tag != "" {
-		b.WriteString(" AND EXISTS (SELECT 1 FROM tags t WHERE t.ref = r.ref AND t.tag = ?)")
+		b.WriteString(" AND EXISTS (SELECT 1 FROM tags t WHERE t.rec_id = r.rowid AND t.tag = ?)")
 		args = append(args, f.Tag)
 	}
 	if f.SinceKey != "" {
@@ -419,7 +423,7 @@ func buildWhereSQL(f SearchFilter) (string, []any) {
 	}
 	if len(f.LinksTo) > 0 {
 		ph := strings.Repeat("?,", len(f.LinksTo)-1) + "?"
-		b.WriteString(" AND EXISTS (SELECT 1 FROM links l WHERE l.src_ref = r.ref AND l.to_ref IN (" + ph + "))")
+		b.WriteString(" AND EXISTS (SELECT 1 FROM links l WHERE l.src_id = r.rowid AND l.to_ref IN (" + ph + "))")
 		for _, t := range f.LinksTo {
 			args = append(args, t)
 		}
@@ -433,11 +437,11 @@ func buildWhereSQL(f SearchFilter) (string, []any) {
 				viewGuard = " AND 1=0"
 			} else {
 				cond, cargs := scopeClause("sr", f.ViewFilter.Sources, f.ViewFilter.NotePrefixes)
-				viewGuard = " AND EXISTS (SELECT 1 FROM records sr WHERE sr.ref = l.src_ref AND " + cond + ")"
+				viewGuard = " AND " + cond
 				vargs = cargs
 			}
 		}
-		b.WriteString(" AND EXISTS (SELECT 1 FROM links l WHERE l.to_ref = r.ref AND l.src_ref IN (" + ph + ")" + viewGuard + ")")
+		b.WriteString(" AND EXISTS (SELECT 1 FROM links l JOIN records sr ON sr.rowid = l.src_id WHERE l.to_ref = r.ref AND sr.ref IN (" + ph + ")" + viewGuard + ")")
 		for _, t := range f.LinksFrom {
 			args = append(args, t)
 		}

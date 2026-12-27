@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
 )
 
 func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -24,7 +24,7 @@ func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 25
+	write("bf.yaml", `version: 26
 name: evalbrain
 timezone: UTC
 sources:

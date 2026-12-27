@@ -8,13 +8,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/render"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
-	"github.com/fmind/brain-framework/v42/internal/tui"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/render"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {
@@ -388,6 +388,8 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 			&cli.StringFlag{Name: "pool", Usage: "filter loops by concurrency pool"},
 			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "include full details"},
 			&cli.BoolFlag{Name: "check", Usage: "exit 1 when attention, orphans, or stale index exist"},
+			&cli.IntFlag{Name: "min-failures", Value: 1, Usage: "ignore failed cycle loops below N consecutive failures"},
+			&cli.StringFlag{Name: "failure-grace", Usage: "ignore failed cycle loops that succeeded within duration (e.g. 48h)"},
 			&cli.IntFlag{Name: "watch", Usage: "poll read-only status every N seconds (default 2 when bare)"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -414,13 +416,27 @@ func (e *runtimeEnv) runStatusCommand(ctx context.Context, cmd *cli.Command) err
 	if err := forbidActiveView(cmd); err != nil {
 		return err
 	}
+	minFails := cmd.Int("min-failures")
+	if minFails < 1 {
+		return model.NewUsageError("--min-failures must be >= 1")
+	}
+	var failGrace time.Duration
+	if raw := strings.TrimSpace(cmd.String("failure-grace")); raw != "" {
+		d, derr := model.ParseDuration(raw, "--failure-grace", true)
+		if derr != nil {
+			return model.NewUsageError(derr.Error())
+		}
+		failGrace = d
+	}
 	opts := retrieve.StatusOptions{
-		Loops:      cmd.Bool("loops"),
-		FailedOnly: cmd.Bool("failed"),
-		Group:      cmd.String("group"),
-		Pool:       cmd.String("pool"),
-		Verbose:    cmd.Bool("verbose"),
-		Check:      cmd.Bool("check"),
+		Loops:        cmd.Bool("loops"),
+		FailedOnly:   cmd.Bool("failed"),
+		Group:        cmd.String("group"),
+		Pool:         cmd.String("pool"),
+		Verbose:      cmd.Bool("verbose"),
+		Check:        cmd.Bool("check"),
+		MinFailures:  minFails,
+		FailureGrace: failGrace,
 	}
 	if watchSet {
 		every := time.Duration(watchSec) * time.Second

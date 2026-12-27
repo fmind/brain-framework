@@ -1,4 +1,4 @@
-module github.com/fmind/brain-framework/v42
+module github.com/fmind/brain-framework/v43
 
 go 1.27
 

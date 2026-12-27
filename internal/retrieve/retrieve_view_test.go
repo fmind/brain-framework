@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestViewScopesSnippetsSiblingLinksReviewAndStatus(t *testing.T) {
@@ -37,7 +37,7 @@ func TestViewScopesSnippetsSiblingLinksReviewAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	longBody := strings.Repeat("background context word ", 40) + "needlephrase " + strings.Repeat("trailing context word ", 20)
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: mainbrain
 timezone: UTC
 brains:
@@ -213,7 +213,7 @@ func TestScopedAllSourcesUsesFTS5AndSectionSnippetParity(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "parity", "Parity tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: parity
 timezone: UTC
 sources:

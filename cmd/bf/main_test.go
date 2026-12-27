@@ -6,8 +6,8 @@ func TestEffectiveVersionFallback(t *testing.T) {
 	t.Parallel()
 	orig := version
 	t.Cleanup(func() { version = orig })
-	version = "v42.0.0"
-	if got := effectiveVersion(); got != "42.0.0" {
-		t.Fatalf("effectiveVersion = %q, want 42.0.0", got)
+	version = "v43.0.0"
+	if got := effectiveVersion(); got != "43.0.0" {
+		t.Fatalf("effectiveVersion = %q, want 43.0.0", got)
 	}
 }

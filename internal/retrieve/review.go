@@ -2,20 +2,20 @@ package retrieve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const defaultReviewLimit = 20
@@ -215,23 +215,11 @@ func collectOpenTasks(n noteReviewRow, dueWindow, dueCutoff, todayISO string) (i
 }
 
 func sortReviewResults(stale []StaleItem, dueTasks []DueTask) {
-	sort.Slice(stale, func(i, j int) bool {
-		if len(stale[i].Reasons) != len(stale[j].Reasons) {
-			return len(stale[i].Reasons) > len(stale[j].Reasons)
-		}
-		if stale[i].NewerCount != stale[j].NewerCount {
-			return stale[i].NewerCount > stale[j].NewerCount
-		}
-		return stale[i].Ref < stale[j].Ref
+	slices.SortFunc(stale, func(a, b StaleItem) int {
+		return cmp.Or(cmp.Compare(len(b.Reasons), len(a.Reasons)), cmp.Compare(b.NewerCount, a.NewerCount), cmp.Compare(a.Ref, b.Ref))
 	})
-	sort.Slice(dueTasks, func(i, j int) bool {
-		if dueTasks[i].Due != dueTasks[j].Due {
-			return dueTasks[i].Due < dueTasks[j].Due
-		}
-		if dueTasks[i].Ref != dueTasks[j].Ref {
-			return dueTasks[i].Ref < dueTasks[j].Ref
-		}
-		return dueTasks[i].Text < dueTasks[j].Text
+	slices.SortFunc(dueTasks, func(a, b DueTask) int {
+		return cmp.Or(cmp.Compare(a.Due, b.Due), cmp.Compare(a.Ref, b.Ref), cmp.Compare(a.Text, b.Text))
 	})
 }
 

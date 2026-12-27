@@ -6,16 +6,15 @@ import (
 	"math"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 type scoredHit struct {
@@ -87,8 +86,15 @@ func scanFallback(store *fsx.Store, cfg *config.Config, f index.SearchFilter, vi
 			return nil, 0, err
 		}
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		return lessScoredHit(matches[i], matches[j], len(f.Clauses) > 0)
+	slices.SortFunc(matches, func(a, b scoredHit) int {
+		switch {
+		case lessScoredHit(a, b, len(f.Clauses) > 0):
+			return -1
+		case lessScoredHit(b, a, len(f.Clauses) > 0):
+			return 1
+		default:
+			return 0
+		}
 	})
 	total := len(matches)
 	limit := total

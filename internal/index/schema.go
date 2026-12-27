@@ -1,4 +1,4 @@
-// Package index manages the disposable SQLite FTS5 cache v7 (.bf/cache/index.sqlite3)
+// Package index manages the disposable SQLite FTS5 cache v8 (.bf/cache/index.sqlite3)
 // with read-only header/sidecar security gates, strict DDL allowlisting, section-level
 // FTS5 spans, review metadata/tasks, streaming delta sync, and pread JSONL hydration.
 package index
@@ -16,8 +16,8 @@ import (
 
 	_ "modernc.org/sqlite" // Register pure-Go SQLite driver (CGO_ENABLED=0).
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (
@@ -45,24 +45,24 @@ var (
 		"meta":       "CREATE TABLE meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )",
 		"sources":    "CREATE TABLE sources ( source TEXT PRIMARY KEY, path TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, ino INTEGER NOT NULL, record_count INTEGER NOT NULL, synced_at TEXT NOT NULL, fts_indexed INTEGER NOT NULL DEFAULT 1 )",
 		"records":    "CREATE TABLE records ( rowid INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, source TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '', eff_ts TEXT NOT NULL DEFAULT '', sort_ts TEXT NOT NULL DEFAULT '', ingested_at TEXT NOT NULL DEFAULT '', stale_after TEXT NOT NULL DEFAULT '', review_aliases INTEGER NOT NULL DEFAULT 0, file_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL )",
-		"tags":       "CREATE TABLE tags ( tag TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (tag, ref) )",
-		"aliases":    "CREATE TABLE aliases ( alias TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (alias, ref) )",
-		"links":      "CREATE TABLE links ( src_ref TEXT NOT NULL, to_ref TEXT NOT NULL, kind TEXT NOT NULL, anchor TEXT NOT NULL DEFAULT '', section TEXT NOT NULL DEFAULT '', rel TEXT NOT NULL DEFAULT '' )",
-		"sections":   "CREATE TABLE sections ( rowid INTEGER PRIMARY KEY, ref TEXT NOT NULL, anchor TEXT NOT NULL, title TEXT NOT NULL, level INTEGER NOT NULL, ord INTEGER NOT NULL, start_byte INTEGER NOT NULL, byte_len INTEGER NOT NULL, lines INTEGER NOT NULL )",
-		"note_tasks": "CREATE TABLE note_tasks ( ref TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due TEXT NOT NULL DEFAULT '' )",
+		"tags":       "CREATE TABLE tags ( tag TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (tag, rec_id) ) WITHOUT ROWID",
+		"aliases":    "CREATE TABLE aliases ( alias TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (alias, rec_id) ) WITHOUT ROWID",
+		"links":      "CREATE TABLE links ( src_id INTEGER NOT NULL, to_ref TEXT NOT NULL, kind TEXT NOT NULL, anchor TEXT NOT NULL DEFAULT '', section TEXT NOT NULL DEFAULT '', rel TEXT NOT NULL DEFAULT '' )",
+		"sections":   "CREATE TABLE sections ( rowid INTEGER PRIMARY KEY, rec_id INTEGER NOT NULL, anchor TEXT NOT NULL, title TEXT NOT NULL, level INTEGER NOT NULL, ord INTEGER NOT NULL, start_byte INTEGER NOT NULL, byte_len INTEGER NOT NULL, lines INTEGER NOT NULL )",
+		"note_tasks": "CREATE TABLE note_tasks ( rec_id INTEGER NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due TEXT NOT NULL DEFAULT '' )",
 	}
 
 	expectedIndexDDL = map[string]string{
 		"idx_records_source": "CREATE INDEX idx_records_source ON records(source)",
-		"idx_records_kind":   "CREATE INDEX idx_records_kind ON records(kind)",
+		"idx_records_kind":   "CREATE INDEX idx_records_kind ON records(kind) WHERE kind = 'note'",
 		"idx_records_type":   "CREATE INDEX idx_records_type ON records(type) WHERE type <> ''",
 		"idx_records_status": "CREATE INDEX idx_records_status ON records(status) WHERE status <> ''",
-		"idx_tags_ref":       "CREATE INDEX idx_tags_ref ON tags(ref)",
-		"idx_aliases_ref":    "CREATE INDEX idx_aliases_ref ON aliases(ref)",
-		"idx_links_src":      "CREATE INDEX idx_links_src ON links(src_ref)",
+		"idx_tags_rec":       "CREATE INDEX idx_tags_rec ON tags(rec_id)",
+		"idx_aliases_rec":    "CREATE INDEX idx_aliases_rec ON aliases(rec_id)",
+		"idx_links_src":      "CREATE INDEX idx_links_src ON links(src_id)",
 		"idx_links_to":       "CREATE INDEX idx_links_to ON links(to_ref)",
-		"idx_sections_ref":   "CREATE INDEX idx_sections_ref ON sections(ref)",
-		"idx_note_tasks_ref": "CREATE INDEX idx_note_tasks_ref ON note_tasks(ref)",
+		"idx_sections_rec":   "CREATE INDEX idx_sections_rec ON sections(rec_id)",
+		"idx_note_tasks_rec": "CREATE INDEX idx_note_tasks_rec ON note_tasks(rec_id)",
 		"idx_note_tasks_due": "CREATE INDEX idx_note_tasks_due ON note_tasks(due) WHERE due <> ''",
 	}
 
@@ -86,7 +86,7 @@ var (
 	}
 )
 
-const ddlSchemaV7 = `
+const ddlSchemaV8 = `
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -119,34 +119,34 @@ CREATE TABLE records (
     byte_len       INTEGER NOT NULL
 );
 CREATE INDEX idx_records_source ON records(source);
-CREATE INDEX idx_records_kind   ON records(kind);
+CREATE INDEX idx_records_kind   ON records(kind)   WHERE kind = 'note';
 CREATE INDEX idx_records_type   ON records(type)   WHERE type <> '';
 CREATE INDEX idx_records_status ON records(status) WHERE status <> '';
 CREATE TABLE tags (
-    tag TEXT NOT NULL,
-    ref TEXT NOT NULL,
-    PRIMARY KEY (tag, ref)
-);
-CREATE INDEX idx_tags_ref ON tags(ref);
+    tag    TEXT NOT NULL,
+    rec_id INTEGER NOT NULL,
+    PRIMARY KEY (tag, rec_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_tags_rec ON tags(rec_id);
 CREATE TABLE aliases (
-    alias TEXT NOT NULL,
-    ref   TEXT NOT NULL,
-    PRIMARY KEY (alias, ref)
-);
-CREATE INDEX idx_aliases_ref ON aliases(ref);
+    alias  TEXT NOT NULL,
+    rec_id INTEGER NOT NULL,
+    PRIMARY KEY (alias, rec_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_aliases_rec ON aliases(rec_id);
 CREATE TABLE links (
-    src_ref TEXT NOT NULL,
+    src_id  INTEGER NOT NULL,
     to_ref  TEXT NOT NULL,
     kind    TEXT NOT NULL,
     anchor  TEXT NOT NULL DEFAULT '',
     section TEXT NOT NULL DEFAULT '',
     rel     TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX idx_links_src ON links(src_ref);
+CREATE INDEX idx_links_src ON links(src_id);
 CREATE INDEX idx_links_to  ON links(to_ref);
 CREATE TABLE sections (
     rowid      INTEGER PRIMARY KEY,
-    ref        TEXT NOT NULL,
+    rec_id     INTEGER NOT NULL,
     anchor     TEXT NOT NULL,
     title      TEXT NOT NULL,
     level      INTEGER NOT NULL,
@@ -155,15 +155,15 @@ CREATE TABLE sections (
     byte_len   INTEGER NOT NULL,
     lines      INTEGER NOT NULL
 );
-CREATE INDEX idx_sections_ref ON sections(ref);
+CREATE INDEX idx_sections_rec ON sections(rec_id);
 CREATE TABLE note_tasks (
-    ref     TEXT NOT NULL,
+    rec_id  INTEGER NOT NULL,
     section TEXT NOT NULL DEFAULT '',
     text    TEXT NOT NULL,
     done    INTEGER NOT NULL DEFAULT 0,
     due     TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX idx_note_tasks_ref ON note_tasks(ref);
+CREATE INDEX idx_note_tasks_rec ON note_tasks(rec_id);
 CREATE INDEX idx_note_tasks_due ON note_tasks(due) WHERE due <> '';
 CREATE VIRTUAL TABLE fts USING fts5(
     title, description, tags, aliases, ref, text,
@@ -175,7 +175,7 @@ CREATE VIRTUAL TABLE sections_fts USING fts5(
     content='', contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'
 );
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 `
 
 func sqliteURI(absPath string, readOnly bool) string {

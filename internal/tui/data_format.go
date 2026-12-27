@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,10 +12,10 @@ import (
 
 	"golang.org/x/text/width"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/render"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/render"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) {
@@ -75,8 +74,8 @@ func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogI
 			SearchBlob: strings.ToLower(strings.Join([]string{loopName, runID, sev, msg, preview}, " ")),
 		})
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return model.TSKey(items[i].Time, true) > model.TSKey(items[j].Time, true)
+	slices.SortStableFunc(items, func(a, b LogItem) int {
+		return cmp.Compare(model.TSKey(b.Time, true), model.TSKey(a.Time, true))
 	})
 	return items, sortedKeys(loopSet)
 }
@@ -89,11 +88,8 @@ func normalizeSources(raw []retrieve.SourceCount) []SourceItem {
 			Records: sc.Records,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Records != out[j].Records {
-			return out[i].Records > out[j].Records
-		}
-		return out[i].Source < out[j].Source
+	slices.SortFunc(out, func(a, b SourceItem) int {
+		return cmp.Or(cmp.Compare(b.Records, a.Records), cmp.Compare(a.Source, b.Source))
 	})
 	return out
 }
@@ -145,16 +141,15 @@ func matchesLoopState(r LoopItem, stateFilter string) bool {
 // SortLoops returns a newly ordered copy of rows according to sortKey and reverse.
 func SortLoops(rows []LoopItem, sortKey string, reverse bool) []LoopItem {
 	out := slices.Clone(rows)
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
+	slices.SortStableFunc(out, func(a, b LoopItem) int {
 		order := compareLoops(a, b, sortKey)
 		if order == 0 {
 			order = strings.Compare(a.Name, b.Name)
 		}
 		if reverse {
-			return order > 0
+			return -order
 		}
-		return order < 0
+		return order
 	})
 	return out
 }
@@ -237,12 +232,12 @@ func FilterLogs(items []LogItem, search, loopFilter string, errorsOnly bool) []L
 // SortEvents returns a newly ordered copy of items according to sortKey and reverse.
 func SortEvents(items []EventItem, sortKey string, reverse bool) []EventItem {
 	out := slices.Clone(items)
-	sort.SliceStable(out, func(i, j int) bool {
-		order := compareEvents(out[i], out[j], sortKey)
+	slices.SortStableFunc(out, func(a, b EventItem) int {
+		order := compareEvents(a, b, sortKey)
 		if reverse {
-			return order > 0
+			return -order
 		}
-		return order < 0
+		return order
 	})
 	return out
 }
@@ -262,12 +257,12 @@ func compareEvents(a, b EventItem, sortKey string) int {
 // SortLogs returns a newly ordered copy of items according to sortKey and reverse.
 func SortLogs(items []LogItem, sortKey string, reverse bool) []LogItem {
 	out := slices.Clone(items)
-	sort.SliceStable(out, func(i, j int) bool {
-		order := compareLogs(out[i], out[j], sortKey)
+	slices.SortStableFunc(out, func(a, b LogItem) int {
+		order := compareLogs(a, b, sortKey)
 		if reverse {
-			return order > 0
+			return -order
 		}
-		return order < 0
+		return order
 	})
 	return out
 }
@@ -310,18 +305,18 @@ func logDurationSortVal(lg LogItem) int {
 // SortSources returns a newly ordered copy of items according to sortKey and reverse.
 func SortSources(items []SourceItem, sortKey string, reverse bool) []SourceItem {
 	out := slices.Clone(items)
-	sort.SliceStable(out, func(i, j int) bool {
+	slices.SortStableFunc(out, func(a, b SourceItem) int {
 		var order int
 		switch sortKey {
 		case "name":
-			order = strings.Compare(out[i].Source, out[j].Source)
+			order = strings.Compare(a.Source, b.Source)
 		default: // "records"
-			order = cmp.Or(cmp.Compare(out[j].Records, out[i].Records), strings.Compare(out[i].Source, out[j].Source))
+			order = cmp.Or(cmp.Compare(b.Records, a.Records), strings.Compare(a.Source, b.Source))
 		}
 		if reverse {
-			return order > 0
+			return -order
 		}
-		return order < 0
+		return order
 	})
 	return out
 }

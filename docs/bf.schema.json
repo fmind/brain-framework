@@ -64,74 +64,7 @@
           "type": "string"
         },
         "where": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "type": [
-                  "string",
-                  "number",
-                  "integer",
-                  "boolean",
-                  "null"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "in": {
-                    "items": {
-                      "type": [
-                        "string",
-                        "number",
-                        "integer",
-                        "boolean",
-                        "null"
-                      ]
-                    },
-                    "maxItems": 64,
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "required": [
-                  "in"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "exists": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "exists"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "prefix": {
-                    "maxLength": 512,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "prefix"
-                ],
-                "type": "object"
-              }
-            ]
-          },
-          "description": "Declarative dot-path predicates evaluated against the event object.",
-          "minProperties": 1,
-          "propertyNames": {
-            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
-          },
-          "type": "object"
+          "$ref": "#/$defs/WherePredicates"
         }
       },
       "title": "EventMatch",
@@ -235,6 +168,9 @@
         "ingest": {
           "anyOf": [
             {
+              "const": false
+            },
+            {
               "enum": [
                 "upsert",
                 "snapshot"
@@ -279,6 +215,11 @@
           "maxLength": 32,
           "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
           "type": "string"
+        },
+        "extends": {
+          "description": "Inherit defaults from another named group under groups: (max depth 8, cycles rejected).",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
         }
       },
       "title": "Group",
@@ -310,6 +251,23 @@
             "exclude"
           ],
           "type": "string"
+        },
+        "allow_empty": {
+          "default": false,
+          "description": "Allow snapshot runs with 0 records without raising empty_snapshot attention in bf status.",
+          "type": "boolean"
+        },
+        "rolling": {
+          "default": false,
+          "description": "For snapshot shrinking detection, compare net removals (removed - added) instead of gross removed.",
+          "type": "boolean"
+        },
+        "max_drop_ratio": {
+          "default": 0.1,
+          "description": "Snapshot shrinking threshold ratio of previous records (0..1; 1 disables shrinking check).",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
         }
       },
       "title": "Ingest",
@@ -352,7 +310,9 @@
               "pool": false,
               "timeout": false,
               "when": false,
-              "window": false
+              "window": false,
+              "active_hours": false,
+              "debounce": false
             }
           }
         }
@@ -525,6 +485,19 @@
         },
         "window": {
           "$ref": "#/$defs/Window"
+        },
+        "active_hours": {
+          "description": "Default local wall-clock window ('HH:MM-HH:MM') inherited by triggers on this cycle loop.",
+          "maxLength": 11,
+          "minLength": 11,
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "debounce": {
+          "description": "Default event trailing-edge coalesce window inherited by event triggers on this cycle loop (1s..1h).",
+          "maxLength": 32,
+          "pattern": "^(?:[0-9]+(?:s|m|h|d|w|y))+$",
+          "type": "string"
         }
       },
       "title": "Loop",
@@ -702,6 +675,17 @@
           "maxItems": 128,
           "type": "array",
           "uniqueItems": true
+        },
+        "source_filters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WherePredicates"
+          },
+          "description": "Per-source dot-path predicates evaluated against memory records during bf view export.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/SourceName"
+          },
+          "type": "object"
         }
       },
       "title": "View",
@@ -736,9 +720,79 @@
       },
       "title": "Window",
       "type": "object"
+    },
+    "WherePredicates": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "null"
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "in": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "integer",
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "in"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "exists": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "exists"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "prefix": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "prefix"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "description": "Declarative dot-path predicates evaluated against the event object.",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+      },
+      "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/bf.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Brain Framework configuration and loop orchestration (bf.yaml).",
@@ -908,7 +962,7 @@
       "type": "string"
     },
     "version": {
-      "const": 25,
+      "const": 26,
       "description": "Brain configuration format version.",
       "type": "integer"
     },

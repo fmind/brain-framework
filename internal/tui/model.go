@@ -18,9 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/render"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/render"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
 )
 
 const (

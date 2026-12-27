@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/render"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/render"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 // TabID identifies the active cockpit tab.
@@ -37,18 +37,20 @@ var (
 )
 
 var urgencyRank = map[string]int{
-	"failed":        0,
-	"crashed":       1,
-	"dead_lettered": 2,
-	"events_missed": 3,
-	"degraded":      4,
-	"overdue":       5,
-	"deferred":      6,
-	"running":       7,
-	"ok":            8,
-	"paused":        9,
-	"idle":          10,
-	"disabled":      11,
+	"failed":         0,
+	"crashed":        1,
+	"dead_lettered":  2,
+	"events_missed":  3,
+	"degraded":       4,
+	"shrinking":      5,
+	"empty_snapshot": 6,
+	"overdue":        7,
+	"deferred":       8,
+	"running":        9,
+	"ok":             10,
+	"paused":         11,
+	"idle":           12,
+	"disabled":       13,
 }
 
 // LoopItem is the pre-sanitized, read-only display model for one loop.

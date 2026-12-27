@@ -10,11 +10,11 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 const (
@@ -137,6 +137,14 @@ func Check(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Check
 	}
 	if scopeSet["loops"] {
 		checkLoops(store, cfg, validators, issues)
+	}
+	if scopeSet["config"] || scopeSet["loops"] {
+		tailKind := "config"
+		if !scopeSet["config"] {
+			tailKind = "loop"
+		}
+		auditLogsTail(store, tailKind, issues)
+		auditEventsTail(store, tailKind, issues)
 	}
 
 	sourceRefs := map[string]map[string]bool{}
@@ -271,7 +279,6 @@ func auditFSState(store *fsx.Store, issues *issueCollector) {
 	auditPrivateDir(store, ".bf/state/loops", issues)
 	auditPrivateDir(store, "memories", issues)
 	auditPrivateDir(store, "logs", issues)
-	auditLogsTail(store, issues)
 	auditActionIO(store, "actions", 0, issues)
 }
 
@@ -297,9 +304,12 @@ func auditPrivateDir(store *fsx.Store, rel string, issues *issueCollector) {
 	warnModeInfo(info, rel, "0700", "config", issues)
 }
 
-func auditLogsTail(store *fsx.Store, issues *issueCollector) {
+func auditLogsTail(store *fsx.Store, issueKind string, issues *issueCollector) {
 	entries, err := readDirSafe(store, "logs")
 	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err(issueKind, "logs", "logs: "+err.Error(), "")
+		}
 		return
 	}
 	for _, e := range entries {
@@ -310,16 +320,62 @@ func auditLogsTail(store *fsx.Store, issues *issueCollector) {
 		rel := "logs/" + name
 		f, info, err := fsx.OpenRegularNoFollow(store.Root(), rel, false)
 		if err != nil {
-			issues.err("config", rel, rel+": "+err.Error(), "")
+			issues.err(issueKind, rel, rel+": "+err.Error(), "")
 			continue
 		}
 		_ = f.Close()
 		warnModeInfo(info, rel, "0600", "config", issues)
 		stem := strings.TrimSuffix(name, ".jsonl")
-		if issue, ierr := state.LoopLogConfig(stem).InspectTail(store.Root()); ierr == nil && issue.HasCorruption {
-			issues.warn("config", rel, rel+": tail corruption detected (will self-heal on next append)", "")
+		issue, ierr := state.LoopLogConfig(stem).InspectTail(store.Root())
+		if ierr != nil {
+			if !fsx.IsNotExist(ierr) {
+				issues.err(issueKind, rel, rel+": "+ierr.Error(), "")
+			}
+			continue
+		}
+		if issue.HasCorruption {
+			issues.warn(issueKind, rel, fmt.Sprintf("%s: %s (will self-heal on next append)", rel, describeTailIssue(issue)), "")
 		}
 	}
+}
+
+func auditEventsTail(store *fsx.Store, issueKind string, issues *issueCollector) {
+	f, info, err := fsx.OpenRegularNoFollow(store.Root(), state.EventsRel, false)
+	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err(issueKind, state.EventsRel, state.EventsRel+": "+err.Error(), "")
+		}
+		return
+	}
+	_ = f.Close()
+	warnModeInfo(info, state.EventsRel, "0600", "config", issues)
+	issue, err := (fsx.JSONLLog{Rel: state.EventsRel}).InspectTail(store.Root())
+	if err != nil {
+		if !fsx.IsNotExist(err) {
+			issues.err(issueKind, state.EventsRel, state.EventsRel+": "+err.Error(), "")
+		}
+		return
+	}
+	if issue.HasCorruption {
+		issues.warn(issueKind, state.EventsRel, fmt.Sprintf("%s: %s (will self-heal on next append)", state.EventsRel, describeTailIssue(issue)), "")
+	}
+}
+
+func describeTailIssue(issue fsx.TailIssue) string {
+	var parts []string
+	if issue.HasNUL {
+		parts = append(parts, "NUL bytes")
+	}
+	if issue.CorruptLines > 0 {
+		parts = append(parts, fmt.Sprintf("%d malformed JSONL line(s)", issue.CorruptLines))
+	}
+	if issue.MissingLF {
+		parts = append(parts, "missing trailing newline")
+	}
+	if len(parts) == 0 {
+		return "tail corruption detected"
+	}
+	return "tail corruption detected: " + strings.Join(parts, ", ")
 }
 
 func auditActionIO(store *fsx.Store, rel string, depth int, issues *issueCollector) {

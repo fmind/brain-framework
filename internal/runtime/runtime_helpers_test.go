@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
 	if err := os.WriteFile(emitter, []byte(emitterSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: rtx
 timezone: UTC
 groups:
@@ -154,7 +154,7 @@ func TestRuntimeEnvFromScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T
 	if err := os.WriteFile(script, []byte(scriptSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: rtsec
 timezone: UTC
 loops:

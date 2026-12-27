@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (

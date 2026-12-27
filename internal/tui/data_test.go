@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
-	"github.com/fmind/brain-framework/v42/internal/state"
-	"github.com/fmind/brain-framework/v42/internal/tui"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/tui"
 )
 
 func TestDetectInitialDark(t *testing.T) {

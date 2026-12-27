@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/cronexpr"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/cronexpr"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 const (
@@ -330,6 +330,152 @@ func scheduleLastISO(sc config.ScheduleTrigger, st *state.LoopState) string {
 		return st.LastScheduled
 	}
 	return ""
+}
+
+// NextActiveHoursOpen returns the earliest instant >= now inside spec "HH:MM-HH:MM" in loc.
+// If now is already inside the window (or spec is empty/unparseable), it returns (now, true).
+func NextActiveHoursOpen(spec string, now time.Time, loc *time.Location) (time.Time, bool) {
+	if spec == "" || InActiveHours(spec, now, loc) {
+		return now, true
+	}
+	startS, _, ok := strings.Cut(spec, "-")
+	if !ok {
+		return now, true
+	}
+	startMin, ok := parseHHMM(startS)
+	if !ok {
+		return now, true
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := now.In(loc)
+	startH, startM := startMin/60, startMin%60
+	nowUTC := now.UTC()
+	for dayOffset := range 3 {
+		dayStart := time.Date(local.Year(), local.Month(), local.Day()+dayOffset, 0, 0, 0, 0, loc)
+		nextDayStart := time.Date(local.Year(), local.Month(), local.Day()+dayOffset+1, 0, 0, 0, 0, loc)
+		_, offStart := dayStart.Zone()
+		_, offEnd := nextDayStart.Zone()
+		if offStart != offEnd {
+			scanFrom := dayStart.UTC().Add(-time.Hour).Truncate(time.Minute)
+			if scanFrom.Before(nowUTC) {
+				scanFrom = nowUTC.Truncate(time.Minute)
+				if scanFrom.Before(nowUTC) {
+					scanFrom = scanFrom.Add(time.Minute)
+				}
+			}
+			scanTo := nextDayStart.UTC().Add(time.Hour)
+			for cur := scanFrom; !cur.After(scanTo); cur = cur.Add(time.Minute) {
+				if InActiveHours(spec, cur, loc) {
+					return cur, true
+				}
+			}
+			continue
+		}
+		cand := time.Date(local.Year(), local.Month(), local.Day()+dayOffset, startH, startM, 0, 0, loc)
+		candUTC := cand.UTC()
+		if !candUTC.Before(nowUTC) && InActiveHours(spec, candUTC, loc) {
+			return candUTC, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// NextScheduleFire returns the earliest UTC instant >= now when any trigger on loop may fire
+// (accounting for pause, schedule backoff, active_hours, every intervals, and cron NextMatch).
+// Returns (now, true) when a trigger is already due, or (zero, false) when paused indefinitely.
+func NextScheduleFire(loop config.LoopSpec, st *state.LoopState, now time.Time, loc *time.Location) (time.Time, bool) {
+	if !loop.Enabled || !loop.HasSchedule() {
+		return time.Time{}, false
+	}
+	utcNow := now.UTC()
+	base := utcNow
+	if st.IsPaused(utcNow) {
+		pausedRem, ok := st.PauseRemaining(utcNow)
+		if !ok || pausedRem <= 0 {
+			return time.Time{}, false
+		}
+		base = utcNow.Add(pausedRem)
+	}
+	if backoff := ScheduleBackoffRemaining(loop, st, utcNow); backoff > 0 {
+		if t := utcNow.Add(backoff); t.After(base) {
+			base = t
+		}
+	}
+	var earliest time.Time
+	hasAny := false
+	for _, sc := range loop.Schedules {
+		fire, ok := nextOneScheduleFire(sc, st, base, loc)
+		if !ok {
+			continue
+		}
+		if !hasAny || fire.Before(earliest) {
+			earliest = fire
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return time.Time{}, false
+	}
+	if earliest.Before(utcNow) {
+		return utcNow, true
+	}
+	return earliest, true
+}
+
+func nextOneScheduleFire(sc config.ScheduleTrigger, st *state.LoopState, base time.Time, loc *time.Location) (time.Time, bool) {
+	if scheduleTriggerDue(sc, st, base, loc) {
+		return base, true
+	}
+	if sc.Every > 0 {
+		return nextEveryTriggerFire(sc, st, base, loc)
+	}
+	return nextCronTriggerFire(sc, st, base, loc)
+}
+
+func nextEveryTriggerFire(sc config.ScheduleTrigger, st *state.LoopState, base time.Time, loc *time.Location) (time.Time, bool) {
+	cand := base
+	if last, ok := model.ParseISOUTC(scheduleLastISO(sc, st)); ok {
+		if next := last.Add(sc.Every); next.After(base) {
+			cand = next
+		}
+	}
+	if sc.ActiveHours == "" || InActiveHours(sc.ActiveHours, cand, loc) {
+		return cand, true
+	}
+	return NextActiveHoursOpen(sc.ActiveHours, cand, loc)
+}
+
+func nextCronTriggerFire(sc config.ScheduleTrigger, st *state.LoopState, base time.Time, loc *time.Location) (time.Time, bool) {
+	expr, err := cronForTrigger(sc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if sc.ActiveHours != "" && !InActiveHours(sc.ActiveHours, base, loc) {
+		if open, ok := NextActiveHoursOpen(sc.ActiveHours, base, loc); ok && scheduleTriggerDue(sc, st, open, loc) {
+			return open, true
+		}
+	}
+	searchFrom := base
+	for range 8 {
+		cand, ok := expr.NextMatch(searchFrom, loc)
+		if !ok {
+			return time.Time{}, false
+		}
+		if sc.ActiveHours == "" || InActiveHours(sc.ActiveHours, cand, loc) {
+			return cand, true
+		}
+		open, ok := NextActiveHoursOpen(sc.ActiveHours, cand, loc)
+		if !ok {
+			return time.Time{}, false
+		}
+		if sc.MaxDelay == 0 || open.Sub(cand) <= sc.MaxDelay {
+			return open, true
+		}
+		searchFrom = open.Add(-time.Minute)
+	}
+	return time.Time{}, false
 }
 
 // IsDeferredOverdue reports whether an event-only or daemon loop stayed deferred past grace.

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 75\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: 26\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestLegacyV40ScheduleLastCleanup(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: 26\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

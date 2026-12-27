@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 func TestEncodeAndDecodeJSONStrict(t *testing.T) {

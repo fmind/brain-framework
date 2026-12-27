@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/fmind/brain-framework/v42/safeio"
+	"github.com/fmind/brain-framework/v43/safeio"
 )
 
 func realTempDir(t *testing.T) string {
@@ -470,5 +470,40 @@ func TestSafeIO_AdditionalErrorPathsAndEdgeCases(t *testing.T) {
 	})
 	if err != nil || string(res.Stdout) != "ok" || string(res.Stderr) != "aabbb" {
 		t.Errorf("rolling stderr multi chunk = (%+v, %v)", res, err)
+	}
+}
+
+func TestSafeIORawTraversalAndCanonicalStateDir(t *testing.T) {
+	tmp := t.TempDir()
+	brain := filepath.Join(tmp, "brain")
+	stateDir := filepath.Join(brain, ".bf", "state", "demo")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(tmp, "sym")
+	if err := os.Symlink(brain, sym); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := safeio.OpenPrivateDirFD("", safeio.DirOptions{}); err == nil {
+		t.Error("expected empty dir rejection")
+	}
+	if _, err := safeio.OpenPrivateDirFD(sym+"/../brain", safeio.DirOptions{}); err == nil {
+		t.Error("expected raw '..' rejection in OpenPrivateDirFD")
+	}
+	if _, err := safeio.ReadConfinedBytes(brain, sym+"/../brain/.bf/state/demo", safeio.ReadOptions{}); err == nil {
+		t.Error("expected raw '..' rejection in ReadConfinedBytes")
+	}
+	// ResolveStateDir rejects raw '..' traversal in BF_STATE and falls back to loop dir.
+	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/../brain/.bf/state/evil"}); !ok || got != stateDir {
+		t.Errorf("ResolveStateDir raw '..' = (%q, %v), want %q", got, ok, stateDir)
+	}
+	// ResolveStateDir rejects intermediate symlink in BF_STATE.
+	if got, ok := safeio.ResolveStateDir(brain, "demo", map[string]string{"BF_STATE": sym + "/.bf/state/evil"}); !ok || got != stateDir {
+		t.Errorf("ResolveStateDir intermediate symlink = (%q, %v), want %q", got, ok, stateDir)
+	}
+	// RuntimeDir rejects raw '..'.
+	t.Setenv("XDG_RUNTIME_DIR", sym+"/../brain/.bf/state/demo")
+	if _, ok := safeio.RuntimeDir(); ok {
+		t.Error("expected RuntimeDir to reject raw '..'")
 	}
 }

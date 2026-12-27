@@ -11,12 +11,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
 )
 
 const defaultQueryLimit = 20
@@ -79,8 +79,8 @@ type QueryResult struct {
 }
 
 func rejectLiveExcludeAttrs(view *config.ViewSpec) error {
-	if view != nil && len(view.ExcludeAttrs) > 0 {
-		return model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs and cannot be queried live; run bf view export", view.Name))
+	if view != nil && view.RequiresExport() {
+		return model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs or source_filters and cannot be queried live; run bf view export", view.Name))
 	}
 	return nil
 }

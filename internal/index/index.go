@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -10,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (
@@ -76,7 +77,7 @@ func SyncAll(ctx context.Context, store *fsx.Store, brainName, buildSig string, 
 		defer func() { _ = lk.Release() }()
 	}
 	return withRWRetry(ctx, store, func(db *sql.DB) error {
-		if err := ensureSchemaV7(ctx, db, brainName, buildSig); err != nil {
+		if err := ensureSchemaV8(ctx, db, brainName, buildSig); err != nil {
 			return err
 		}
 		return syncAllInTx(ctx, store, db, brainName, buildSig, searchExclude, precompiled)
@@ -102,7 +103,7 @@ func SyncSourceDelta(ctx context.Context, store *fsx.Store, brainName, buildSig 
 		var sig string
 		sigErr := db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = 'build_sig'").Scan(&sig)
 		if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&uv); err != nil || uv != model.IndexSchemaVersion || sigErr != nil || sig != buildSig {
-			if err := ensureSchemaV7(ctx, db, brainName, buildSig); err != nil {
+			if err := ensureSchemaV8(ctx, db, brainName, buildSig); err != nil {
 				return err
 			}
 			if err := syncAllInTx(ctx, store, db, brainName, buildSig, searchExclude, nil); err != nil {
@@ -146,7 +147,7 @@ func withRWRetry(ctx context.Context, store *fsx.Store, fn func(db *sql.DB) erro
 	return errors.New("SQLite index sync failed after corruption recovery")
 }
 
-func ensureSchemaV7(ctx context.Context, db *sql.DB, brainName, buildSig string) error {
+func ensureSchemaV8(ctx context.Context, db *sql.DB, brainName, buildSig string) error {
 	var uv int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&uv); err == nil && uv == model.IndexSchemaVersion {
 		var sig string
@@ -168,7 +169,7 @@ func ensureSchemaV7(ctx context.Context, db *sql.DB, brainName, buildSig string)
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, ddlSchemaV7); err != nil {
+	if _, err := tx.ExecContext(ctx, ddlSchemaV8); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO meta(key, value) VALUES('brain', ?), ('build_sig', ?)", brainName, buildSig); err != nil {
@@ -282,15 +283,15 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, source string) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM records WHERE kind = 'note')"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE ref IN (SELECT ref FROM records WHERE kind = 'note'))"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE kind = 'note'))"); err != nil {
 			return err
 		}
 		for _, q := range []string{
-			"DELETE FROM sections WHERE ref IN (SELECT ref FROM records WHERE kind = 'note')",
-			"DELETE FROM note_tasks WHERE ref IN (SELECT ref FROM records WHERE kind = 'note')",
-			"DELETE FROM tags WHERE ref IN (SELECT ref FROM records WHERE kind = 'note')",
-			"DELETE FROM aliases WHERE ref IN (SELECT ref FROM records WHERE kind = 'note')",
-			"DELETE FROM links WHERE src_ref IN (SELECT ref FROM records WHERE kind = 'note')",
+			"DELETE FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE kind = 'note')",
+			"DELETE FROM note_tasks WHERE rec_id IN (SELECT rowid FROM records WHERE kind = 'note')",
+			"DELETE FROM tags WHERE rec_id IN (SELECT rowid FROM records WHERE kind = 'note')",
+			"DELETE FROM aliases WHERE rec_id IN (SELECT rowid FROM records WHERE kind = 'note')",
+			"DELETE FROM links WHERE src_id IN (SELECT rowid FROM records WHERE kind = 'note')",
 			"DELETE FROM records WHERE kind = 'note'",
 			"DELETE FROM sources WHERE source = '_notes'",
 		} {
@@ -303,15 +304,15 @@ func deleteSourceRows(ctx context.Context, tx *sql.Tx, source string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM records WHERE source = ?)", source); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE ref IN (SELECT ref FROM records WHERE source = ?))", source); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE source = ?))", source); err != nil {
 		return err
 	}
 	for _, q := range []string{
-		"DELETE FROM sections WHERE ref IN (SELECT ref FROM records WHERE source = ?)",
-		"DELETE FROM note_tasks WHERE ref IN (SELECT ref FROM records WHERE source = ?)",
-		"DELETE FROM tags WHERE ref IN (SELECT ref FROM records WHERE source = ?)",
-		"DELETE FROM aliases WHERE ref IN (SELECT ref FROM records WHERE source = ?)",
-		"DELETE FROM links WHERE src_ref IN (SELECT ref FROM records WHERE source = ?)",
+		"DELETE FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE source = ?)",
+		"DELETE FROM note_tasks WHERE rec_id IN (SELECT rowid FROM records WHERE source = ?)",
+		"DELETE FROM tags WHERE rec_id IN (SELECT rowid FROM records WHERE source = ?)",
+		"DELETE FROM aliases WHERE rec_id IN (SELECT rowid FROM records WHERE source = ?)",
+		"DELETE FROM links WHERE src_id IN (SELECT rowid FROM records WHERE source = ?)",
 		"DELETE FROM records WHERE source = ?",
 		"DELETE FROM sources WHERE source = ?",
 	} {
@@ -328,12 +329,12 @@ func deleteRefsRows(ctx context.Context, tx *sql.Tx, refs []string) error {
 	}
 	queries := []string{
 		"DELETE FROM fts WHERE rowid IN (SELECT rowid FROM records WHERE ref = ?)",
-		"DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE ref = ?)",
-		"DELETE FROM sections WHERE ref = ?",
-		"DELETE FROM note_tasks WHERE ref = ?",
-		"DELETE FROM tags WHERE ref = ?",
-		"DELETE FROM aliases WHERE ref = ?",
-		"DELETE FROM links WHERE src_ref = ?",
+		"DELETE FROM sections_fts WHERE rowid IN (SELECT rowid FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE ref = ?))",
+		"DELETE FROM sections WHERE rec_id IN (SELECT rowid FROM records WHERE ref = ?)",
+		"DELETE FROM note_tasks WHERE rec_id IN (SELECT rowid FROM records WHERE ref = ?)",
+		"DELETE FROM tags WHERE rec_id IN (SELECT rowid FROM records WHERE ref = ?)",
+		"DELETE FROM aliases WHERE rec_id IN (SELECT rowid FROM records WHERE ref = ?)",
+		"DELETE FROM links WHERE src_id IN (SELECT rowid FROM records WHERE ref = ?)",
 		"DELETE FROM records WHERE ref = ?",
 	}
 	for _, q := range queries {
@@ -469,12 +470,12 @@ func indexJSONLBucket(ctx context.Context, store *fsx.Store, tx *sql.Tx, b Sourc
 
 	count := 0
 	scanErr := fsx.ScanJSONLLines(f, model.MaxFile, func(off int64, line []byte) error {
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed == "" {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
 			return nil
 		}
 		var rec model.Record
-		if err := json.Unmarshal([]byte(trimmed), &rec); err != nil {
+		if err := json.Unmarshal(trimmed, &rec); err != nil {
 			return model.NewRuntimeError("corrupt_jsonl", b.Rel+": "+err.Error(), err)
 		}
 		if err := stmts.insertRecord(ctx, rec, b.Source, off, int64(len(line)), b.FTSIndexed); err != nil {
@@ -545,22 +546,22 @@ func prepareInsertStmts(ctx context.Context, tx *sql.Tx, store *fsx.Store, preco
 	if stmts.fts, err = tx.PrepareContext(ctx, "INSERT INTO fts(rowid, title, description, tags, aliases, ref, text) VALUES(?, ?, ?, ?, ?, ?, ?)"); err != nil {
 		return nil, err
 	}
-	if stmts.tag, err = tx.PrepareContext(ctx, "INSERT OR IGNORE INTO tags(tag, ref) VALUES(?, ?)"); err != nil {
+	if stmts.tag, err = tx.PrepareContext(ctx, "INSERT OR IGNORE INTO tags(tag, rec_id) VALUES(?, ?)"); err != nil {
 		return nil, err
 	}
-	if stmts.alias, err = tx.PrepareContext(ctx, "INSERT OR IGNORE INTO aliases(alias, ref) VALUES(?, ?)"); err != nil {
+	if stmts.alias, err = tx.PrepareContext(ctx, "INSERT OR IGNORE INTO aliases(alias, rec_id) VALUES(?, ?)"); err != nil {
 		return nil, err
 	}
-	if stmts.link, err = tx.PrepareContext(ctx, "INSERT INTO links(src_ref, to_ref, kind, anchor, section, rel) VALUES(?, ?, ?, ?, ?, ?)"); err != nil {
+	if stmts.link, err = tx.PrepareContext(ctx, "INSERT INTO links(src_id, to_ref, kind, anchor, section, rel) VALUES(?, ?, ?, ?, ?, ?)"); err != nil {
 		return nil, err
 	}
-	if stmts.sec, err = tx.PrepareContext(ctx, "INSERT INTO sections(ref, anchor, title, level, ord, start_byte, byte_len, lines) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"); err != nil {
+	if stmts.sec, err = tx.PrepareContext(ctx, "INSERT INTO sections(rec_id, anchor, title, level, ord, start_byte, byte_len, lines) VALUES(?, ?, ?, ?, ?, ?, ?, ?)"); err != nil {
 		return nil, err
 	}
 	if stmts.secFTS, err = tx.PrepareContext(ctx, "INSERT INTO sections_fts(rowid, title, body) VALUES(?, ?, ?)"); err != nil {
 		return nil, err
 	}
-	if stmts.task, err = tx.PrepareContext(ctx, "INSERT INTO note_tasks(ref, section, text, done, due) VALUES(?, ?, ?, ?, ?)"); err != nil {
+	if stmts.task, err = tx.PrepareContext(ctx, "INSERT INTO note_tasks(rec_id, section, text, done, due) VALUES(?, ?, ?, ?, ?)"); err != nil {
 		return nil, err
 	}
 	return stmts, nil
@@ -599,7 +600,7 @@ func (s *insertStmts) insertRecord(ctx context.Context, rec model.Record, bucket
 		return err
 	}
 	aliases := rec.CombinedAliases()
-	if err := s.insertRecordRelations(ctx, rec, ref, aliases); err != nil {
+	if err := s.insertRecordRelations(ctx, rec, rowid, aliases); err != nil {
 		return err
 	}
 	if !ftsIndexed {
@@ -616,24 +617,24 @@ func (s *insertStmts) insertRecord(ctx context.Context, rec model.Record, bucket
 		return err
 	}
 	if rec.Kind == "note" {
-		return s.insertSections(ctx, ref)
+		return s.insertSections(ctx, rowid, ref)
 	}
 	return nil
 }
 
-func (s *insertStmts) insertRecordRelations(ctx context.Context, rec model.Record, ref string, aliases []string) error {
+func (s *insertStmts) insertRecordRelations(ctx context.Context, rec model.Record, recID int64, aliases []string) error {
 	for _, t := range rec.Tags {
-		if _, err := s.tag.ExecContext(ctx, t, ref); err != nil {
+		if _, err := s.tag.ExecContext(ctx, t, recID); err != nil {
 			return err
 		}
 	}
 	for _, a := range aliases {
-		if _, err := s.alias.ExecContext(ctx, a, ref); err != nil {
+		if _, err := s.alias.ExecContext(ctx, a, recID); err != nil {
 			return err
 		}
 	}
 	for _, lk := range rec.Links {
-		if _, err := s.link.ExecContext(ctx, ref, lk.To, lk.Kind, lk.Anchor, lk.Section, lk.Rel()); err != nil {
+		if _, err := s.link.ExecContext(ctx, recID, lk.To, lk.Kind, lk.Anchor, lk.Section, lk.Rel()); err != nil {
 			return err
 		}
 	}
@@ -645,14 +646,14 @@ func (s *insertStmts) insertRecordRelations(ctx context.Context, rec model.Recor
 		if tk.Done {
 			done = 1
 		}
-		if _, err := s.task.ExecContext(ctx, ref, tk.Section, tk.Text, done, tk.Due()); err != nil {
+		if _, err := s.task.ExecContext(ctx, recID, tk.Section, tk.Text, done, tk.Due()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *insertStmts) insertSections(ctx context.Context, ref string) error {
+func (s *insertStmts) insertSections(ctx context.Context, recID int64, ref string) error {
 	var body string
 	var spans []markdown.SectionSpan
 	if pre, ok := s.precompiled[ref]; ok {
@@ -678,7 +679,7 @@ func (s *insertStmts) insertSections(ctx context.Context, ref string) error {
 		if sp.Level < 2 {
 			continue
 		}
-		res, err := s.sec.ExecContext(ctx, ref, sp.ID, sp.Title, sp.Level, ord, sp.StartByte, sp.Bytes, sp.Lines)
+		res, err := s.sec.ExecContext(ctx, recID, sp.ID, sp.Title, sp.Level, ord, sp.StartByte, sp.Bytes, sp.Lines)
 		if err != nil {
 			return err
 		}

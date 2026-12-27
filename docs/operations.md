@@ -42,7 +42,7 @@ If an ingested record should stay removed on future syncs, list its ID (one per 
 
 Upgrade the CLI with `brew upgrade fmind/tap/bf` (or install the latest package/archive from [GitHub Releases](https://github.com/fmind/brain-framework/releases)).
 
-Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v41 -> v42`, bump `bf.yaml` to `version: 25`, give every loop an explicit `run:` (on the loop or its group, optionally with `args:`), move any `.env` variables into the host environment for `env_from:`, adopt `bf eval` for `evals/cases.yaml`, and run `bf check` and `bf build`.
+Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v42 -> v43`, bump `bf.yaml` to `version: 26`, rebuild caches cleanly to SQLite v8 via `bf build`, and optionally adopt `groups.<name>.extends`, loop-level `active_hours`/`debounce`, partial `ingest:` overrides (plus `allow_empty`, `rolling`, `max_drop_ratio`), `views.<name>.source_filters`, `eval.schema.json`, and `bf status --min-failures`/`--failure-grace`.
 
 ## 4. Maintenance runbook
 

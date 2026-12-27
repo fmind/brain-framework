@@ -6,11 +6,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/schedule"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/schedule"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func initialEventCursor(store *fsx.Store, cfg *config.Config) (int, error) {
@@ -381,6 +381,7 @@ func (e *watcherEngine) releaseSlot(name string, sem *poolSem) {
 
 func (e *watcherEngine) launchReserved(ctx context.Context, wg *sync.WaitGroup, cfg *config.Config, lp config.LoopSpec, sem *poolSem, opts ExecOptions, onDone func(ExecResult)) {
 	wg.Go(func() {
+		defer e.triggerWake()
 		defer e.releaseSlot(lp.Name, sem)
 		opts.OnStatus = func(name, status string) {
 			e.invalidateState(name)
@@ -392,6 +393,126 @@ func (e *watcherEngine) launchReserved(ctx context.Context, wg *sync.WaitGroup, 
 			onDone(res)
 		}
 	})
+}
+
+type wakeSnapshot struct {
+	cfg     *config.Config
+	best    time.Duration
+	runHist map[string]time.Time
+	pending map[string]PendingEventState
+	active  map[string]bool
+}
+
+func (e *watcherEngine) captureWakeSnapshot(utcNow time.Time) wakeSnapshot {
+	snap := wakeSnapshot{best: statSweepInterval}
+	consider := func(d time.Duration) {
+		if d > 0 && d < snap.best {
+			snap.best = d
+		}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	snap.cfg = e.cfg
+	if !e.wakeHoldUntil.IsZero() {
+		consider(e.wakeHoldUntil.Sub(utcNow))
+	}
+	if !e.online && !e.lastNetProbe.IsZero() {
+		consider(e.lastNetProbe.Add(netProbeRetryDelay).Sub(utcNow))
+	}
+	if e.onSnap != nil && len(e.active) > 0 {
+		consider(time.Second)
+	}
+	snap.runHist = make(map[string]time.Time, len(e.runHistory))
+	for name, hist := range e.runHistory {
+		if len(hist) >= runawayMaxRuns {
+			snap.runHist[name] = hist[0]
+		}
+	}
+	snap.pending = make(map[string]PendingEventState, len(e.pending))
+	for name, ps := range e.pending {
+		if ps != nil && len(ps.Events) > 0 {
+			snap.pending[name] = *ps
+		}
+	}
+	snap.active = make(map[string]bool, len(e.active))
+	for name := range e.active {
+		snap.active[name] = true
+	}
+	return snap
+}
+
+func (e *watcherEngine) nextWakeDelay(now time.Time) time.Duration {
+	utcNow := now.UTC()
+	snap := e.captureWakeSnapshot(utcNow)
+	best := snap.best
+	if snap.cfg != nil {
+		for name, lp := range snap.cfg.Loops {
+			if !lp.Enabled || lp.Mode == "daemon" || snap.active[name] {
+				continue
+			}
+			if d, ok := e.nextLoopWakeDelay(name, lp, snap, utcNow); ok && d < best {
+				best = d
+			}
+		}
+	}
+	return max(minWakeDelay, min(statSweepInterval, best))
+}
+
+func (e *watcherEngine) nextLoopWakeDelay(name string, lp config.LoopSpec, snap wakeSnapshot, utcNow time.Time) (time.Duration, bool) {
+	st := e.cachedLoopState(name)
+	if st.IsPaused(utcNow) {
+		if pausedRem, ok := st.PauseRemaining(utcNow); ok && pausedRem > 0 {
+			return pausedRem, true
+		}
+		return 0, false
+	}
+	if oldest, capped := snap.runHist[name]; capped {
+		if rem := oldest.Add(runawayWindow).Sub(utcNow); rem > 0 {
+			return rem, true
+		}
+	}
+	var best time.Duration
+	var hasBest bool
+	consider := func(d time.Duration) {
+		if d > 0 && (!hasBest || d < best) {
+			best = d
+			hasBest = true
+		}
+	}
+	if ps, ok := snap.pending[name]; ok {
+		consider(nextPendingEventDelay(lp, st, ps, utcNow, snap.cfg.Location))
+	}
+	if fire, ok := schedule.NextScheduleFire(lp, st, utcNow, snap.cfg.Location); ok {
+		consider(fire.Sub(utcNow))
+	}
+	return best, hasBest
+}
+
+func nextPendingEventDelay(lp config.LoopSpec, st *state.LoopState, ps PendingEventState, now time.Time, loc *time.Location) time.Duration {
+	target := now
+	if rem := schedule.EventBackoffRemaining(lp, st, now); rem > 0 {
+		if t := now.Add(rem); t.After(target) {
+			target = t
+		}
+	}
+	if ps.DueAt.After(target) {
+		target = ps.DueAt
+	}
+	if ps.Cooldown > 0 && st != nil && st.LastEventOK != "" {
+		if lastOK, ok := model.ParseISOUTC(st.LastEventOK); ok {
+			if t := lastOK.Add(ps.Cooldown); t.After(target) {
+				target = t
+			}
+		}
+	}
+	if ps.ActiveHrs != "" && !schedule.InActiveHours(ps.ActiveHrs, target, loc) {
+		if open, ok := schedule.NextActiveHoursOpen(ps.ActiveHrs, target, loc); ok && open.After(target) {
+			target = open
+		}
+	}
+	return target.Sub(now)
 }
 
 func (e *watcherEngine) checkOnline(ctx context.Context, now time.Time) bool {
@@ -417,6 +538,7 @@ func (e *watcherEngine) checkOnline(ctx context.Context, now time.Time) bool {
 		e.lastNetProbe = time.Now().UTC()
 		e.probeInFlight = false
 		e.mu.Unlock()
+		e.triggerWake()
 	}()
 	return cached
 }

@@ -1,6 +1,6 @@
 # Loops, Daemons, and Recovery
 
-Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: 25`).
+Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: 26`).
 
 ## `bf.yaml` Loop Rules
 

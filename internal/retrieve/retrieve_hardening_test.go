@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
 )
 
 func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
@@ -21,7 +21,7 @@ func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "loghard", "Log hardening.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: loghard\ntimezone: UTC\nloops:\n  a:\n    run: [echo, a]\n  b:\n    run: [echo, b]\n"
+	bfYAML := "version: 26\nname: loghard\ntimezone: UTC\nloops:\n  a:\n    run: [echo, a]\n  b:\n    run: [echo, b]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "entbrain", "Entity alias.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: entbrain\ntimezone: UTC\nsources:\n  crm:\n    description: CRM\nloops: {}\n"
+	bfYAML := "version: 26\nname: entbrain\ntimezone: UTC\nsources:\n  crm:\n    description: CRM\nloops: {}\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 // InitResult summarizes bf init output.
@@ -81,7 +81,8 @@ const starterActionSchema = `{
 }
 `
 
-const starterCasesYAML = `cases:
+const starterCasesYAML = `# yaml-language-server: $schema=` + config.EvalSchemaURL + `
+cases:
   - name: welcome-note
     engine: query
     query: welcome
@@ -90,7 +91,7 @@ const starterCasesYAML = `cases:
     max_rank: 1
 `
 
-// InitBrain scaffolds a new version 25 brain directory with starter folders,
+// InitBrain scaffolds a new version 26 brain directory with starter folders,
 // schemas, welcome note, starter eval cases, and initial cache build.
 func InitBrain(ctx context.Context, rawPath, name, description, version string) (InitResult, error) {
 	exp, err := config.ExpandHome(rawPath)

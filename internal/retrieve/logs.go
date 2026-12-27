@@ -2,17 +2,17 @@ package retrieve
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 const maxLogReadBytes = 32 << 20
@@ -222,11 +222,8 @@ func discoverLogCandidates(store *fsx.Store) ([]logFileCandidate, error) {
 		}
 		candidates = append(candidates, logFileCandidate{stem: stem, mtime: info.ModTime().UTC()})
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if !candidates[i].mtime.Equal(candidates[j].mtime) {
-			return candidates[i].mtime.After(candidates[j].mtime)
-		}
-		return candidates[i].stem < candidates[j].stem
+	slices.SortFunc(candidates, func(a, b logFileCandidate) int {
+		return cmp.Or(b.mtime.Compare(a.mtime), cmp.Compare(a.stem, b.stem))
 	})
 	return candidates, nil
 }
@@ -263,14 +260,8 @@ func trimRankedLogs(multi []rankedLogEntry, limit int, threshold time.Time, hasT
 }
 
 func sortRankedLogs(multi []rankedLogEntry) {
-	sort.Slice(multi, func(i, j int) bool {
-		if multi[i].ts != multi[j].ts {
-			return multi[i].ts < multi[j].ts
-		}
-		if multi[i].loop != multi[j].loop {
-			return multi[i].loop < multi[j].loop
-		}
-		return multi[i].idx < multi[j].idx
+	slices.SortFunc(multi, func(a, b rankedLogEntry) int {
+		return cmp.Or(cmp.Compare(a.ts, b.ts), cmp.Compare(a.loop, b.loop), cmp.Compare(a.idx, b.idx))
 	})
 }
 

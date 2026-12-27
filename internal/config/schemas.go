@@ -9,26 +9,31 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (
 	// BFSchemaURL is the pinned canonical $id for bf.schema.json.
-	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json"
+	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/bf.schema.json"
 	// RecordSchemaURL is the pinned canonical $id for record.schema.json.
-	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/record.schema.json"
+	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/record.schema.json"
+	// EvalSchemaURL is the pinned canonical $id for eval.schema.json.
+	EvalSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/eval.schema.json"
 )
 
-//go:embed schemas/bf.schema.json schemas/record.schema.json
+//go:embed schemas/bf.schema.json schemas/record.schema.json schemas/eval.schema.json
 var embeddedSchemas embed.FS
 
 var (
-	bfSchemaOnce sync.Once
-	bfSchemaVal  *jsonschema.Resolved
-	errBFSchema  error
+	bfSchemaOnce   sync.Once
+	bfSchemaVal    *jsonschema.Resolved
+	errBFSchema    error
+	evalSchemaOnce sync.Once
+	evalSchemaVal  *jsonschema.Resolved
+	errEvalSchema  error
 )
 
-// BuiltinSchemaBytes returns the raw JSON bytes of the bundled "bf" or "record" schema.
+// BuiltinSchemaBytes returns the raw JSON bytes of the bundled "bf", "record", or "eval" schema.
 func BuiltinSchemaBytes(name string) ([]byte, error) {
 	norm := strings.TrimSpace(strings.ToLower(name))
 	norm = strings.TrimSuffix(norm, ".json")
@@ -38,8 +43,10 @@ func BuiltinSchemaBytes(name string) ([]byte, error) {
 		return embeddedSchemas.ReadFile("schemas/record.schema.json")
 	case "bf":
 		return embeddedSchemas.ReadFile("schemas/bf.schema.json")
+	case "eval":
+		return embeddedSchemas.ReadFile("schemas/eval.schema.json")
 	default:
-		return nil, fmt.Errorf("unknown built-in schema %q (expected bf or record)", name)
+		return nil, fmt.Errorf("unknown built-in schema %q (expected bf, record, or eval)", name)
 	}
 }
 
@@ -58,6 +65,23 @@ func compileBFSchema() (*jsonschema.Resolved, error) {
 		bfSchemaVal, errBFSchema = sch.Resolve(&jsonschema.ResolveOptions{BaseURI: BFSchemaURL})
 	})
 	return bfSchemaVal, errBFSchema
+}
+
+func compileEvalSchema() (*jsonschema.Resolved, error) {
+	evalSchemaOnce.Do(func() {
+		raw, err := BuiltinSchemaBytes("eval")
+		if err != nil {
+			errEvalSchema = err
+			return
+		}
+		var sch jsonschema.Schema
+		if err := json.Unmarshal(raw, &sch); err != nil {
+			errEvalSchema = err
+			return
+		}
+		evalSchemaVal, errEvalSchema = sch.Resolve(&jsonschema.ResolveOptions{BaseURI: EvalSchemaURL})
+	})
+	return evalSchemaVal, errEvalSchema
 }
 
 // ValidateConfigDoc validates a parsed bf.yaml object against the embedded bf.schema.json.
@@ -81,6 +105,27 @@ func validateConfigDocBytes(obj map[string]any) ([]byte, error) {
 	}
 	if err := sch.Validate(inst); err != nil {
 		return nil, model.NewRuntimeError("config_error", "bf.yaml: "+err.Error(), err)
+	}
+	return raw, nil
+}
+
+// ValidateEvalDocBytes validates a parsed evals/cases.yaml object against the embedded eval.schema.json
+// and returns its canonical JSON encoding for typed decoding.
+func ValidateEvalDocBytes(obj map[string]any, label string) ([]byte, error) {
+	sch, err := compileEvalSchema()
+	if err != nil {
+		return nil, model.NewUsageError("compile embedded eval.schema.json: " + err.Error())
+	}
+	raw, err := model.EncodeJSON(obj)
+	if err != nil {
+		return nil, model.NewUsageError(label + ": " + err.Error())
+	}
+	var inst any
+	if err := json.Unmarshal(raw, &inst); err != nil {
+		return nil, model.NewUsageError(label + ": " + err.Error())
+	}
+	if err := sch.Validate(inst); err != nil {
+		return nil, model.NewUsageError(label + ": " + err.Error())
 	}
 	return raw, nil
 }

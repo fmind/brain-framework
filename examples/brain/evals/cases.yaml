@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/eval.schema.json
 cases:
   - name: policy-keyboard-navigation
     engine: query

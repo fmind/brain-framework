@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -190,6 +191,9 @@ func validateMapping(node *yaml.Node, depth, maxDepth, maxNodes int, count *int,
 		if keyNode.Kind != yaml.ScalarNode || keyNode.ShortTag() != "!!str" {
 			return &StrictYAMLError{Name: name, Detail: "YAML mapping keys must be strings"}
 		}
+		if keyNode.Tag == "!!merge" || (keyNode.Style == 0 && keyNode.Value == "<<") {
+			return &StrictYAMLError{Name: name, Detail: "YAML merge keys (<<) are forbidden"}
+		}
 		if _, exists := seen[keyNode.Value]; exists {
 			return &StrictYAMLError{Name: name, Detail: fmt.Sprintf("duplicate YAML key %q", keyNode.Value)}
 		}
@@ -204,7 +208,19 @@ func validateMapping(node *yaml.Node, depth, maxDepth, maxNodes int, count *int,
 func validateScalar(node *yaml.Node, name string) error {
 	tag := node.ShortTag()
 	switch tag {
-	case "!!null", "!!str", "!!float", "!!timestamp":
+	case "!!null", "!!str", "!!timestamp":
+		return nil
+	case "!!float":
+		if isNonFiniteFloatToken(node.Value) {
+			return &StrictYAMLError{Name: name, Detail: fmt.Sprintf("non-finite float %q is forbidden", node.Value)}
+		}
+		var f float64
+		if err := node.Decode(&f); err != nil {
+			return &StrictYAMLError{Name: name, Detail: err.Error()}
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return &StrictYAMLError{Name: name, Detail: fmt.Sprintf("non-finite float %q is forbidden", node.Value)}
+		}
 		return nil
 	case "!!int":
 		normalizeYAML12IntNode(node)
@@ -214,9 +230,18 @@ func validateScalar(node *yaml.Node, name string) error {
 			return &StrictYAMLError{Name: name, Detail: fmt.Sprintf("invalid YAML 1.2 boolean %q", node.Value)}
 		}
 		return nil
+	case "!!merge":
+		return &StrictYAMLError{Name: name, Detail: "YAML merge keys (<<) are forbidden"}
 	default:
 		return &StrictYAMLError{Name: name, Detail: fmt.Sprintf("unsupported YAML tag %q", tag)}
 	}
+}
+
+func isNonFiniteFloatToken(raw string) bool {
+	return strings.EqualFold(raw, ".nan") ||
+		strings.EqualFold(raw, ".inf") ||
+		strings.EqualFold(raw, "-.inf") ||
+		strings.EqualFold(raw, "+.inf")
 }
 
 func normalizeYAML12IntNode(node *yaml.Node) {
@@ -307,6 +332,9 @@ func constructScalar(node *yaml.Node, name string) (any, error) {
 		var f float64
 		if err := node.Decode(&f); err != nil {
 			return nil, &StrictYAMLError{Name: name, Detail: err.Error()}
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, &StrictYAMLError{Name: name, Detail: fmt.Sprintf("non-finite float %q is forbidden", node.Value)}
 		}
 		return f, nil
 	default:

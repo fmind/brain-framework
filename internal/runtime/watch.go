@@ -15,11 +15,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 const (
@@ -28,12 +28,12 @@ const (
 
 	fsDebounceDuration = 150 * time.Millisecond
 	statSweepInterval  = 30 * time.Second
+	minWakeDelay       = 50 * time.Millisecond
 	wakeJumpThreshold  = 30 * time.Second
 	netProbeCacheTTL   = 10 * time.Second
 	netProbeRetryDelay = 15 * time.Second
 	runawayWindow      = time.Minute
 	runawayMaxRuns     = 10
-	tickInterval       = time.Second
 )
 
 // WatchOptions configures bf watch.
@@ -96,6 +96,17 @@ type watcherEngine struct {
 	fsWatcher     *fsnotify.Watcher
 	watchedDirs   map[string]bool
 	daemonBinDirs map[string]bool
+	wakeCh        chan struct{}
+}
+
+func (e *watcherEngine) triggerWake() {
+	if e.wakeCh == nil {
+		return
+	}
+	select {
+	case e.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 type poolSem struct {
@@ -189,10 +200,12 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 		fsWatcher:     fsw,
 		watchedDirs:   map[string]bool{},
 		daemonBinDirs: map[string]bool{},
+		wakeCh:        make(chan struct{}, 1),
 	}
 	eng.daemons = NewDaemonSupervisor(store, bus, func(name, status string) {
 		eng.invalidateState(name)
 		eng.setNotice(name + ": " + status)
+		eng.triggerWake()
 	})
 	eng.registerWatches()
 
@@ -230,10 +243,22 @@ func (e *watcherEngine) eventLoop(
 	sigCode *int,
 	wg *sync.WaitGroup,
 ) int {
-	tick := time.NewTicker(tickInterval)
 	sweep := time.NewTicker(statSweepInterval)
-	defer tick.Stop()
 	defer sweep.Stop()
+
+	lastWall := time.Now()
+	lastWait := e.nextWakeDelay(lastWall.UTC())
+	wakeTimer := time.NewTimer(lastWait)
+	defer wakeTimer.Stop()
+	resetWakeTimer := func(d time.Duration) {
+		if !wakeTimer.Stop() {
+			select {
+			case <-wakeTimer.C:
+			default:
+			}
+		}
+		wakeTimer.Reset(d)
+	}
 
 	var debounceTimer *time.Timer
 	var debounceCh <-chan time.Time
@@ -245,8 +270,6 @@ func (e *watcherEngine) eventLoop(
 			debounceTimer.Stop()
 		}
 	}()
-
-	lastWall := time.Now().Round(0)
 	for {
 		select {
 		case <-ctx.Done():
@@ -264,7 +287,11 @@ func (e *watcherEngine) eventLoop(
 			cancel(model.NewRuntimeError("signal", sig.String(), nil))
 			return *sigCode
 		case <-usr1Ch:
-			e.recoverySweep(ctx, wg, time.Now().UTC())
+			now := time.Now()
+			e.recoverySweep(ctx, wg, now.UTC())
+			lastWall = now
+			lastWait = e.nextWakeDelay(now.UTC())
+			resetWakeTimer(lastWait)
 		case ev := <-e.fsWatcher.Events:
 			e.handleFSEvent(ev, resetDebounce)
 		case err := <-e.fsWatcher.Errors:
@@ -273,11 +300,28 @@ func (e *watcherEngine) eventLoop(
 			}
 		case <-debounceCh:
 			debounceCh = nil
-			e.handleDebouncedFS(ctx, time.Now().UTC())
+			now := time.Now()
+			e.recordWakeJump(lastWall, now, lastWait)
+			e.handleDebouncedFS(ctx, wg, now.UTC())
+			lastWall = now
+			lastWait = e.nextWakeDelay(now.UTC())
+			resetWakeTimer(lastWait)
 		case <-sweep.C:
-			e.handleStatSweep(ctx, time.Now().UTC())
-		case now := <-tick.C:
-			lastWall = e.onTick(ctx, wg, lastWall, now)
+			now := time.Now()
+			e.recordWakeJump(lastWall, now, lastWait)
+			e.handleStatSweep(ctx, wg, now.UTC())
+			lastWall = now
+			lastWait = e.nextWakeDelay(now.UTC())
+			resetWakeTimer(lastWait)
+		case <-e.wakeCh:
+			now := time.Now()
+			lastWall = e.onTickWithSlept(ctx, wg, lastWall, now, lastWait)
+			lastWait = e.nextWakeDelay(now.UTC())
+			resetWakeTimer(lastWait)
+		case now := <-wakeTimer.C:
+			lastWall = e.onTickWithSlept(ctx, wg, lastWall, now, lastWait)
+			lastWait = e.nextWakeDelay(now.UTC())
+			resetWakeTimer(lastWait)
 		}
 	}
 }
@@ -304,20 +348,39 @@ func sigExitCode(sig os.Signal) int {
 	return model.ExitSIGTERM
 }
 
+func detectWakeJump(last, now time.Time, slept time.Duration) bool {
+	wallDelta := now.Round(0).Sub(last.Round(0))
+	if wallDelta < wakeJumpThreshold {
+		return false
+	}
+	monoDelta := now.Sub(last)
+	if monoDelta != wallDelta {
+		return wallDelta-monoDelta >= wakeJumpThreshold
+	}
+	return wallDelta-slept >= wakeJumpThreshold
+}
+
 func (e *watcherEngine) onTick(ctx context.Context, wg *sync.WaitGroup, lastWall, now time.Time) time.Time {
-	wallNow := now.Round(0)
-	if wallNow.Sub(lastWall.Round(0)) >= wakeJumpThreshold {
+	return e.onTickWithSlept(ctx, wg, lastWall, now, 0)
+}
+
+func (e *watcherEngine) recordWakeJump(lastWall, now time.Time, slept time.Duration) {
+	if detectWakeJump(lastWall, now, slept) {
 		e.mu.Lock()
 		settle := e.cfg.Watch.WakeSettle
 		e.wakeHoldUntil = now.Add(settle)
 		e.recentNotice = "wake detected; settling"
 		e.mu.Unlock()
 	}
+}
+
+func (e *watcherEngine) onTickWithSlept(ctx context.Context, wg *sync.WaitGroup, lastWall, now time.Time, slept time.Duration) time.Time {
+	e.recordWakeJump(lastWall, now, slept)
 	utcNow := now.UTC()
 	e.pollEvents(utcNow)
 	e.dispatchDue(ctx, wg, utcNow)
 	e.broadcastSnapshot(utcNow)
-	return wallNow
+	return now
 }
 
 func (e *watcherEngine) handleFSEvent(ev fsnotify.Event, resetDebounce func()) {
@@ -365,7 +428,7 @@ func (e *watcherEngine) handleFSEvent(ev fsnotify.Event, resetDebounce func()) {
 	}
 }
 
-func (e *watcherEngine) handleDebouncedFS(ctx context.Context, now time.Time) {
+func (e *watcherEngine) handleDebouncedFS(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
 	e.mu.Lock()
 	cfgDirty := e.configDirty
 	bldDirty := e.buildDirty
@@ -387,14 +450,18 @@ func (e *watcherEngine) handleDebouncedFS(ctx context.Context, now time.Time) {
 		e.runBuildIfNeeded(ctx)
 	}
 	e.pollEvents(now)
+	e.dispatchDue(ctx, wg, now)
+	e.broadcastSnapshot(now)
 }
 
-func (e *watcherEngine) handleStatSweep(ctx context.Context, now time.Time) {
+func (e *watcherEngine) handleStatSweep(ctx context.Context, wg *sync.WaitGroup, now time.Time) {
 	e.registerWatches()
 	e.invalidateState("")
 	e.reloadConfigAndReconcile(ctx, now)
 	e.runBuildIfNeeded(ctx)
 	e.pollEvents(now)
+	e.dispatchDue(ctx, wg, now)
+	e.broadcastSnapshot(now)
 }
 
 func (e *watcherEngine) registerWatches() {

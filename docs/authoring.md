@@ -90,7 +90,7 @@ Every note and ingested record is validated against the built-in `record` schema
 
 ## Build and verify
 
-After editing notes, run `bf build` to compile changed files incrementally and refresh the SQLite v7 search cache (including exact byte spans for `level >= 2` sections), then verify read-only with `bf check`:
+After editing notes, run `bf build` to compile changed files incrementally and refresh the SQLite v8 search cache (including exact byte spans for `level >= 2` sections), then verify read-only with `bf check`:
 
 ```bash
 bf build

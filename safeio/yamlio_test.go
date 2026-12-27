@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/safeio"
+	"github.com/fmind/brain-framework/v43/safeio"
 )
 
 func TestLoadStrictYAML_BooleansAndTypes(t *testing.T) {
@@ -79,6 +79,10 @@ func TestLoadStrictYAML_RejectsUnsafeConstructs(t *testing.T) {
 		{name: "multi document stream", raw: "a: 1\n---\nb: 2\n", wantMatch: "multiple YAML documents"},
 		{name: "deep nesting", raw: strings.Repeat("[", 1200) + strings.Repeat("]", 1200), wantMatch: "nesting too deep"},
 		{name: "explicit yaml 1.1 bool tag", raw: "flag: !!bool yes\n", wantMatch: "invalid YAML 1.2 boolean"},
+		{name: "merge key", raw: "<<: {a: 1}\n", wantMatch: "merge keys"},
+		{name: "non-finite nan", raw: "v: .nan\n", wantMatch: "non-finite float"},
+		{name: "non-finite inf", raw: "v: .inf\n", wantMatch: "non-finite float"},
+		{name: "non-finite neg inf", raw: "v: -.inf\n", wantMatch: "non-finite float"},
 		{name: "custom tag", raw: "x: !custom foo\n", wantMatch: "unsupported YAML tag"},
 		{name: "syntax error", raw: "a: [1, 2\n", wantMatch: "invalid YAML"},
 	}
@@ -149,6 +153,14 @@ func TestLoadStrictYAMLWithOptionsAndInto(t *testing.T) {
 		var dst any
 		if err := safeio.LoadStrictYAMLInto(raw, "tag.yaml", &dst); err == nil {
 			t.Errorf("LoadStrictYAMLInto(%q) should reject custom tag", raw)
+		}
+	}
+	for _, raw := range []string{`x: !!float "NaN"` + "\n", `x: !!float "Inf"` + "\n", `x: !!float "Infinity"` + "\n", `x: .nan` + "\n", `x: -.inf` + "\n"} {
+		var dst struct {
+			X float64 `yaml:"x"`
+		}
+		if err := safeio.LoadStrictYAMLInto(raw, "nf.yaml", &dst); err == nil {
+			t.Errorf("LoadStrictYAMLInto(%q) should reject non-finite float", raw)
 		}
 	}
 }

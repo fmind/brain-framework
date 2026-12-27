@@ -1,4 +1,4 @@
-// Package config parses strict YAML 1.2 bf.yaml (version 25) configurations,
+// Package config parses strict YAML 1.2 bf.yaml (version 26) configurations,
 // manages blocked environment keys, discovers brain roots and views,
 // and serves embedded JSON Schemas.
 package config
@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/cronexpr"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/cronexpr"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (
@@ -66,12 +66,18 @@ type SourceSpec struct {
 
 // ViewSpec declares a read-only allowlist view (and optional export scrubbing rules).
 type ViewSpec struct {
-	Name         string              `json:"name"`
-	Description  string              `json:"description,omitempty"`
-	Notes        []string            `json:"notes,omitempty"`
-	Sources      []string            `json:"sources,omitempty"`
-	ExcludeAttrs map[string][]string `json:"exclude_attrs,omitempty"`
-	sourceSet    map[string]bool
+	Name          string                               `json:"name"`
+	Description   string                               `json:"description,omitempty"`
+	Notes         []string                             `json:"notes,omitempty"`
+	Sources       []string                             `json:"sources,omitempty"`
+	ExcludeAttrs  map[string][]string                  `json:"exclude_attrs,omitempty"`
+	SourceFilters map[string]map[string]EventPredicate `json:"source_filters,omitempty"`
+	sourceSet     map[string]bool
+}
+
+// RequiresExport reports whether view filtering must be materialized via bf view export.
+func (v ViewSpec) RequiresExport() bool {
+	return len(v.ExcludeAttrs) > 0 || len(v.SourceFilters) > 0
 }
 
 // AllowsNote reports whether ref (relative note path) is permitted by the view.
@@ -127,13 +133,17 @@ type WindowSpec struct {
 
 // IngestSpec defines explicit stdout JSONL ingestion settings for a cycle loop.
 type IngestSpec struct {
-	Mode   string `json:"mode"`
-	Schema string `json:"schema,omitempty"`
-	Search string `json:"search"`
+	Mode         string   `json:"mode"`
+	Schema       string   `json:"schema,omitempty"`
+	Search       string   `json:"search"`
+	AllowEmpty   bool     `json:"allow_empty,omitzero"`
+	Rolling      bool     `json:"rolling,omitzero"`
+	MaxDropRatio *float64 `json:"max_drop_ratio,omitempty"`
 }
 
 // GroupSpec defines reusable loop defaults inherited by loops declaring group:.
 type GroupSpec struct {
+	Extends     string            `json:"extends,omitempty"`
 	Description string            `json:"description,omitempty"`
 	Pool        string            `json:"pool,omitempty"`
 	Timeout     time.Duration     `json:"timeout,omitzero"`
@@ -169,7 +179,7 @@ type ScheduleTrigger struct {
 // EventPredicate represents one dot-path predicate inside EventTrigger.Where.
 type EventPredicate struct {
 	Kind   string `json:"kind"` // "eq", "in", "exists", "prefix"
-	Value  any    `json:"value,omitempty"`
+	Value  any    `json:"value"`
 	InVals []any  `json:"in,omitempty"`
 	Exists bool   `json:"exists,omitzero"`
 	Prefix string `json:"prefix,omitempty"`
@@ -198,6 +208,8 @@ type LoopSpec struct {
 	Ingest      *IngestSpec       `json:"ingest,omitempty"`
 	Pool        string            `json:"pool,omitempty"`
 	Timeout     time.Duration     `json:"timeout,omitzero"`
+	ActiveHours string            `json:"active_hours,omitempty"`
+	Debounce    time.Duration     `json:"debounce,omitzero"`
 	Window      WindowSpec        `json:"window,omitzero"`
 	Network     bool              `json:"network,omitzero"`
 	Home        string            `json:"home"`
@@ -340,8 +352,8 @@ func checkPoolAndView(cfg *Config, label, pool, view string) error {
 	if !ok {
 		return model.NewRuntimeError("config_error", fmt.Sprintf("%s.view: unknown view %q", label, view), nil)
 	}
-	if len(v.ExcludeAttrs) > 0 {
-		return model.NewRuntimeError("config_error", fmt.Sprintf("%s.view: view %q declares exclude_attrs and must use bf view export", label, view), nil)
+	if v.RequiresExport() {
+		return model.NewRuntimeError("config_error", fmt.Sprintf("%s.view: view %q declares exclude_attrs or source_filters and must use bf view export", label, view), nil)
 	}
 	return nil
 }

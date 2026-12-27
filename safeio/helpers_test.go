@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/safeio"
+	"github.com/fmind/brain-framework/v43/safeio"
 )
 
 func TestHelpers(t *testing.T) {

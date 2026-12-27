@@ -18,10 +18,10 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const (
@@ -52,7 +52,7 @@ type ExportViewResult struct {
 }
 
 // ExportView materializes a declared view allowlist as a standalone, scrubbed,
-// indexed brain (version 25, omitting search: exclude on view-allowlisted sources),
+// indexed brain (version 26, omitting search: exclude on view-allowlisted sources),
 // locking .bf/locks/view-<viewName>.lock before validation or reuse checks.
 func ExportView(ctx context.Context, store *fsx.Store, cfg *config.Config, version string, opts ExportViewOptions) (ExportViewResult, error) {
 	viewName := strings.TrimSpace(opts.ViewName)
@@ -275,7 +275,7 @@ func exportFingerprint(store *fsx.Store, cfg *config.Config, version string, vie
 		}
 		_, _ = h.Write([]byte{'\n'})
 	}
-	write("v", version, "fmt", "export-v2", "brain", cfg.Name, "tz", cfg.Timezone, "view", view.Name, "desc", view.Description)
+	write("v", version, "fmt", "export-v3", "brain", cfg.Name, "tz", cfg.Timezone, "view", view.Name, "desc", view.Description)
 	eaKeys := make([]string, 0, len(view.ExcludeAttrs))
 	for k := range view.ExcludeAttrs {
 		eaKeys = append(eaKeys, k)
@@ -284,7 +284,16 @@ func exportFingerprint(store *fsx.Store, cfg *config.Config, version string, vie
 	for _, k := range eaKeys {
 		vals := slices.Clone(view.ExcludeAttrs[k])
 		slices.Sort(vals)
-		write("ea", k, strings.Join(vals, ","))
+		write(append([]string{"ea", k}, vals...)...)
+	}
+	writeSourceFiltersFingerprint(write, view.SourceFilters)
+	brainKeys := make([]string, 0, len(cfg.Brains))
+	for k := range cfg.Brains {
+		brainKeys = append(brainKeys, k)
+	}
+	slices.Sort(brainKeys)
+	for _, k := range brainKeys {
+		write("br", k, cfg.Brains[k])
 	}
 	for _, dir := range model.DefaultNoteDirs {
 		if raw, err := fsx.ReadRegular(store.Root(), "schemas/"+dir+".json", model.MaxSchema, false); err == nil {
@@ -485,7 +494,7 @@ func writeStagedExport(store, stage *fsx.Store, cfg *config.Config, view config.
 	if err := copyAndScrubNotes(store, stage, cfg, notePaths, srcNames, view.ExcludeAttrs); err != nil {
 		return 0, err
 	}
-	if err := copyExportMemories(store, stage, srcNames, view.ExcludeAttrs); err != nil {
+	if err := copyExportMemories(store, stage, srcNames, view.ExcludeAttrs, view.SourceFilters); err != nil {
 		return 0, err
 	}
 	return countSurvivingNotes(stage, notePaths), nil
@@ -590,42 +599,112 @@ func collectSurvivingAnchors(ref string, raw []byte) map[string]bool {
 	return ancs
 }
 
-func copyExportMemories(store, stage *fsx.Store, srcNames []string, excludeAttrs map[string][]string) error {
+func copyExportMemories(store, stage *fsx.Store, srcNames []string, excludeAttrs map[string][]string, sourceFilters map[string]map[string]config.EventPredicate) error {
 	for _, src := range srcNames {
-		rel := "memories/" + src + ".jsonl"
-		in, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
-		if err != nil {
-			if fsx.IsNotExist(err) {
-				continue
-			}
+		if err := copyOneExportMemory(store, stage, src, excludeAttrs, sourceFilters[src]); err != nil {
 			return err
-		}
-		_, werr := fsx.WriteAtomicStream(stage.Root(), rel, fsx.FileModePrivate, true, true, func(w io.Writer) error {
-			return fsx.ScanJSONLLines(in, model.MaxFile, func(_ int64, line []byte) error {
-				trimmed := bytes.TrimSpace(line)
-				if len(trimmed) == 0 {
-					return nil
-				}
-				rec, err := model.DecodeJSONObjectStrict(trimmed, rel, false)
-				if err != nil {
-					return err
-				}
-				if memoryMatchesExcludeAttrs(rec, excludeAttrs) {
-					return nil
-				}
-				if _, err := w.Write(trimmed); err != nil {
-					return err
-				}
-				_, err = w.Write([]byte{'\n'})
-				return err
-			})
-		})
-		_ = in.Close()
-		if werr != nil {
-			return werr
 		}
 	}
 	return nil
+}
+
+func copyOneExportMemory(store, stage *fsx.Store, src string, excludeAttrs map[string][]string, srcFilter map[string]config.EventPredicate) error {
+	rel := "memories/" + src + ".jsonl"
+	in, _, err := fsx.OpenRegularNoFollow(store.Root(), rel, true)
+	if err != nil {
+		if fsx.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	_, err = fsx.WriteAtomicStream(stage.Root(), rel, fsx.FileModePrivate, true, true, func(w io.Writer) error {
+		return fsx.ScanJSONLLines(in, model.MaxFile, func(_ int64, line []byte) error {
+			return writeFilteredExportLine(w, rel, line, excludeAttrs, srcFilter)
+		})
+	})
+	return err
+}
+
+func writeFilteredExportLine(w io.Writer, rel string, line []byte, excludeAttrs map[string][]string, srcFilter map[string]config.EventPredicate) error {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	rec, err := model.DecodeJSONObjectStrict(trimmed, rel, false)
+	if err != nil {
+		return err
+	}
+	if memoryMatchesExcludeAttrs(rec, excludeAttrs) {
+		return nil
+	}
+	if len(srcFilter) > 0 && !config.MatchesWhere(rec, srcFilter) {
+		return nil
+	}
+	if _, err := w.Write(trimmed); err != nil {
+		return err
+	}
+	_, err = w.Write([]byte{'\n'})
+	return err
+}
+
+func writeSourceFiltersFingerprint(write func(parts ...string), filters map[string]map[string]config.EventPredicate) {
+	if len(filters) == 0 {
+		return
+	}
+	srcKeys := make([]string, 0, len(filters))
+	for src := range filters {
+		srcKeys = append(srcKeys, src)
+	}
+	slices.Sort(srcKeys)
+	for _, src := range srcKeys {
+		where := filters[src]
+		fieldKeys := make([]string, 0, len(where))
+		for field := range where {
+			fieldKeys = append(fieldKeys, field)
+		}
+		slices.Sort(fieldKeys)
+		for _, field := range fieldKeys {
+			pred := where[field]
+			switch pred.Kind {
+			case "eq":
+				write("sf", src, field, "eq", typedScalarToken(pred.Value))
+			case "in":
+				parts := make([]string, 0, 4+len(pred.InVals))
+				parts = append(parts, "sf", src, field, "in")
+				for _, v := range pred.InVals {
+					parts = append(parts, typedScalarToken(v))
+				}
+				write(parts...)
+			case "prefix":
+				write("sf", src, field, "prefix", pred.Prefix)
+			case "exists":
+				write("sf", src, field, "exists", strconv.FormatBool(pred.Exists))
+			default:
+				write("sf", src, field, pred.Kind)
+			}
+		}
+	}
+}
+
+func typedScalarToken(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool:" + strconv.FormatBool(x)
+	case int:
+		return "int64:" + strconv.FormatInt(int64(x), 10)
+	case int64:
+		return "int64:" + strconv.FormatInt(x, 10)
+	case float64:
+		return "float64:" + strconv.FormatFloat(x, 'g', -1, 64)
+	case string:
+		return "str:" + x
+	default:
+		return fmt.Sprintf("other:%T:%v", v, v)
+	}
 }
 
 func memoryMatchesExcludeAttrs(rec map[string]any, excludeAttrs map[string][]string) bool {

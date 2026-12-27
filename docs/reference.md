@@ -1,6 +1,6 @@
 # Reference
 
-Contract lookup for Brain Framework (`bf` v42, Go `1.27`), `bf.yaml` (`version: 25`), CLI commands, exit codes, runtime layout, and published JSON Schemas. Run `bf <command> --help` for full option descriptions on any command.
+Contract lookup for Brain Framework (`bf` v43, Go `1.27`), `bf.yaml` (`version: 26`), CLI commands, exit codes, runtime layout, and published JSON Schemas. Run `bf <command> --help` for full option descriptions on any command.
 
 - **Brain discovery & views**: `--brain PATH` -> nearest enclosing `bf.yaml` -> `BF_BRAIN` -> `~/brain` (when `BF_VIEW` and `BF_BRAIN` are both set, resolution locks to `BF_BRAIN`). Global flags (`--brain`, `--json`, `--view`, `--color`, `--no-color`) work before or after subcommands (note `-C` belongs to `bf read --context`). Optional `--view NAME` / `BF_VIEW` activates a declarative read-only allowlist view across `status`, `review`, `query`, and `read`, failing closed on other commands or conflicting overrides.
 - **Output streams & errors**: Commands default to compact plain text. Global `--json` emits structured JSON envelopes (pretty on a TTY when `TERM != "dumb"`, compact when piped or `TERM=dumb`). Streaming commands (`query`, `events`, `logs`, `watch`) accept `--jsonl`, `read` accepts `--raw`, and `watch` accepts `--no-tui`. Report commands (`build`, `check`, `review`, `run`, batch `read`, `status --check`) emit `{"ok": true|false, ...}` under `--json` and exit `0`/`1`. Pre-report errors leave `stdout` empty and emit `{"error_code","message","hint"?}` on `stderr` under `--json`, or single-line `bf: <sanitized>` plus optional `hint:` otherwise. Color controls support `--color=auto|always|never`, `--no-color`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR=0`, `TERM=dumb`, and TTY checks.
@@ -29,8 +29,8 @@ Contract lookup for Brain Framework (`bf` v42, Go `1.27`), `bf.yaml` (`version: 
 
 | Command                    | Purpose                                                                                                       | Key flags                                                                                                 |
 | :------------------------- | :------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------- |
-| `bf init PATH`             | Scaffold a `version: 25` brain, starter note schemas, and cache                                               | `--name NAME`, `--description TEXT`                                                                       |
-| `bf build`                 | Incrementally compile Markdown notes into `memories/_notes.jsonl` and sync SQLite v7                          | `--dry-run`                                                                                               |
+| `bf init PATH`             | Scaffold a `version: 26` brain, starter note schemas, and cache                                               | `--name NAME`, `--description TEXT`                                                                       |
+| `bf build`                 | Incrementally compile Markdown notes into `memories/_notes.jsonl` and sync SQLite v8                          | `--dry-run`                                                                                               |
 | `bf ingest SOURCE`         | Validate and atomically write `memories/<source>.jsonl`, emit `records.ingested`                              | `--file FILE`, `--mode upsert\|snapshot`, `--schema NAME`, `--allow-removal`, `--dry-run`                 |
 | `bf run [LOOP ...]`        | Execute named/glob, `--group`, `--all`, `--due` (events + schedules), or `--failed`                           | `--group GROUP`, `--all`, `--due`, `--failed`, `--dry-run`, `-- EXTRA_ARGS...`                            |
 | `bf watch`                 | Supervise daemons, `fsnotify` rebuilds, and pooled cycle loops                                                | `--no-tui`, `--jsonl` (TTY defaults to read-only TUI cockpit; piped or `--no-tui` defaults to plain text) |
@@ -57,7 +57,7 @@ Contract lookup for Brain Framework (`bf` v42, Go `1.27`), `bf.yaml` (`version: 
 
 | Path                                 | Purpose                                                                                                                          | Notes                                                                    |
 | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- |
-| `bf.yaml`                            | Declarative config (`version: 25`)                                                                                               | Tracked in Git; `1 MiB` limit                                            |
+| `bf.yaml`                            | Declarative config (`version: 26`)                                                                                               | Tracked in Git; `1 MiB` limit                                            |
 | `concepts/`, `projects/`, `actions/` | Authored Markdown notes (`<slug>.md` or `<slug>/index.md` bundles)                                                               | Fixed 3x3 note folders; tracked in Git                                   |
 | `schemas/`                           | Optional per-source domain JSON Schemas (`<source>.json`)                                                                        | `schemas/record.json` is reserved and rejected                           |
 | `evals/`                             | Declarative retrieval cases (`cases.yaml`)                                                                                       | Tracked in Git                                                           |
@@ -71,7 +71,7 @@ Contract lookup for Brain Framework (`bf` v42, Go `1.27`), `bf.yaml` (`version: 
 - **Headings, tasks, and links**: Parsed via `goldmark` CommonMark AST across ATX/Setext headings, checklist tasks (`- [ ]`/`- [x]`), and links normalized to `{to, kind, anchor, meta}` across `note`, `record`, `brain`, and `url`. On `bf ingest`, link `kind` is auto-inferred and `{to, rel}` normalizes into `meta.rel`.
 - **Link confinement**: Prose links must be file-relative (no leading `/`, `bf://`, `{rel=...}`, or `?rel=...`). Cross-brain links stay strictly confined to declared sibling note folders (`concepts/`, `projects/`, `actions/`, excluding `actions/*/**/{inputs,outputs}`).
 - **`bf read` envelopes**: Deduplicates `meta` extras in default `--json` (`record` is included only under `--full`) and includes top-level `brain` and `root` on all JSON envelopes. Supports `--meta`, `--outline`, `--shallow`, `--full`, `--no-urls`, `--link-ids`, `--links SPEC`, `--match QUERY` + `-C/--context N`, `--max-bytes N`, `--budget N`, and batch reads (up to `100` deduplicated targets).
-- **Search cache (SQLite v7)**: `.bf/cache/index.sqlite3` uses pure-Go `modernc.org/sqlite` with `user_version = 7`, `sections` + `sections_fts` (single authoritative BM25 section ranker with raw Markdown section slices for `level >= 2`), review graph columns (`title`, `updated`, `eff_ts`, `ingested_at`, `stale_after`, `review_aliases`, `note_tasks`) for SQLite-backed `bf review`, normalized `tags(tag, ref)`, `fts` (`content='', contentless_delete=1`, `unicode61 remove_diacritics 2`), `2.5x` note boost, and `pread` hydration. Strictly read-only (`?mode=ro`, rollback header `0x01 0x01`, zero sidecars, `PRAGMA trusted_schema = OFF`, `PRAGMA query_only = ON`) with streaming JSONL fallback.
+- **Search cache (SQLite v8)**: `.bf/cache/index.sqlite3` uses pure-Go `modernc.org/sqlite` with `user_version = 8`, `sections` + `sections_fts` (single authoritative BM25 section ranker with raw Markdown section slices for `level >= 2`), review graph columns (`title`, `updated`, `eff_ts`, `ingested_at`, `stale_after`, `review_aliases`, `note_tasks`) for SQLite-backed `bf review`, integer `rec_id`/`src_id` foreign keys on `tags`, `aliases`, `links`, `sections`, and `note_tasks` (`WITHOUT ROWID` on `tags`/`aliases`), partial `idx_records_kind` (`WHERE kind = 'note'`), `fts` (`content='', contentless_delete=1`, `unicode61 remove_diacritics 2`), `2.5x` note boost, and `pread` hydration. Strictly read-only (`?mode=ro`, rollback header `0x01 0x01`, zero sidecars, `PRAGMA trusted_schema = OFF`, `PRAGMA query_only = ON`) with streaming JSONL fallback.
 - **Structured checks**: `bf check` emits `CheckIssue{kind, ref, message, hint}` lists for `errors`, `warnings`, and non-fatal `advisories` (scale advisories remain non-fatal under `--strict`).
 - **Unified locks**: `.bf/locks/` holds `corpus.lock`, `watch.lock`, `events.lock`, `state-<name>.lock`, `loop-<name>.lock`, `log-<name>.lock`, `source-<src>.lock`, and `view-<viewName>.lock`.
 
@@ -110,8 +110,8 @@ Matched events arrive on `stdin` as JSONL. Placeholders expand only in `argv[1:]
 Published at [`bf.schema.json`](bf.schema.json):
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json
-version: 25
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/bf.schema.json
+version: 26
 name: my-brain
 description: Short description for humans and AI agents.
 brains:
@@ -143,5 +143,6 @@ loops: {}
 
 ## Published JSON Schemas
 
-- [`bf.schema.json`](bf.schema.json): `bf.yaml` configuration schema (`version: 25`).
+- [`bf.schema.json`](bf.schema.json): `bf.yaml` configuration schema (`version: 26`).
+- [`eval.schema.json`](eval.schema.json): `evals/cases.yaml` retrieval evaluation schema.
 - [`record.schema.json`](record.schema.json): Canonical record schema for `memories/_notes.jsonl` and `memories/<source>.jsonl`.

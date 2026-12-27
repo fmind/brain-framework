@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 // QueryClause represents one parsed FTS search clause.
@@ -307,7 +307,7 @@ func (r *Reader) FindByAlias(ctx context.Context, variants []string) (ref, sourc
 	for i, v := range variants {
 		args[i] = v
 	}
-	q := "SELECT r.ref, r.source FROM aliases a JOIN records r ON r.ref = a.ref WHERE a.alias IN (" + placeholders + ") ORDER BY CASE WHEN r.kind = 'note' THEN 0 ELSE 1 END, r.ref ASC LIMIT 1"
+	q := "SELECT r.ref, r.source FROM aliases a JOIN records r ON r.rowid = a.rec_id WHERE a.alias IN (" + placeholders + ") ORDER BY CASE WHEN r.kind = 'note' THEN 0 ELSE 1 END, r.ref ASC LIMIT 1"
 	err = r.db.QueryRowContext(ctx, q, args...).Scan(&ref, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
@@ -338,7 +338,7 @@ func (r *Reader) AliasesByRef(ctx context.Context, ref string) ([]string, error)
 	if !r.Available() {
 		return nil, ErrStale
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT alias FROM aliases WHERE ref = ?", ref)
+	rows, err := r.db.QueryContext(ctx, "SELECT a.alias FROM aliases a JOIN records r ON r.rowid = a.rec_id WHERE r.ref = ?", ref)
 	if err != nil {
 		return nil, err
 	}

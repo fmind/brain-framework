@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 func TestMarkdownRefsAliasesAndProvenance(t *testing.T) {

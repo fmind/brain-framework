@@ -1,14 +1,12 @@
 package runtime
 
 import (
-	"fmt"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/schedule"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/schedule"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 const (
@@ -34,7 +32,7 @@ func EventMatchesTrigger(ev state.Event, loopName string, trig config.EventTrigg
 	}
 	for path, pred := range trig.Where {
 		val, found := lookupDotPath(ev, path)
-		if !evalPredicate(pred, val, found) {
+		if !config.EvalPredicate(pred, val, found) {
 			return false
 		}
 	}
@@ -56,88 +54,12 @@ func lookupDotPath(ev state.Event, path string) (any, bool) {
 	case "data":
 		cur = ev.Data
 	default:
-		cur = ev.Data
-		return walkMapPath(cur, parts)
+		return config.WalkMapPath(ev.Data, parts)
 	}
 	if len(parts) == 1 {
 		return cur, true
 	}
-	return walkMapPath(cur, parts[1:])
-}
-
-func walkMapPath(cur any, parts []string) (any, bool) {
-	node := cur
-	for _, seg := range parts {
-		m, ok := node.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		next, exists := m[seg]
-		if !exists {
-			return nil, false
-		}
-		node = next
-	}
-	return node, true
-}
-
-func evalPredicate(pred config.EventPredicate, val any, found bool) bool {
-	switch pred.Kind {
-	case "exists":
-		return found == pred.Exists
-	case "eq":
-		return found && scalarsEqual(val, pred.Value)
-	case "in":
-		if !found {
-			return false
-		}
-		return slices.ContainsFunc(pred.InVals, func(cand any) bool {
-			return scalarsEqual(val, cand)
-		})
-	case "prefix":
-		if !found {
-			return false
-		}
-		s, ok := val.(string)
-		return ok && strings.HasPrefix(s, pred.Prefix)
-	default:
-		return false
-	}
-}
-
-func scalarsEqual(a, b any) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	if na, oka := asFloat64(a); oka {
-		if nb, okb := asFloat64(b); okb {
-			return na == nb
-		}
-		return false
-	}
-	switch va := a.(type) {
-	case string:
-		vb, ok := b.(string)
-		return ok && va == vb
-	case bool:
-		vb, ok := b.(bool)
-		return ok && va == vb
-	default:
-		return fmt.Sprint(va) == fmt.Sprint(b)
-	}
-}
-
-func asFloat64(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case float64:
-		return n, true
-	default:
-		return 0, false
-	}
+	return config.WalkMapPath(cur, parts[1:])
 }
 
 // PendingEventState tracks trailing-edge debounce windows and cursor amortization

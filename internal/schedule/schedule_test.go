@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/schedule"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/schedule"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestScheduleDueOverdueActiveHoursAndBackoff(t *testing.T) {
@@ -212,5 +212,70 @@ func TestDeferredBackoffAndIgnoreBackoff(t *testing.T) {
 	// Backoff expires after 30s (2^(2-1) * 15s).
 	if rem := schedule.ScheduleBackoffRemaining(lp, st, now.Add(25*time.Second)); rem != 0 {
 		t.Fatalf("expected expired deferred schedule backoff, got %v", rem)
+	}
+}
+
+func TestNextActiveHoursOpenAndNextScheduleFire(t *testing.T) {
+	t.Parallel()
+	paris, err := time.LoadLocation("Europe/Paris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := time.Date(2026, 7, 1, 4, 0, 0, 0, time.UTC) // 06:00 CEST
+	open, ok := schedule.NextActiveHoursOpen("07:00-22:00", early, paris)
+	if !ok {
+		t.Fatal("expected NextActiveHoursOpen")
+	}
+	wantOpen := time.Date(2026, 7, 1, 5, 0, 0, 0, time.UTC) // 07:00 CEST
+	if !open.Equal(wantOpen) {
+		t.Fatalf("NextActiveHoursOpen = %s, want %s", open, wantOpen)
+	}
+	already, ok := schedule.NextActiveHoursOpen("07:00-22:00", wantOpen, paris)
+	if !ok || !already.Equal(wantOpen) {
+		t.Fatalf("expected already-open instant, got %s ok=%v", already, ok)
+	}
+
+	lp := config.LoopSpec{
+		Name: "hourly", Enabled: true, Mode: "cycle",
+		Schedules: []config.ScheduleTrigger{{Raw: "1h", Every: time.Hour, ActiveHours: "07:00-22:00"}},
+	}
+	st := &state.LoopState{Name: "hourly", ScheduleLast: map[string]string{"1h": early.Format(time.RFC3339)}}
+	fire, ok := schedule.NextScheduleFire(lp, st, early.Add(10*time.Minute), paris)
+	if !ok || !fire.Equal(wantOpen) {
+		t.Fatalf("NextScheduleFire = %s ok=%v, want %s", fire, ok, wantOpen)
+	}
+
+	// DST spring-forward: Europe/Paris 2026-03-29 02:30-10:00 opens at 03:00 CEST (01:00Z).
+	sfNow := time.Date(2026, 3, 29, 0, 50, 0, 0, time.UTC) // 01:50 CET
+	sfOpen, ok := schedule.NextActiveHoursOpen("02:30-10:00", sfNow, paris)
+	wantSF := time.Date(2026, 3, 29, 1, 0, 0, 0, time.UTC)
+	if !ok || !sfOpen.Equal(wantSF) {
+		t.Fatalf("DST spring-forward NextActiveHoursOpen = %s ok=%v, want %s", sfOpen, ok, wantSF)
+	}
+
+	// DST fall-back: Europe/Paris 2026-10-25 02:30-10:00 at 02:15 CET (01:15Z) opens at 02:30 CET (01:30Z).
+	fbNow := time.Date(2026, 10, 25, 1, 15, 0, 0, time.UTC)
+	fbOpen, ok := schedule.NextActiveHoursOpen("02:30-10:00", fbNow, paris)
+	wantFB := time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)
+	if !ok || !fbOpen.Equal(wantFB) {
+		t.Fatalf("DST fall-back NextActiveHoursOpen = %s ok=%v, want %s", fbOpen, ok, wantFB)
+	}
+
+	// Cron outside active_hours holds until window open.
+	dailyLP := config.LoopSpec{
+		Name: "daily", Enabled: true, Mode: "cycle",
+		Schedules: []config.ScheduleTrigger{{Raw: "0 0 * * *", Cron: "0 0 * * *", ActiveHours: "07:00-21:00"}},
+	}
+	dailySt := &state.LoopState{Name: "daily"}
+	preOpen := time.Date(2026, 7, 1, 4, 55, 0, 0, time.UTC) // 06:55 CEST
+	dailyFire, ok := schedule.NextScheduleFire(dailyLP, dailySt, preOpen, paris)
+	if !ok || !dailyFire.Equal(wantOpen) {
+		t.Fatalf("cron+active_hours NextScheduleFire = %s ok=%v, want %s", dailyFire, ok, wantOpen)
+	}
+
+	// Indefinite pause yields no next fire.
+	indefSt := &state.LoopState{Name: "daily", Paused: true}
+	if f, ok := schedule.NextScheduleFire(dailyLP, indefSt, preOpen, paris); ok || !f.IsZero() {
+		t.Fatalf("indefinite pause NextScheduleFire = (%s, %v), want zero, false", f, ok)
 	}
 }

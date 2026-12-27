@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/loopstate"
+	"github.com/fmind/brain-framework/v43/loopstate"
 )
 
 func TestInstantAndSanitizeLabel(t *testing.T) {

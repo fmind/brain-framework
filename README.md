@@ -123,7 +123,7 @@ Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](doc
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config (version: 25) for search, checks, and loops
+├── bf.yaml         # Declarative config (version: 26) for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
@@ -152,10 +152,10 @@ bf review                                   # Spot stale decisions and open task
 
 ### Continuous loops
 
-Declare plain executable scripts in `bf.yaml` (`version: 25`) and supervise them with `bf watch`:
+Declare plain executable scripts in `bf.yaml` (`version: 26`) and supervise them with `bf watch`:
 
 ```yaml
-version: 25
+version: 26
 name: my-brain
 concurrency:
   default: 4

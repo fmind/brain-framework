@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v42/internal/render"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/render"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
 )
 
 func TestResolveColorProfilePrecedence(t *testing.T) {

@@ -236,7 +236,7 @@ func ReadConfinedBytes(root, rel string, opts ReadOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readFD(fd, label, limit, opts.Private)
+	return readFileBounded(os.NewFile(uintptr(fd), label), label, limit, opts.Private)
 }
 
 // ReadConfinedText reads a UTF-8 regular file strictly inside root without following symlinks.
@@ -260,6 +260,9 @@ type DirOptions struct {
 
 // OpenPrivateDirFD walks path via O_NOFOLLOW, enforcing owner UID and dirMode (default 0700) on the leaf.
 func OpenPrivateDirFD(path string, opts DirOptions) (int, error) {
+	if path == "" || hasRawBadPath(path) {
+		return -1, newError(path+": invalid directory path", nil)
+	}
 	dirMode := opts.DirMode
 	if dirMode == 0 {
 		dirMode = 0o700
@@ -482,7 +485,7 @@ func ReadPrivateJSON(path string, limit int64, strict bool) (map[string]any, err
 		return nil, err
 	}
 
-	raw, err := readFD(fd, path, limit, true)
+	raw, err := readFileBounded(os.NewFile(uintptr(fd), path), path, limit, true)
 	if err != nil {
 		if strict {
 			return nil, err
@@ -589,10 +592,10 @@ func ResolveStateDir(brain, loopName string, env map[string]string) (string, boo
 	}
 	rawLoop := strings.TrimSpace(getEnv("BF_LOOP"))
 	if rawState := strings.TrimSpace(getEnv("BF_STATE")); rawState != "" {
-		if filepath.IsAbs(rawState) && !isSymlink(rawState) && (rawLoop == "" || rawLoop == loopName) {
+		if filepath.IsAbs(rawState) && !hasRawBadPath(rawState) && !HasAnySymlink(rawState) && (rawLoop == "" || rawLoop == loopName) {
 			resolvedCand := resolvePathBestEffort(rawState)
 			if isWithinDir(brainBF, resolvedCand) {
-				return rawState, true
+				return resolvedCand, true
 			}
 		}
 	}
@@ -608,7 +611,7 @@ func RuntimeDir() (string, bool) {
 	if !ok {
 		candidate = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
 	}
-	if !strings.HasPrefix(candidate, "/") {
+	if !strings.HasPrefix(candidate, "/") || hasRawBadPath(candidate) {
 		return "", false
 	}
 	dfd, err := OpenPrivateDirFD(candidate, DirOptions{Create: false, DirMode: 0o700})
@@ -616,7 +619,7 @@ func RuntimeDir() (string, bool) {
 		return "", false
 	}
 	_ = unix.Close(dfd)
-	return candidate, true
+	return filepath.Clean(candidate), true
 }
 
 // SubprocessOptions configures RunSubprocessBounded.
@@ -815,6 +818,9 @@ func resolveRelativeParts(root, rel string) (string, []string, error) {
 		return "", nil, newError(root+": cannot resolve root", err)
 	}
 
+	if hasRawBadPath(rel) {
+		return "", nil, newError(rel+": path traversal is not allowed", nil)
+	}
 	relPath := rel
 	if filepath.IsAbs(rel) {
 		base := resolvedRoot
@@ -864,6 +870,13 @@ func openDirChain(root string, parts []string) (int, error) {
 	return dfd, nil
 }
 
+func hasRawBadPath(p string) bool {
+	if strings.ContainsAny(p, "\\\x00") {
+		return true
+	}
+	return slices.Contains(strings.Split(p, "/"), "..")
+}
+
 func openRegularAt(parentFD int, leaf, label string, flags int) (int, error) {
 	fd, err := unix.Openat(parentFD, leaf, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
 	if err != nil {
@@ -898,21 +911,23 @@ func checkPrivateFileFD(fd int, label string) error {
 	return nil
 }
 
-func readFD(fd int, label string, limit int64, private bool) ([]byte, error) {
-	f := os.NewFile(uintptr(fd), label)
+func readFileBounded(f *os.File, label string, limit int64, private bool) ([]byte, error) {
 	defer func() { _ = f.Close() }()
 
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return nil, newError(label+": stat failed", err)
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+	if !info.Mode().IsRegular() {
 		return nil, newError(label+": expected a regular file", nil)
 	}
-	if private && (int64(st.Uid) != int64(os.Geteuid()) || (st.Mode&0o077) != 0) {
-		return nil, newError(label+": file must be owned by you with mode 0600", nil)
+	if private {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int64(st.Uid) != int64(os.Geteuid()) || (info.Mode().Perm()&0o077) != 0 {
+			return nil, newError(label+": file must be owned by you with mode 0600", nil)
+		}
 	}
-	if st.Size > limit {
+	if info.Size() > limit {
 		return nil, newError(fmt.Sprintf("%s: file exceeds %d bytes", label, limit), nil)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -943,11 +958,6 @@ func randomHex(nBytes int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-func isSymlink(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 func resolvePathBestEffort(p string) string {

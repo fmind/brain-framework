@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/cronexpr"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/cronexpr"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 const maxLoopArgv = 64
@@ -126,6 +126,16 @@ func applyLoopCycle(ls *LoopSpec, wl *wireLoop, grp GroupSpec, hasGrp bool, labe
 	if wl.Network != nil {
 		ls.Network = *wl.Network
 	}
+	if wl.ActiveHours != "" {
+		ls.ActiveHours = wl.ActiveHours
+	}
+	if wl.Debounce != "" {
+		d, err := parseBoundedDuration(wl.Debounce, label+".debounce", maxDebounceSecs*time.Second)
+		if err != nil {
+			return err
+		}
+		ls.Debounce = d
+	}
 	if wl.Window != nil {
 		win, hasB, hasO, err := convertWindow(wl.Window, label+".window")
 		if err != nil {
@@ -142,7 +152,7 @@ func applyLoopCycle(ls *LoopSpec, wl *wireLoop, grp GroupSpec, hasGrp bool, labe
 		return err
 	}
 	if !isJSONEmpty(wl.When) {
-		scheds, evs, err := convertWhen(wl.When, label+".when", grp.ActiveHours, grp.Debounce)
+		scheds, evs, err := convertWhen(wl.When, label+".when", ls.ActiveHours, ls.Debounce)
 		if err != nil {
 			return err
 		}
@@ -162,6 +172,12 @@ func applyGroupCycleDefaults(ls *LoopSpec, grp GroupSpec, hasGrp bool) {
 	if grp.Timeout > 0 {
 		ls.Timeout = grp.Timeout
 	}
+	if grp.ActiveHours != "" {
+		ls.ActiveHours = grp.ActiveHours
+	}
+	if grp.Debounce > 0 {
+		ls.Debounce = grp.Debounce
+	}
 	if grp.HasBackfill {
 		ls.Window.Backfill = grp.Window.Backfill
 	}
@@ -174,19 +190,25 @@ func applyGroupCycleDefaults(ls *LoopSpec, grp GroupSpec, hasGrp bool) {
 }
 
 func applyLoopIngest(ls *LoopSpec, raw jsontext.Value, grp GroupSpec, hasGrp bool, label string) error {
+	var base *IngestSpec
+	if hasGrp && grp.Ingest != nil {
+		base = grp.Ingest
+	}
 	if isJSONEmpty(raw) {
-		if ls.Emit != "" || !hasGrp || grp.Ingest == nil {
+		if ls.Emit != "" || base == nil {
 			return nil
 		}
 		if err := validateSourceName(ls.Name, label+".ingest"); err != nil {
 			return err
 		}
-		cp := *grp.Ingest
-		ls.Ingest = &cp
+		ls.Ingest = cloneIngestSpec(base)
 		return nil
 	}
-	spec, optOut, err := decodeIngest(raw, label+".ingest")
+	spec, optOut, err := decodeIngest(raw, label+".ingest", base)
 	if err != nil || optOut {
+		return err
+	}
+	if err := validateIngestSpec(spec, label+".ingest"); err != nil {
 		return err
 	}
 	if err := validateSourceName(ls.Name, label+".ingest"); err != nil {
@@ -196,7 +218,35 @@ func applyLoopIngest(ls *LoopSpec, raw jsontext.Value, grp GroupSpec, hasGrp boo
 	return nil
 }
 
-func decodeIngest(raw jsontext.Value, label string) (*IngestSpec, bool, error) {
+func cloneIngestSpec(src *IngestSpec) *IngestSpec {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.MaxDropRatio != nil {
+		r := *src.MaxDropRatio
+		cp.MaxDropRatio = &r
+	}
+	return &cp
+}
+
+func clearSnapshotGuards(spec *IngestSpec) {
+	spec.AllowEmpty = false
+	spec.Rolling = false
+	spec.MaxDropRatio = nil
+}
+
+func validateIngestSpec(spec *IngestSpec, label string) error {
+	if spec == nil {
+		return nil
+	}
+	if spec.Mode != "snapshot" && (spec.AllowEmpty || spec.Rolling || spec.MaxDropRatio != nil) {
+		return model.NewRuntimeError("config_error", label+": allow_empty, rolling, and max_drop_ratio are valid only when ingest.mode is snapshot", nil)
+	}
+	return nil
+}
+
+func decodeIngest(raw jsontext.Value, label string, base *IngestSpec) (*IngestSpec, bool, error) {
 	switch raw[0] {
 	case 'f':
 		return nil, true, nil
@@ -205,20 +255,51 @@ func decodeIngest(raw jsontext.Value, label string) (*IngestSpec, bool, error) {
 		if err := json.Unmarshal(raw, &mode); err != nil {
 			return nil, false, model.NewRuntimeError("config_error", label+": "+err.Error(), err)
 		}
-		return &IngestSpec{Mode: mode, Search: "include"}, false, nil
+		spec := &IngestSpec{Search: "include"}
+		if base != nil {
+			spec = cloneIngestSpec(base)
+		}
+		spec.Mode = mode
+		if mode != "snapshot" {
+			clearSnapshotGuards(spec)
+		}
+		return spec, false, nil
 	default:
 		var wi wireIngest
 		if err := json.Unmarshal(raw, &wi); err != nil {
 			return nil, false, model.NewRuntimeError("config_error", label+": "+err.Error(), err)
 		}
-		spec := &IngestSpec{Mode: "upsert", Schema: wi.Schema, Search: "include"}
-		if wi.Mode != "" {
-			spec.Mode = wi.Mode
+		spec := &IngestSpec{Mode: "upsert", Search: "include"}
+		if base != nil {
+			spec = cloneIngestSpec(base)
 		}
-		if wi.Search != "" {
-			spec.Search = wi.Search
-		}
+		applyWireIngest(spec, wi)
 		return spec, false, nil
+	}
+}
+
+func applyWireIngest(spec *IngestSpec, wi wireIngest) {
+	if wi.Mode != "" {
+		spec.Mode = wi.Mode
+		if wi.Mode != "snapshot" {
+			clearSnapshotGuards(spec)
+		}
+	}
+	if wi.Schema != "" {
+		spec.Schema = wi.Schema
+	}
+	if wi.Search != "" {
+		spec.Search = wi.Search
+	}
+	if wi.AllowEmpty != nil {
+		spec.AllowEmpty = *wi.AllowEmpty
+	}
+	if wi.Rolling != nil {
+		spec.Rolling = *wi.Rolling
+	}
+	if wi.MaxDropRatio != nil {
+		r := *wi.MaxDropRatio
+		spec.MaxDropRatio = &r
 	}
 }
 
@@ -427,16 +508,24 @@ func decodeEventMatch(et *EventTrigger, raw jsontext.Value, label string) error 
 	return nil
 }
 
+func decodePredicateScalar(raw jsontext.Value, label string) (any, error) {
+	val, err := model.DecodeJSONStrict(raw, label, false)
+	if err != nil {
+		return nil, model.NewRuntimeError("config_error", label+": "+err.Error(), err)
+	}
+	if s, ok := val.(string); ok {
+		if err := checkSafeString(s, label); err != nil {
+			return nil, err
+		}
+	}
+	return val, nil
+}
+
 func decodePredicate(raw jsontext.Value, label string) (EventPredicate, error) {
 	if len(raw) == 0 || raw[0] != '{' {
-		var val any
-		if err := json.Unmarshal(raw, &val); err != nil {
-			return EventPredicate{}, model.NewRuntimeError("config_error", label+": "+err.Error(), err)
-		}
-		if s, ok := val.(string); ok {
-			if err := checkSafeString(s, label); err != nil {
-				return EventPredicate{}, err
-			}
+		val, err := decodePredicateScalar(raw, label)
+		if err != nil {
+			return EventPredicate{}, err
 		}
 		return EventPredicate{Kind: "eq", Value: val}, nil
 	}
@@ -465,16 +554,17 @@ func decodePredicate(raw jsontext.Value, label string) (EventPredicate, error) {
 }
 
 func decodePredicateIn(raw jsontext.Value, label string) (EventPredicate, error) {
-	var arr []any
-	if err := json.Unmarshal(raw, &arr); err != nil {
+	var rawArr []jsontext.Value
+	if err := json.Unmarshal(raw, &rawArr); err != nil {
 		return EventPredicate{}, model.NewRuntimeError("config_error", label+": "+err.Error(), err)
 	}
-	for i, elem := range arr {
-		if s, ok := elem.(string); ok {
-			if err := checkSafeString(s, fmt.Sprintf("%s[%d]", label, i)); err != nil {
-				return EventPredicate{}, err
-			}
+	arr := make([]any, len(rawArr))
+	for i, elem := range rawArr {
+		val, err := decodePredicateScalar(elem, fmt.Sprintf("%s[%d]", label, i))
+		if err != nil {
+			return EventPredicate{}, err
 		}
+		arr[i] = val
 	}
 	return EventPredicate{Kind: "in", InVals: arr}, nil
 }

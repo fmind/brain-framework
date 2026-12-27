@@ -1,8 +1,9 @@
 package model
 
 import (
+	"cmp"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -129,11 +130,8 @@ func NormalizeSecrets(secrets []string) []string {
 	for s := range seen {
 		out = append(out, s)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if len(out[i]) != len(out[j]) {
-			return len(out[i]) > len(out[j])
-		}
-		return out[i] < out[j]
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
 	})
 	return out
 }
@@ -211,11 +209,8 @@ func (r *Redactor) RedactTruncatedPrefix(text string, keepBytes int) string {
 	if len(spans) == 0 {
 		return strings.TrimRight(string(TrimIncompleteUTF8([]byte(text[:cut]))), " \t\r\n")
 	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i][0] != spans[j][0] {
-			return spans[i][0] < spans[j][0]
-		}
-		return spans[i][1] < spans[j][1]
+	slices.SortFunc(spans, func(a, b [2]int) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 	})
 	var merged [][2]int
 	for _, sp := range spans {

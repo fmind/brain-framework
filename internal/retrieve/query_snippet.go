@@ -1,14 +1,14 @@
 package retrieve
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"strings"
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes int, extra []string) QueryItem {
@@ -290,14 +290,8 @@ func scanNoteSections(rec model.Record, clauses []index.QueryClause) (anchor str
 	if len(scored) == 0 {
 		return "", 0, nil
 	}
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].hits != scored[j].hits {
-			return scored[i].hits > scored[j].hits
-		}
-		if scored[i].title != scored[j].title {
-			return scored[i].title > scored[j].title
-		}
-		return scored[i].idx < scored[j].idx
+	slices.SortFunc(scored, func(a, b secScore) int {
+		return cmp.Or(cmp.Compare(b.hits, a.hits), cmp.Compare(b.title, a.title), cmp.Compare(a.idx, b.idx))
 	})
 	return scored[0].id, scored[0].bytes, extraSectionAnchors(scored)
 }

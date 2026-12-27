@@ -15,7 +15,7 @@ bf review --ref projects/launch.md
 ```
 
 - **`bf status`** summarizes counts, `watch_running`, unbuilt notes, orphans, and attention loops (omitting healthy loops unless `--loops` is passed; filter with `--failed`, `--group`, or `--pool`). Pass `--watch 2` for a strictly read-only polling view, `-v` for verbose details, or `--check` to exit `1` on attention.
-- **`bf review`** queries SQLite v7 directly when fresh and lists stale notes (newer linked evidence or past `stale_after`, ignoring `rel=related-to`, unmarked inline prose note/URL links, incoming structural edges, and excluded incoming feeds; incoming alias matching is opt-in via `review_aliases: true`) alongside open tasks. Pass `--ref REF` to scope to named notes and `--due [WINDOW]` (bare `--due` defaults to `30d`, or pass a duration or `all`) for due checklist items.
+- **`bf review`** queries SQLite v8 directly when fresh and lists stale notes (newer linked evidence or past `stale_after`, ignoring `rel=related-to`, unmarked inline prose note/URL links, incoming structural edges, and excluded incoming feeds; incoming alias matching is opt-in via `review_aliases: true`) alongside open tasks. Pass `--ref REF` to scope to named notes and `--due [WINDOW]` (bare `--due` defaults to `30d`, or pass a duration or `all`) for due checklist items.
 
 ## 2. Search and follow links (`bf query`)
 

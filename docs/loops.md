@@ -1,6 +1,6 @@
 # Loops
 
-Declare plain executable programs as **loops** in `bf.yaml` (`version: 25`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop host-env allowlists and zero built-in LLMs or language assumptions.
+Declare plain executable programs as **loops** in `bf.yaml` (`version: 26`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop host-env allowlists and zero built-in LLMs or language assumptions.
 
 ## 1. Write your first sensor {#ingest-sensor-records}
 
@@ -31,8 +31,8 @@ print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sy
 Declare the sensor in `bf.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v42.0.0/docs/bf.schema.json
-version: 25
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/bf.schema.json
+version: 26
 name: my-brain
 groups:
   collector:

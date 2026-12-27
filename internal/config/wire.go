@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 type wireConfig struct {
@@ -34,10 +34,11 @@ type wireSource struct {
 }
 
 type wireView struct {
-	Description  string                    `json:"description"`
-	Notes        []string                  `json:"notes"`
-	Sources      []string                  `json:"sources"`
-	ExcludeAttrs map[string]jsontext.Value `json:"exclude_attrs"`
+	Description   string                               `json:"description"`
+	Notes         []string                             `json:"notes"`
+	Sources       []string                             `json:"sources"`
+	ExcludeAttrs  map[string]jsontext.Value            `json:"exclude_attrs"`
+	SourceFilters map[string]map[string]jsontext.Value `json:"source_filters"`
 }
 
 type wireCheck struct {
@@ -56,12 +57,16 @@ type wireWindow struct {
 }
 
 type wireIngest struct {
-	Mode   string `json:"mode"`
-	Schema string `json:"schema"`
-	Search string `json:"search"`
+	Mode         string   `json:"mode"`
+	Schema       string   `json:"schema"`
+	Search       string   `json:"search"`
+	AllowEmpty   *bool    `json:"allow_empty"`
+	Rolling      *bool    `json:"rolling"`
+	MaxDropRatio *float64 `json:"max_drop_ratio"`
 }
 
 type wireGroup struct {
+	Extends     string            `json:"extends"`
 	Description string            `json:"description"`
 	Pool        string            `json:"pool"`
 	Timeout     string            `json:"timeout"`
@@ -89,6 +94,8 @@ type wireLoop struct {
 	Ingest      jsontext.Value    `json:"ingest"`
 	Pool        string            `json:"pool"`
 	Timeout     string            `json:"timeout"`
+	ActiveHours string            `json:"active_hours"`
+	Debounce    string            `json:"debounce"`
 	Window      *wireWindow       `json:"window"`
 	Network     *bool             `json:"network"`
 	Home        string            `json:"home"`
@@ -226,7 +233,33 @@ func convertViews(in map[string]wireView) (map[string]ViewSpec, error) {
 			}
 			spec.ExcludeAttrs = ea
 		}
+		if len(wv.SourceFilters) > 0 {
+			sf, err := convertSourceFilters(wv.SourceFilters, spec.sourceSet, label+".source_filters")
+			if err != nil {
+				return nil, err
+			}
+			spec.SourceFilters = sf
+		}
 		out[name] = spec
+	}
+	return out, nil
+}
+
+func convertSourceFilters(in map[string]map[string]jsontext.Value, allowed map[string]bool, label string) (map[string]map[string]EventPredicate, error) {
+	out := make(map[string]map[string]EventPredicate, len(in))
+	for src, whereMap := range in {
+		if !allowed[src] {
+			return nil, model.NewRuntimeError("config_error", fmt.Sprintf("%s.%s: source must also be listed in views sources", label, src), nil)
+		}
+		preds := make(map[string]EventPredicate, len(whereMap))
+		for path, raw := range whereMap {
+			pred, err := decodePredicate(raw, label+"."+src+"."+path)
+			if err != nil {
+				return nil, err
+			}
+			preds[path] = pred
+		}
+		out[src] = preds
 	}
 	return out, nil
 }
@@ -323,19 +356,88 @@ func convertWatch(ww *wireWatch) (WatchConfig, error) {
 	return wc, nil
 }
 
-func convertGroups(in map[string]wireGroup) (map[string]GroupSpec, error) {
-	out := make(map[string]GroupSpec, len(in))
-	for name, wg := range in {
-		gs, err := convertOneGroup("bf.yaml.groups."+name, wg)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = gs
-	}
-	return out, nil
+const maxGroupExtendsDepth = 8
+
+type groupResolver struct {
+	in         map[string]wireGroup
+	out        map[string]GroupSpec
+	chainDepth map[string]int
+	state      map[string]uint8 // 0=unvisited, 1=visiting, 2=done
 }
 
-func convertOneGroup(label string, wg wireGroup) (GroupSpec, error) {
+func (r *groupResolver) resolveParent(name, label, parentName string) (GroupSpec, int, error) {
+	if _, ok := r.in[parentName]; !ok {
+		return GroupSpec{}, 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s.extends: unknown group %q", label, parentName), nil)
+	}
+	if parentName == name {
+		return GroupSpec{}, 0, model.NewRuntimeError("config_error", label+".extends: inheritance cycle detected", nil)
+	}
+	parent, pDepth, err := r.resolve(parentName)
+	if err != nil {
+		return GroupSpec{}, 0, err
+	}
+	depth := pDepth + 1
+	if depth > maxGroupExtendsDepth {
+		return GroupSpec{}, 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s.extends: inheritance depth exceeds %d", label, maxGroupExtendsDepth), nil)
+	}
+	return parent, depth, nil
+}
+
+func (r *groupResolver) resolve(name string) (GroupSpec, int, error) {
+	if r.state[name] == 2 {
+		return r.out[name], r.chainDepth[name], nil
+	}
+	label := "bf.yaml.groups." + name
+	wg, exists := r.in[name]
+	if !exists {
+		return GroupSpec{}, 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s: unknown group %q", label, name), nil)
+	}
+	if r.state[name] == 1 {
+		return GroupSpec{}, 0, model.NewRuntimeError("config_error", label+".extends: inheritance cycle detected", nil)
+	}
+	r.state[name] = 1
+	var parent GroupSpec
+	var hasParent bool
+	var depth int
+	if wg.Extends != "" {
+		var err error
+		parent, depth, err = r.resolveParent(name, label, wg.Extends)
+		if err != nil {
+			return GroupSpec{}, 0, err
+		}
+		hasParent = true
+	}
+	gs, err := convertOneGroup(label, wg, parent, hasParent)
+	if err != nil {
+		return GroupSpec{}, 0, err
+	}
+	r.out[name] = gs
+	r.chainDepth[name] = depth
+	r.state[name] = 2
+	return gs, depth, nil
+}
+
+func convertGroups(in map[string]wireGroup) (map[string]GroupSpec, error) {
+	r := groupResolver{
+		in:         in,
+		out:        make(map[string]GroupSpec, len(in)),
+		chainDepth: make(map[string]int, len(in)),
+		state:      make(map[string]uint8, len(in)),
+	}
+	names := make([]string, 0, len(in))
+	for n := range in {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, _, err := r.resolve(name); err != nil {
+			return nil, err
+		}
+	}
+	return r.out, nil
+}
+
+func convertOneGroup(label string, wg wireGroup, parent GroupSpec, hasParent bool) (GroupSpec, error) {
 	if err := checkSafeString(wg.Description, label+".description"); err != nil {
 		return GroupSpec{}, err
 	}
@@ -351,14 +453,65 @@ func convertOneGroup(label string, wg wireGroup) (GroupSpec, error) {
 		return GroupSpec{}, err
 	}
 	gs := GroupSpec{
-		Description: wg.Description, Pool: wg.Pool, View: wg.View,
-		ActiveHours: wg.ActiveHours, Run: wg.Run, Network: wg.Network,
+		Extends: wg.Extends, Description: wg.Description, Pool: wg.Pool, View: wg.View,
+		ActiveHours: wg.ActiveHours, Run: slices.Clone(wg.Run), Network: wg.Network,
 		Home: wg.Home, Env: env, EnvFrom: envFrom,
+	}
+	if hasParent {
+		inheritGroupFields(&gs, parent)
 	}
 	if err := applyGroupTiming(&gs, wg, label); err != nil {
 		return GroupSpec{}, err
 	}
 	return gs, nil
+}
+
+func inheritGroupFields(dst *GroupSpec, parent GroupSpec) {
+	if dst.Pool == "" {
+		dst.Pool = parent.Pool
+	}
+	if dst.View == "" {
+		dst.View = parent.View
+	}
+	if dst.ActiveHours == "" {
+		dst.ActiveHours = parent.ActiveHours
+	}
+	if dst.Home == "" {
+		dst.Home = parent.Home
+	}
+	if dst.Timeout == 0 {
+		dst.Timeout = parent.Timeout
+	}
+	if dst.Debounce == 0 {
+		dst.Debounce = parent.Debounce
+	}
+	if dst.Network == nil && parent.Network != nil {
+		n := *parent.Network
+		dst.Network = &n
+	}
+	if len(dst.Run) == 0 && len(parent.Run) > 0 {
+		dst.Run = slices.Clone(parent.Run)
+	}
+	if parent.HasBackfill {
+		dst.Window.Backfill = parent.Window.Backfill
+		dst.HasBackfill = true
+	}
+	if parent.HasOverlap {
+		dst.Window.Overlap = parent.Window.Overlap
+		dst.HasOverlap = true
+	}
+	if parent.Ingest != nil {
+		dst.Ingest = cloneIngestSpec(parent.Ingest)
+	}
+	if len(parent.Env) > 0 {
+		mergedEnv := make(map[string]string, len(parent.Env)+len(dst.Env))
+		mergeEnv(mergedEnv, parent.Env)
+		mergeEnv(mergedEnv, dst.Env)
+		dst.Env = mergedEnv
+	}
+	if len(parent.EnvFrom) > 0 {
+		dst.EnvFrom = dedupeStrings(append(slices.Clone(parent.EnvFrom), dst.EnvFrom...))
+	}
 }
 
 func applyGroupTiming(gs *GroupSpec, wg wireGroup, label string) error {
@@ -373,15 +526,41 @@ func applyGroupTiming(gs *GroupSpec, wg wireGroup, label string) error {
 			return err
 		}
 	}
-	if !isJSONEmpty(wg.Ingest) {
-		spec, optOut, err := decodeIngest(wg.Ingest, label+".ingest")
-		if err != nil || optOut {
-			return model.NewRuntimeError("config_error", label+".ingest must be upsert, snapshot, or object", err)
-		}
-		gs.Ingest = spec
+	ingest, err := resolveGroupIngest(wg.Ingest, label+".ingest", gs.Ingest)
+	if err != nil {
+		return err
 	}
+	gs.Ingest = ingest
 	if wg.Window != nil {
-		gs.Window, gs.HasBackfill, gs.HasOverlap, err = convertWindow(wg.Window, label+".window")
+		win, hasB, hasO, werr := convertWindow(wg.Window, label+".window")
+		if werr != nil {
+			return werr
+		}
+		if hasB {
+			gs.Window.Backfill = win.Backfill
+			gs.HasBackfill = true
+		}
+		if hasO {
+			gs.Window.Overlap = win.Overlap
+			gs.HasOverlap = true
+		}
 	}
-	return err
+	return nil
+}
+
+func resolveGroupIngest(raw jsontext.Value, label string, base *IngestSpec) (*IngestSpec, error) {
+	if isJSONEmpty(raw) {
+		return base, nil
+	}
+	spec, optOut, err := decodeIngest(raw, label, base)
+	if err != nil {
+		return nil, err
+	}
+	if optOut {
+		return nil, nil //nolint:nilnil // explicit ingest: false clears inherited group ingest.
+	}
+	if err := validateIngestSpec(spec, label); err != nil {
+		return nil, err
+	}
+	return spec, nil
 }

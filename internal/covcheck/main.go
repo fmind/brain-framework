@@ -23,7 +23,7 @@ import (
 const (
 	minTotalCoverage   = 80.0
 	minPackageCoverage = 70.0
-	modulePrefix       = "github.com/fmind/brain-framework/v42/"
+	modulePrefix       = "github.com/fmind/brain-framework/v43/"
 )
 
 var (

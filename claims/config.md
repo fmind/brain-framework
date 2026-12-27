@@ -2,32 +2,47 @@
 
 # Configuration
 
-Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.
+Strict YAML 1.2 bf.yaml v26 validation, view discovery locks, group inheritance, and removed v40 fields.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     2 |           2 |    0 |       0 |      0 |
+|     3 |           3 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                                           | Title                                                                         | Source                                            |
-| ------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------- |
-| [implemented] | [CFG-V24-STRICT](#cfg-v24-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-v40-fields) | bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields | [`claim_config_test.go`](../claim_config_test.go) |
-| [implemented] | [CFG-VIEW-LOCK](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed)                                    | BF_VIEW locks brain discovery fail-closed                                     | [`claim_config_test.go`](../claim_config_test.go) |
+| Status        | ID                                                                                                                                                | Title                                                                                                            | Source                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| [implemented] | [CFG-V24-STRICT](#cfg-v24-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-v40-fields)                                      | bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields                                    | [`claim_config_test.go`](../claim_config_test.go) |
+| [implemented] | [CFG-V26-FEATURES](#cfg-v26-features-bf-v26-supports-group-extends-partial-ingest-loop-timing-source_filters-export-eval-schema-and-status-grace) | bf v26 supports group extends, partial ingest, loop timing, source_filters export, eval schema, and status grace | [`claim_config_test.go`](../claim_config_test.go) |
+| [implemented] | [CFG-VIEW-LOCK](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed)                                                                         | BF_VIEW locks brain discovery fail-closed                                                                        | [`claim_config_test.go`](../claim_config_test.go) |
 
 ## CFG-V24-STRICT: bf rejects unsupported versions, YAML anchors/aliases, and removed v40 fields
 
-bf.yaml must be version 25 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.
+bf.yaml must be version 26 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, gate_timeout, or allow_intents.
 
 Steps:
 
-- [x] Reject wrong_version
+- [x] Reject wrong_version_23
+- [x] Reject wrong_version_25
 - [x] Reject yaml_alias
 - [x] Reject removed_gate
 - [x] Reject removed_allow_intents
 - [x] Accept valid v24 group run and debounce inheritance
 
 Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `security`
+
+## CFG-V26-FEATURES: bf v26 supports group extends, partial ingest, loop timing, source_filters export, eval schema, and status grace
+
+Version 26 configs inherit group defaults via extends, merge partial ingest overrides, accept loop active_hours/debounce, export source_filters views, expose bf schema eval, and support bf status --min-failures/--failure-grace.
+
+Steps:
+
+- [x] Validate v26 config and loops
+- [x] Serve embedded eval JSON Schema
+- [x] Block live query on source_filters view and export scrubbed copy
+- [x] Accept bf status grace flags
+
+Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `loops` `retrieval`
 
 ## CFG-VIEW-LOCK: BF_VIEW locks brain discovery fail-closed
 

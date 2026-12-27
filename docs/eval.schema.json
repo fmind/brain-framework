@@ -1,0 +1,182 @@
+{
+  "$defs": {
+    "EvalCase": {
+      "additionalProperties": false,
+      "description": "One deterministic retrieval evaluation assertion executed by bf eval.",
+      "properties": {
+        "all_sources": {
+          "description": "Include sources marked search: exclude.",
+          "type": "boolean"
+        },
+        "all_statuses": {
+          "description": "Include done and cancelled actions.",
+          "type": "boolean"
+        },
+        "engine": {
+          "description": "Retrieval command to exercise.",
+          "enum": [
+            "query",
+            "read"
+          ],
+          "type": "string"
+        },
+        "exclude": {
+          "description": "Memory sources to exclude from query results.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expect_anchor": {
+          "description": "Expected #anchor returned by read.",
+          "type": "string"
+        },
+        "expect_engine": {
+          "description": "Expected query engine (defaults to fts5 for query cases without expect_error).",
+          "type": "string"
+        },
+        "expect_error": {
+          "description": "Substring expected in a failing query or read error.",
+          "type": "string"
+        },
+        "expect_kind": {
+          "description": "Expected result kind returned by read.",
+          "type": "string"
+        },
+        "expect_refs": {
+          "description": "Expected refs that must appear in the results.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expect_sources": {
+          "description": "Expected sources that must appear in the results.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "expect_text": {
+          "description": "Substrings expected in the returned text or snippets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "export_view": {
+          "description": "Materialize and evaluate against an exported copy of the named view.",
+          "type": "string"
+        },
+        "forbid_sources": {
+          "description": "Sources forbidden from appearing in the results.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "description": "Filter query results by record kind (note or memory).",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum number of query hits to inspect.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "links_from": {
+          "description": "Require hits linked from this ref.",
+          "type": "string"
+        },
+        "links_to": {
+          "description": "Require hits linking to this ref.",
+          "type": "string"
+        },
+        "max_count": {
+          "description": "Maximum acceptable hit count.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_rank": {
+          "description": "Maximum acceptable 1-based rank for expected refs.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_count": {
+          "description": "Minimum acceptable hit count.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Unique identifier for this evaluation case.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "query": {
+          "description": "Search text (for engine: query) or read target ref (for engine: read).",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Single scope filter (merged with scopes).",
+          "type": "string"
+        },
+        "scopes": {
+          "description": "Multiple scope filters (merged with scope).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "since": {
+          "description": "Earliest ISO date or timestamp.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Filter by lifecycle status.",
+          "type": "string"
+        },
+        "tag": {
+          "description": "Filter by tag.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Filter by record type.",
+          "type": "string"
+        },
+        "until": {
+          "description": "Latest ISO date or timestamp.",
+          "type": "string"
+        },
+        "view": {
+          "description": "Evaluate live under the named read-only view.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "engine"
+      ],
+      "title": "EvalCase",
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/eval.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Declarative retrieval evaluation cases for Brain Framework (evals/cases.yaml).",
+  "properties": {
+    "cases": {
+      "description": "Non-empty list of retrieval evaluation cases.",
+      "items": {
+        "$ref": "#/$defs/EvalCase"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "cases"
+  ],
+  "title": "EvalCases",
+  "type": "object"
+}

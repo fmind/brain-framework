@@ -12,9 +12,9 @@ import (
 
 	urfave "github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
 )
 
 func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
@@ -23,7 +23,7 @@ func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 	if _, err := records.InitBrain(t.Context(), dir, "hardcli", "CLI hardening.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: hardcli\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops: {}\n"
+	bfYAML := "version: 26\nname: hardcli\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops: {}\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

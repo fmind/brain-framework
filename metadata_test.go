@@ -19,7 +19,7 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 		t.Fatalf("decode plugin.json: %v", err)
 	}
 	ver, _ := doc["version"].(string)
-	if doc["name"] != "brain-framework" || ver != "42.2.0" {
+	if doc["name"] != "brain-framework" || ver != "43.0.0" {
 		t.Fatalf("unexpected plugin identity: %+v", doc)
 	}
 	if schema, _ := doc["$schema"].(string); !strings.Contains(schema, "agent-plugins.org") {
@@ -48,7 +48,7 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 
 func TestDocsSchemasMatchEmbeddedSchemas(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"bf.schema.json", "record.schema.json"} {
+	for _, name := range []string{"bf.schema.json", "record.schema.json", "eval.schema.json"} {
 		docBytes, err := os.ReadFile("docs/" + name)
 		if err != nil {
 			t.Fatalf("read docs/%s: %v", name, err)

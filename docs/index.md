@@ -32,7 +32,7 @@ A brain keeps perception, memory, and action together inside one portable direct
 
 ## The 3x3 layout {#the-3x3-layout}
 
-Everything centers on one `bf.yaml` (`version: 25`) file beside three note folders:
+Everything centers on one `bf.yaml` (`version: 26`) file beside three note folders:
 
 ```text
 my-brain/

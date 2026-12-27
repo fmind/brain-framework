@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/safeio"
+	"github.com/fmind/brain-framework/v43/safeio"
 )
 
 // Default caps and retention limits for loop state files.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 // ResolveLoopArgv returns the loop's explicit argv after validating that run[0]

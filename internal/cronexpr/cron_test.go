@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/cronexpr"
+	"github.com/fmind/brain-framework/v43/internal/cronexpr"
 )
 
 func TestCronParseAndValidation(t *testing.T) {
@@ -94,5 +94,68 @@ func TestCronPrevMatchSparseYearlyJump(t *testing.T) {
 	want := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
 	if !prev.Equal(want) {
 		t.Fatalf("leap-day PrevMatch = %s, want %s", prev, want)
+	}
+}
+
+func TestCronNextMatchDSTAndLeapYear(t *testing.T) {
+	t.Parallel()
+	paris, err := time.LoadLocation("Europe/Paris")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expr, err := cronexpr.Parse("30 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spring-forward: 2026-03-29 02:30 does not exist -> next match is 2026-03-30 02:30 CEST.
+	beforeSpring := time.Date(2026, 3, 29, 1, 0, 0, 0, paris).UTC()
+	next, ok := expr.NextMatch(beforeSpring, paris)
+	if !ok {
+		t.Fatal("expected spring-forward NextMatch")
+	}
+	wantSpring := time.Date(2026, 3, 30, 2, 30, 0, 0, paris).UTC()
+	if !next.Equal(wantSpring) {
+		t.Fatalf("spring-forward NextMatch = %s, want %s", next, wantSpring)
+	}
+
+	// Leap day jump.
+	leap, err := cronexpr.Parse("0 0 29 2 *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	nextLeap, ok := leap.NextMatch(start, time.UTC)
+	if !ok {
+		t.Fatal("expected leap-day NextMatch")
+	}
+	wantLeap := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)
+	if !nextLeap.Equal(wantLeap) {
+		t.Fatalf("leap-day NextMatch = %s, want %s", nextLeap, wantLeap)
+	}
+
+	// Sub-hour DST shift (Pacific/Chatham transitions at 02:45 <-> 03:45).
+	chatham, err := time.LoadLocation("Pacific/Chatham")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e350, err := cronexpr.Parse("50 3 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeChatham := time.Date(2026, 9, 27, 2, 0, 0, 0, chatham).UTC()
+	nextCh, ok := e350.NextMatch(beforeChatham, chatham)
+	wantCh := time.Date(2026, 9, 26, 14, 5, 0, 0, time.UTC) // 2026-09-27 03:50 CHADT (UTC+13:45)
+	if !ok || !nextCh.Equal(wantCh) {
+		t.Fatalf("Chatham NextMatch = %s ok=%v, want %s", nextCh, ok, wantCh)
+	}
+	e240, err := cronexpr.Parse("40 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterChatham := time.Date(2026, 9, 26, 14, 5, 0, 0, time.UTC) // 2026-09-27 03:50 CHADT
+	prevCh, ok := e240.PrevMatch(afterChatham, chatham)
+	wantPrevCh := time.Date(2026, 9, 26, 13, 55, 0, 0, time.UTC) // 2026-09-27 02:40 CHAST (UTC+12:45)
+	if !ok || !prevCh.Equal(wantPrevCh) {
+		t.Fatalf("Chatham PrevMatch = %s ok=%v, want %s", prevCh, ok, wantPrevCh)
 	}
 }

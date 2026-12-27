@@ -7,7 +7,7 @@ import (
 	"github.com/yuin/goldmark/text"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 var embeddedRecordRefRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9-]*):([^\s\]\)"` + "`" + `]+)`)

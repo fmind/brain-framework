@@ -202,7 +202,34 @@ func (c *Expr) PrevMatch(now time.Time, loc *time.Location) (time.Time, bool) {
 		if cand, ok := c.prevMatchingMinute(cur, local, loc); ok {
 			return cand, true
 		}
-		cur = cur.Add(-time.Duration(local.Minute()+1) * time.Minute)
+		cur = rewindHour(cur, local, loc)
+	}
+	return time.Time{}, false
+}
+
+// NextMatch returns the earliest UTC instant strictly after the given time matching the cron expression in loc.
+// Jumps forward across non-matching months, days, hours, and minutes while remaining
+// accurate across DST spring-forward and fall-back transitions.
+func (c *Expr) NextMatch(after time.Time, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	cur := after.UTC().Truncate(time.Minute).Add(time.Minute)
+	maxTime := cur.AddDate(cronSearchMaxYears, 0, 0)
+
+	for !cur.After(maxTime) {
+		local := cur.In(loc)
+		if next, jumped := c.jumpForwardUnit(cur, local, loc); jumped {
+			cur = next
+			continue
+		}
+		if c.mins[local.Minute()] {
+			return cur, true
+		}
+		if cand, ok := c.nextMatchingMinute(cur, local, loc); ok {
+			return cand, true
+		}
+		cur = advanceHour(cur, local, loc)
 	}
 	return time.Time{}, false
 }
@@ -232,9 +259,24 @@ func (c *Expr) jumpBackwardUnit(cur, local time.Time, loc *time.Location) (time.
 		return stepBackBefore(cur, startOfDay), true
 	}
 	if !c.hours[local.Hour()] {
-		return cur.Add(-time.Duration(local.Minute()+1) * time.Minute), true
+		return rewindHour(cur, local, loc), true
 	}
 	return time.Time{}, false
+}
+
+func rewindHour(cur, local time.Time, loc *time.Location) time.Time {
+	step := time.Duration(local.Minute()+1) * time.Minute
+	cand := cur.Add(-step)
+	_, o1 := local.Zone()
+	if _, o2 := cand.In(loc).Zone(); o1 != o2 {
+		short := min(step, 15*time.Minute)
+		cand = cur.Add(-short)
+		if _, o3 := cand.In(loc).Zone(); o1 != o3 {
+			return cur.Add(-time.Minute)
+		}
+		return cand
+	}
+	return cand
 }
 
 func stepBackBefore(cur, boundary time.Time) time.Time {
@@ -243,6 +285,55 @@ func stepBackBefore(cur, boundary time.Time) time.Time {
 		return cur.Add(-time.Hour)
 	}
 	return next
+}
+
+func (c *Expr) jumpForwardUnit(cur, local time.Time, loc *time.Location) (time.Time, bool) {
+	if !c.months[int(local.Month())] {
+		firstNextMonth := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, loc)
+		return stepForwardAfter(cur, firstNextMonth), true
+	}
+	if !c.dayMatches(local.Day(), int(local.Weekday())) {
+		startNextDay := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, loc)
+		return stepForwardAfter(cur, startNextDay), true
+	}
+	if !c.hours[local.Hour()] {
+		return advanceHour(cur, local, loc), true
+	}
+	return time.Time{}, false
+}
+
+func advanceHour(cur, local time.Time, loc *time.Location) time.Time {
+	step := time.Duration(60-local.Minute()) * time.Minute
+	cand := cur.Add(step)
+	_, o1 := local.Zone()
+	if _, o2 := cand.In(loc).Zone(); o1 != o2 {
+		short := min(step, 15*time.Minute)
+		cand = cur.Add(short)
+		if _, o3 := cand.In(loc).Zone(); o1 != o3 {
+			return cur.Add(time.Minute)
+		}
+		return cand
+	}
+	return cand
+}
+
+func stepForwardAfter(cur, boundary time.Time) time.Time {
+	next := boundary.UTC().Truncate(time.Minute)
+	if !next.After(cur) {
+		return cur.Add(time.Hour)
+	}
+	return next
+}
+
+func (c *Expr) nextMatchingMinute(cur, local time.Time, loc *time.Location) (time.Time, bool) {
+	for m := local.Minute() + 1; m < 60; m++ {
+		if !c.mins[m] {
+			continue
+		}
+		cand := cur.Add(time.Duration(m-local.Minute()) * time.Minute)
+		return cand, c.Matches(cand.In(loc))
+	}
+	return time.Time{}, false
 }
 
 func (c *Expr) prevMatchingMinute(cur, local time.Time, loc *time.Location) (time.Time, bool) {

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
 )
 
 const (
@@ -30,37 +30,138 @@ const (
 	DefaultEvalMaxRank = 10
 )
 
-var allowedEvalCaseKeys = map[string]bool{
-	"name":           true,
-	"engine":         true,
-	"query":          true,
-	"kind":           true,
-	"scope":          true,
-	"scopes":         true,
-	"type":           true,
-	"status":         true,
-	"tag":            true,
-	"since":          true,
-	"until":          true,
-	"links_to":       true,
-	"links_from":     true,
-	"exclude":        true,
-	"all_sources":    true,
-	"all_statuses":   true,
-	"limit":          true,
-	"view":           true,
-	"export_view":    true,
-	"expect_refs":    true,
-	"expect_text":    true,
-	"expect_sources": true,
-	"forbid_sources": true,
-	"expect_engine":  true,
-	"expect_kind":    true,
-	"expect_anchor":  true,
-	"expect_error":   true,
-	"min_count":      true,
-	"max_count":      true,
-	"max_rank":       true,
+// LoadEvalCases reads and strictly validates evaluation cases from a confined brain-relative YAML 1.2 file.
+func LoadEvalCases(store *fsx.Store, relFile string) ([]EvalCase, error) {
+	if relFile == "" {
+		relFile = DefaultEvalFile
+	}
+	relFile = filepath.ToSlash(relFile)
+	if err := fsx.ValidateRel(relFile); err != nil {
+		return nil, model.NewUsageError(fmt.Sprintf("invalid eval file path %q: %v", relFile, err))
+	}
+	raw, err := fsx.ReadRegular(store.Root(), relFile, model.MaxSchema, false)
+	if err != nil {
+		return nil, model.NewUsageError(fmt.Sprintf("cannot read %s: %v", relFile, err))
+	}
+	top, err := config.ParseYAML12ObjectStrict(raw, relFile)
+	if err != nil {
+		return nil, model.NewUsageError(err.Error())
+	}
+	rawJSON, err := config.ValidateEvalDocBytes(top, relFile)
+	if err != nil {
+		return nil, err
+	}
+	var doc wireEvalFile
+	if err := json.Unmarshal(rawJSON, &doc); err != nil {
+		return nil, model.NewUsageError(fmt.Sprintf("%s: %v", relFile, err))
+	}
+	out := make([]EvalCase, 0, len(doc.Cases))
+	seen := make(map[string]bool, len(doc.Cases))
+	for i, wc := range doc.Cases {
+		ec, err := convertWireEvalCase(wc, relFile, i, seen)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ec)
+	}
+	return out, nil
+}
+
+type wireEvalFile struct {
+	Cases []wireEvalCase `json:"cases"`
+}
+
+type wireEvalCase struct {
+	Name          string   `json:"name"`
+	Engine        string   `json:"engine"`
+	Query         string   `json:"query"`
+	Kind          string   `json:"kind"`
+	Scope         string   `json:"scope"`
+	Scopes        []string `json:"scopes"`
+	Type          string   `json:"type"`
+	Status        string   `json:"status"`
+	Tag           string   `json:"tag"`
+	Since         string   `json:"since"`
+	Until         string   `json:"until"`
+	LinksTo       string   `json:"links_to"`
+	LinksFrom     string   `json:"links_from"`
+	Exclude       []string `json:"exclude"`
+	AllSources    bool     `json:"all_sources"`
+	AllStatuses   bool     `json:"all_statuses"`
+	Limit         *int     `json:"limit"`
+	View          string   `json:"view"`
+	ExportView    string   `json:"export_view"`
+	ExpectRefs    []string `json:"expect_refs"`
+	ExpectText    []string `json:"expect_text"`
+	ExpectSources []string `json:"expect_sources"`
+	ForbidSources []string `json:"forbid_sources"`
+	ExpectEngine  string   `json:"expect_engine"`
+	ExpectKind    string   `json:"expect_kind"`
+	ExpectAnchor  string   `json:"expect_anchor"`
+	ExpectError   string   `json:"expect_error"`
+	MinCount      *int     `json:"min_count"`
+	MaxCount      *int     `json:"max_count"`
+	MaxRank       *int     `json:"max_rank"`
+}
+
+func convertWireEvalCase(wc wireEvalCase, label string, idx int, seen map[string]bool) (EvalCase, error) {
+	if strings.TrimSpace(wc.Name) == "" {
+		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: cases[%d].name must be a non-empty string", label, idx))
+	}
+	if seen[wc.Name] {
+		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: duplicate case name %q", label, wc.Name))
+	}
+	seen[wc.Name] = true
+	if wc.Engine == "read" && strings.TrimSpace(wc.Query) == "" {
+		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: case %q (read) requires non-empty query", label, wc.Name))
+	}
+	if wc.View != "" && wc.ExportView != "" {
+		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: case %q cannot set both view and export_view", label, wc.Name))
+	}
+	var scopes []string
+	if wc.Scope != "" {
+		scopes = append(scopes, wc.Scope)
+	}
+	scopes = append(scopes, wc.Scopes...)
+	limit := DefaultEvalQueryLimit
+	if wc.Limit != nil {
+		limit = *wc.Limit
+	}
+	expectEngine := wc.ExpectEngine
+	if wc.Engine == "query" && expectEngine == "" && wc.ExpectError == "" {
+		expectEngine = "fts5"
+	}
+	return EvalCase{
+		Name:          wc.Name,
+		Engine:        wc.Engine,
+		Query:         wc.Query,
+		Kind:          wc.Kind,
+		Scopes:        scopes,
+		Type:          wc.Type,
+		Status:        wc.Status,
+		Tag:           wc.Tag,
+		Since:         wc.Since,
+		Until:         wc.Until,
+		LinksTo:       wc.LinksTo,
+		LinksFrom:     wc.LinksFrom,
+		Exclude:       wc.Exclude,
+		AllSources:    wc.AllSources,
+		AllStatuses:   wc.AllStatuses,
+		Limit:         limit,
+		View:          wc.View,
+		ExportView:    wc.ExportView,
+		ExpectRefs:    wc.ExpectRefs,
+		ExpectText:    wc.ExpectText,
+		ExpectSources: wc.ExpectSources,
+		ForbidSources: wc.ForbidSources,
+		ExpectEngine:  expectEngine,
+		ExpectKind:    wc.ExpectKind,
+		ExpectAnchor:  wc.ExpectAnchor,
+		ExpectError:   wc.ExpectError,
+		MinCount:      wc.MinCount,
+		MaxCount:      wc.MaxCount,
+		MaxRank:       wc.MaxRank,
+	}, nil
 }
 
 // EvalOptions configures in-process bf eval execution.
@@ -154,192 +255,6 @@ type EvalResult struct {
 	MRR      float64           `json:"mrr"`
 	Cases    []EvalCaseResult  `json:"cases"`
 	Baseline *EvalBaselineDiff `json:"baseline,omitempty"`
-}
-
-// LoadEvalCases reads and strictly validates evaluation cases from a confined brain-relative YAML 1.2 file.
-func LoadEvalCases(store *fsx.Store, relFile string) ([]EvalCase, error) {
-	if relFile == "" {
-		relFile = DefaultEvalFile
-	}
-	relFile = filepath.ToSlash(relFile)
-	if err := fsx.ValidateRel(relFile); err != nil {
-		return nil, model.NewUsageError(fmt.Sprintf("invalid eval file path %q: %v", relFile, err))
-	}
-	raw, err := fsx.ReadRegular(store.Root(), relFile, model.MaxSchema, false)
-	if err != nil {
-		return nil, model.NewUsageError(fmt.Sprintf("cannot read %s: %v", relFile, err))
-	}
-	top, err := config.ParseYAML12ObjectStrict(raw, relFile)
-	if err != nil {
-		return nil, model.NewUsageError(err.Error())
-	}
-	if len(top) != 1 {
-		return nil, model.NewUsageError(relFile + " must contain only a top-level cases list")
-	}
-	rawCases, ok := top["cases"].([]any)
-	if !ok || len(rawCases) == 0 {
-		return nil, model.NewUsageError(relFile + " must contain a non-empty cases list")
-	}
-	out := make([]EvalCase, 0, len(rawCases))
-	seen := make(map[string]bool, len(rawCases))
-	for i, item := range rawCases {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			return nil, model.NewUsageError(fmt.Sprintf("%s: cases[%d] must be a mapping", relFile, i))
-		}
-		ec, err := parseEvalCase(entry, relFile, i, seen)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ec)
-	}
-	return out, nil
-}
-
-func parseEvalCase(entry map[string]any, label string, idx int, seen map[string]bool) (EvalCase, error) {
-	if err := rejectUnknownEvalKeys(entry, label, idx); err != nil {
-		return EvalCase{}, err
-	}
-	name, err := evalReqString(entry, "name", label, idx)
-	if err != nil {
-		return EvalCase{}, err
-	}
-	if seen[name] {
-		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: duplicate case name %q", label, name))
-	}
-	seen[name] = true
-
-	engine, err := evalReqString(entry, "engine", label, idx)
-	if err != nil || (engine != "query" && engine != "read") {
-		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: case %q engine must be query or read", label, name))
-	}
-	query, err := evalOptString(entry, "query", label, name)
-	if err != nil {
-		return EvalCase{}, err
-	}
-	if engine == "read" && strings.TrimSpace(query) == "" {
-		return EvalCase{}, model.NewUsageError(fmt.Sprintf("%s: case %q (read) requires non-empty query", label, name))
-	}
-
-	ec := EvalCase{Name: name, Engine: engine, Query: query, Limit: DefaultEvalQueryLimit}
-	if err := fillEvalFilters(&ec, entry, label, name); err != nil {
-		return EvalCase{}, err
-	}
-	if err := fillEvalExpectations(&ec, entry, label, name); err != nil {
-		return EvalCase{}, err
-	}
-	return ec, nil
-}
-
-func rejectUnknownEvalKeys(entry map[string]any, label string, idx int) error {
-	var unknown []string
-	for k := range entry {
-		if !allowedEvalCaseKeys[k] {
-			unknown = append(unknown, k)
-		}
-	}
-	if len(unknown) > 0 {
-		slices.Sort(unknown)
-		return model.NewUsageError(fmt.Sprintf("%s: cases[%d] unknown keys: %v", label, idx, unknown))
-	}
-	return nil
-}
-
-func fillEvalFilters(ec *EvalCase, entry map[string]any, label, name string) error {
-	var err error
-	for _, pair := range []struct {
-		key string
-		dst *string
-	}{
-		{"kind", &ec.Kind},
-		{"type", &ec.Type},
-		{"status", &ec.Status},
-		{"tag", &ec.Tag},
-		{"since", &ec.Since},
-		{"until", &ec.Until},
-		{"links_to", &ec.LinksTo},
-		{"links_from", &ec.LinksFrom},
-		{"view", &ec.View},
-		{"export_view", &ec.ExportView},
-	} {
-		*pair.dst, err = evalOptString(entry, pair.key, label, name)
-		if err != nil {
-			return err
-		}
-	}
-	singleScope, err := evalOptString(entry, "scope", label, name)
-	if err != nil {
-		return err
-	}
-	multiScopes, err := evalOptStrings(entry, "scopes", label, name)
-	if err != nil {
-		return err
-	}
-	if singleScope != "" {
-		ec.Scopes = append(ec.Scopes, singleScope)
-	}
-	ec.Scopes = append(ec.Scopes, multiScopes...)
-	if ec.Exclude, err = evalOptStrings(entry, "exclude", label, name); err != nil {
-		return err
-	}
-	if ec.AllSources, err = evalOptBool(entry, "all_sources", label, name); err != nil {
-		return err
-	}
-	if ec.AllStatuses, err = evalOptBool(entry, "all_statuses", label, name); err != nil {
-		return err
-	}
-	lim, err := evalOptInt(entry, "limit", 1, label, name)
-	if err != nil {
-		return err
-	}
-	if lim != nil {
-		ec.Limit = *lim
-	}
-	if ec.View != "" && ec.ExportView != "" {
-		return model.NewUsageError(fmt.Sprintf("%s: case %q cannot set both view and export_view", label, name))
-	}
-	return nil
-}
-
-func fillEvalExpectations(ec *EvalCase, entry map[string]any, label, name string) error {
-	var err error
-	if ec.ExpectRefs, err = evalOptStrings(entry, "expect_refs", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectText, err = evalOptStrings(entry, "expect_text", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectSources, err = evalOptStrings(entry, "expect_sources", label, name); err != nil {
-		return err
-	}
-	if ec.ForbidSources, err = evalOptStrings(entry, "forbid_sources", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectEngine, err = evalOptString(entry, "expect_engine", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectKind, err = evalOptString(entry, "expect_kind", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectAnchor, err = evalOptString(entry, "expect_anchor", label, name); err != nil {
-		return err
-	}
-	if ec.ExpectError, err = evalOptString(entry, "expect_error", label, name); err != nil {
-		return err
-	}
-	if ec.MinCount, err = evalOptInt(entry, "min_count", 0, label, name); err != nil {
-		return err
-	}
-	if ec.MaxCount, err = evalOptInt(entry, "max_count", 0, label, name); err != nil {
-		return err
-	}
-	if ec.MaxRank, err = evalOptInt(entry, "max_rank", 1, label, name); err != nil {
-		return err
-	}
-	if ec.Engine == "query" && ec.ExpectEngine == "" && ec.ExpectError == "" {
-		ec.ExpectEngine = "fts5"
-	}
-	return nil
 }
 
 // Eval runs deterministic retrieval evaluation cases strictly in-process (zero subprocess forks).
@@ -1149,76 +1064,4 @@ func computeEvalMRR(results []EvalCaseResult) float64 {
 		return 0
 	}
 	return math.Round((sum/float64(count))*10000) / 10000
-}
-
-func evalReqString(entry map[string]any, key, label string, idx int) (string, error) {
-	v, ok := entry[key].(string)
-	if !ok || strings.TrimSpace(v) == "" {
-		return "", model.NewUsageError(fmt.Sprintf("%s: cases[%d].%s must be a non-empty string", label, idx, key))
-	}
-	return v, nil
-}
-
-func evalOptString(entry map[string]any, key, label, name string) (string, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return "", nil
-	}
-	s, ok := raw.(string)
-	if !ok {
-		return "", model.NewUsageError(fmt.Sprintf("%s: case %q.%s must be a string", label, name, key))
-	}
-	return s, nil
-}
-
-func evalOptStrings(entry map[string]any, key, label, name string) ([]string, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return nil, nil
-	}
-	arr, ok := raw.([]any)
-	if !ok {
-		return nil, model.NewUsageError(fmt.Sprintf("%s: case %q.%s must be a list of strings", label, name, key))
-	}
-	out := make([]string, len(arr))
-	for i, item := range arr {
-		s, ok := item.(string)
-		if !ok {
-			return nil, model.NewUsageError(fmt.Sprintf("%s: case %q.%s[%d] must be a string", label, name, key, i))
-		}
-		out[i] = s
-	}
-	return out, nil
-}
-
-func evalOptBool(entry map[string]any, key, label, name string) (bool, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return false, nil
-	}
-	b, ok := raw.(bool)
-	if !ok {
-		return false, model.NewUsageError(fmt.Sprintf("%s: case %q.%s must be a boolean", label, name, key))
-	}
-	return b, nil
-}
-
-func evalOptInt(entry map[string]any, key string, minimum int, label, name string) (*int, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return nil, nil //nolint:nilnil // absent optional integer returns nil pointer
-	}
-	var val int
-	switch n := raw.(type) {
-	case int:
-		val = n
-	case int64:
-		val = int(n)
-	default:
-		return nil, model.NewUsageError(fmt.Sprintf("%s: case %q.%s must be an integer >= %d", label, name, key, minimum))
-	}
-	if val < minimum {
-		return nil, model.NewUsageError(fmt.Sprintf("%s: case %q.%s must be >= %d", label, name, key, minimum))
-	}
-	return &val, nil
 }

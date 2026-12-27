@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/retrieve"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/retrieve"
 )
 
 func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
@@ -23,7 +23,7 @@ func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "revpar", "Review parity", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: revpar
 timezone: UTC
 sources:
@@ -134,7 +134,7 @@ func TestLogsMtimeEarlyStop(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "logperf", "Log early stop", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 25\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logsDir := filepath.Join(dir, "logs")
@@ -191,7 +191,7 @@ func TestScanFallbackParallelAndLazyScoring(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "scanperf", "Scan parallel", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: scanperf
 timezone: UTC
 sources:
@@ -282,7 +282,7 @@ func TestEvalWorkerPoolPrimaryAndExportView(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "pooltest", "Eval pool", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 25
+	bfYAML := `version: 26
 name: pooltest
 timezone: UTC
 sources:

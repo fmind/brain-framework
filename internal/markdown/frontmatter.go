@@ -6,8 +6,8 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/model"
 )
 
 var reservedFrontmatter = map[string]bool{

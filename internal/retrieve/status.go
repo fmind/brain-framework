@@ -8,30 +8,32 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/index"
-	"github.com/fmind/brain-framework/v42/internal/markdown"
-	"github.com/fmind/brain-framework/v42/internal/model"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/schedule"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/index"
+	"github.com/fmind/brain-framework/v43/internal/markdown"
+	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/schedule"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 // ReasonOrder defines the canonical attention reason precedence.
-var ReasonOrder = []string{"failed", "crashed", "dead_lettered", "events_missed", "degraded", "overdue"}
+var ReasonOrder = []string{"failed", "crashed", "dead_lettered", "events_missed", "degraded", "shrinking", "empty_snapshot", "overdue"}
 
 // StatusOptions configures bf status.
 type StatusOptions struct {
-	Loops       bool
-	FailedOnly  bool
-	Group       string
-	Pool        string
-	Verbose     bool
-	Check       bool
-	View        *config.ViewSpec
-	InsideBrain bool
-	Now         time.Time
+	Loops        bool
+	FailedOnly   bool
+	Group        string
+	Pool         string
+	Verbose      bool
+	Check        bool
+	MinFailures  int
+	FailureGrace time.Duration
+	View         *config.ViewSpec
+	InsideBrain  bool
+	Now          time.Time
 }
 
 // SourceCount reports indexed/counted record totals for one source.
@@ -99,8 +101,8 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
 		return StatusResult{}, err
 	}
-	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Group != "" || opts.Pool != "") {
-		return StatusResult{}, model.NewUsageError("--loops, --failed, --group, and --pool cannot be combined with --view")
+	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Group != "" || opts.Pool != "" || opts.MinFailures > 1 || opts.FailureGrace > 0) {
+		return StatusResult{}, model.NewUsageError("--loops, --failed, --group, --pool, --min-failures, and --failure-grace cannot be combined with --view")
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -254,7 +256,7 @@ func inspectLoops(store *fsx.Store, cfg *config.Config, opts StatusOptions, firs
 	slices.Sort(names)
 	for _, name := range names {
 		lp := cfg.Loops[name]
-		row, prob := inspectOneLoop(store, name, lp, cfg.Location, firstSeq, now)
+		row, prob := inspectOneLoop(store, name, lp, cfg.Location, firstSeq, now, opts)
 		if prob != "" {
 			problems = append(problems, prob)
 		}
@@ -269,7 +271,7 @@ func inspectLoops(store *fsx.Store, cfg *config.Config, opts StatusOptions, firs
 	return attention, loops, problems
 }
 
-func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time.Location, firstSeq int, now time.Time) (LoopStatusRow, string) {
+func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time.Location, firstSeq int, now time.Time, opts StatusOptions) (LoopStatusRow, string) {
 	st, err := state.ReadLoopState(store, name)
 	prob := ""
 	if err != nil {
@@ -296,10 +298,15 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		evMissed = st.PendingEventsMissed + liveMissed
 	}
 	degraded, _ := st.LastRun["incomplete"].(bool)
+	shrinking, emptySnap := snapshotHealthReasons(lp, st)
 	overdue := !pausedNow && (schedule.IsScheduleOverdue(lp, st, now, loc) || schedule.IsDeferredOverdue(lp, st, now))
 	var reasons []string
 	if lp.Enabled && !pausedNow {
-		reasons = computeReasons(st.Status, st.ConsecutiveFailures, st.DeadLettered, evMissed, crashed, degraded, overdue)
+		failed := st.Status == "failed" || (st.Status != "deferred" && st.ConsecutiveFailures > 0)
+		if failed && lp.Mode == "cycle" && shouldSuppressFailure(st, now, opts) {
+			failed = false
+		}
+		reasons = computeReasons(failed, st.DeadLettered, evMissed, crashed, degraded, shrinking, emptySnap, overdue)
 	}
 	errMsg := st.Error
 	if errMsg == "" && st.Status == "failed" {
@@ -357,14 +364,78 @@ func readStatusEventAndWatch(store *fsx.Store, view *config.ViewSpec) (firstSeq,
 	return firstSeq, latestSeq, watchRunning, nil
 }
 
-func computeReasons(status string, consec, deadLettered, evMissed int, crashed, degraded, overdue bool) []string {
+func shouldSuppressFailure(st *state.LoopState, now time.Time, opts StatusOptions) bool {
+	if opts.MinFailures > 1 && st.ConsecutiveFailures < opts.MinFailures {
+		return true
+	}
+	if opts.FailureGrace > 0 && st.LastSuccess != "" {
+		if ls, ok := model.ParseISOUTC(st.LastSuccess); ok && now.Sub(ls) <= opts.FailureGrace {
+			return true
+		}
+	}
+	return false
+}
+
+func snapshotHealthReasons(lp config.LoopSpec, st *state.LoopState) (shrinking, emptySnap bool) {
+	if !lp.Enabled || lp.Mode != "cycle" || lp.Ingest == nil || lp.Ingest.Mode != "snapshot" {
+		return false, false
+	}
+	if st == nil || st.Status != "ok" || len(st.LastRun) == 0 {
+		return false, false
+	}
+	if mode, _ := st.LastRun["mode"].(string); mode != "" && mode != "snapshot" {
+		return false, false
+	}
+	recs, hasRecs := lastRunInt(st.LastRun, "records")
+	if !hasRecs {
+		return false, false
+	}
+	emptySnap = !lp.Ingest.AllowEmpty && recs == 0
+	maxRatio := 0.10
+	if lp.Ingest.MaxDropRatio != nil {
+		maxRatio = *lp.Ingest.MaxDropRatio
+	}
+	if maxRatio < 1.0 {
+		added, _ := lastRunInt(st.LastRun, "added")
+		removed, _ := lastRunInt(st.LastRun, "removed")
+		previous := recs - added + removed
+		lost := removed
+		if lp.Ingest.Rolling {
+			lost = removed - added
+		}
+		threshold := max(5.0, maxRatio*float64(previous))
+		shrinking = previous > 0 && float64(lost) > threshold
+	}
+	return shrinking, emptySnap
+}
+
+func lastRunInt(m map[string]any, key string) (int, bool) {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
+func computeReasons(failed bool, deadLettered, evMissed int, crashed, degraded, shrinking, emptySnap, overdue bool) []string {
 	flags := map[string]bool{
-		"failed":        status == "failed" || (status != "deferred" && consec > 0),
-		"crashed":       crashed,
-		"dead_lettered": deadLettered > 0,
-		"events_missed": evMissed > 0,
-		"degraded":      degraded,
-		"overdue":       overdue,
+		"failed":         failed,
+		"crashed":        crashed,
+		"dead_lettered":  deadLettered > 0,
+		"events_missed":  evMissed > 0,
+		"degraded":       degraded,
+		"shrinking":      shrinking,
+		"empty_snapshot": emptySnap,
+		"overdue":        overdue,
 	}
 	var out []string
 	for _, r := range ReasonOrder {

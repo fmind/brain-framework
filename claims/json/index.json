@@ -1,10 +1,10 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 14,
+    "implemented": 15,
     "skipped": 0,
     "todo": 0,
-    "total": 14
+    "total": 15
   },
   "formats": [
     "json",
@@ -28,15 +28,15 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "json": "json/config.json",
       "markdown": "config.md",
       "slug": "config",
-      "summary": "Strict YAML 1.2 bf.yaml v25 validation, view discovery locks, group inheritance, and removed v40 fields.",
+      "summary": "Strict YAML 1.2 bf.yaml v26 validation, view discovery locks, group inheritance, and removed v40 fields.",
       "title": "Configuration"
     },
     {
@@ -168,10 +168,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "tag": "config"
     },
@@ -208,10 +208,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 1,
+        "implemented": 2,
         "skipped": 0,
         "todo": 0,
-        "total": 1
+        "total": 2
       },
       "tag": "loops"
     },
@@ -258,10 +258,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "tag": "retrieval"
     },

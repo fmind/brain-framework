@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v42/internal/config"
-	"github.com/fmind/brain-framework/v42/internal/cronexpr"
-	"github.com/fmind/brain-framework/v42/internal/fsx"
-	"github.com/fmind/brain-framework/v42/internal/records"
-	"github.com/fmind/brain-framework/v42/internal/runtime"
-	"github.com/fmind/brain-framework/v42/internal/schedule"
-	"github.com/fmind/brain-framework/v42/internal/state"
+	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v43/internal/cronexpr"
+	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v43/internal/runtime"
+	"github.com/fmind/brain-framework/v43/internal/schedule"
+	"github.com/fmind/brain-framework/v43/internal/state"
 )
 
 func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
@@ -70,7 +70,7 @@ func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{\"id\":\"d1\"}'\nsleep 5\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 25\nname: dbrain\ntimezone: UTC\nloops:\n  dem:\n    enabled: true\n    mode: daemon\n    emit: dem.tick\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: 26\nname: dbrain\ntimezone: UTC\nloops:\n  dem:\n    enabled: true\n    mode: daemon\n    emit: dem.tick\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
