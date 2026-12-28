@@ -21,7 +21,10 @@ func TestDoctorAggregatesStatusCheckOrphansAndEval(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: docbrain\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: docbrain\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    run: [\"./job.sh\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "concepts/a.md"), []byte("---\ntype: concept\nstatus: stable\ncreated: 2026-12-01\nupdated: 2026-12-01\ndescription: Alpha note.\n---\n\n# Alpha\n\nSignal word.\n"), 0o600); err != nil {
