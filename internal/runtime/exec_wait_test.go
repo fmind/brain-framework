@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {

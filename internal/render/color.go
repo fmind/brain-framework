@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 // ColorProfile selects whether ANSI escape sequences are emitted.

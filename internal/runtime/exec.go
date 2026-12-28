@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/schedule"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/schedule"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 const (
@@ -30,8 +30,9 @@ const (
 	// MaxEventFailuresBeforeDL dead-letters events after 3 consecutive event failures.
 	MaxEventFailuresBeforeDL = 3
 
-	killGraceDuration = 2 * time.Second
-	runLockWait       = 0
+	maxDeadLetterLogSeqs = 64
+	killGraceDuration    = 2 * time.Second
+	runLockWait          = 0
 )
 
 // ExecOptions configures a single isolated loop execution.
@@ -412,7 +413,7 @@ func recordExecFailure(
 			deadLettered = recordEventFailure(st, opts.Events, nowISO)
 		}
 	})
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
+	logEntry := map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
 		"time":        nowISO,
 		"severity":    "ERROR",
 		"message":     "loop.failed",
@@ -421,7 +422,21 @@ func recordExecFailure(
 		"exit_code":   exitCode,
 		"duration_ms": durMs,
 		"error":       safeErr,
-	}, secrets)
+	}
+	if deadLettered {
+		n := min(len(opts.Events), maxDeadLetterLogSeqs)
+		seqs := make([]int, n)
+		for i := range n {
+			seqs[i] = opts.Events[i].Seq
+		}
+		logEntry["dead_lettered"] = true
+		logEntry["dead_letter_count"] = len(opts.Events)
+		logEntry["event_seqs"] = seqs
+		if len(opts.Events) > maxDeadLetterLogSeqs {
+			logEntry["event_seqs_truncated"] = true
+		}
+	}
+	_ = state.AppendLoopRecord(store, loop.Name, logEntry, secrets)
 	if opts.OnStatus != nil {
 		opts.OnStatus(loop.Name, "failed")
 	}

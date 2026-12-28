@@ -12,10 +12,10 @@ import (
 
 	"golang.org/x/text/width"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/render"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/render"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) { //allow:dynamic-map formats and redacts heterogeneous loop log objects

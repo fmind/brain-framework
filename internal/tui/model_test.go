@@ -16,13 +16,13 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
-	"github.com/fmind/brain-framework/v43/internal/runtime"
-	"github.com/fmind/brain-framework/v43/internal/state"
-	"github.com/fmind/brain-framework/v43/internal/tui"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/runtime"
+	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/tui"
 )
 
 func syntheticCockpitSnapshot() tui.CockpitSnapshot {

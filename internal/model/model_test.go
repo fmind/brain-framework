@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 func TestEncodeAndDecodeJSONStrict(t *testing.T) {
@@ -113,6 +113,156 @@ func TestRedactorAndPEMFilter(t *testing.T) {
 	trunc := red.RedactTruncatedPrefix(spanning, 18)
 	if strings.Contains(trunc, "my-super") || !strings.HasSuffix(trunc, "[REDACTED]") {
 		t.Fatalf("RedactTruncatedPrefix leaked or split marker: %q", trunc)
+	}
+}
+
+func TestRedactorSlackAndProviderPatterns(t *testing.T) {
+	t.Parallel()
+	red := model.NewRedactor(nil)
+	secrets := []string{
+		"xoxe." + "xoxb-1234567890abcdef",
+		"xoxe." + "xoxp-1234567890abcdef",
+		"xoxe." + "xapp-1-A1234567890",
+		"xoxe-" + "1-1234567890",
+		"xoxe-" + "abcdefghijklmnop",
+		"xapp-" + "1-A1234567890",
+		"xwfp-" + "1-1234567890",
+		"xai-" + strings.Repeat("A", 24),
+		"gsk_" + strings.Repeat("B", 24),
+		"pplx-" + strings.Repeat("C", 24),
+		"dop_v1_" + strings.Repeat("a1", 16),
+		"r8_" + strings.Repeat("D", 32),
+		"SG." + strings.Repeat("E", 22) + "." + strings.Repeat("F", 43),
+		"dapi" + strings.Repeat("0a", 16),
+		"dapi" + strings.Repeat("0A", 16) + "-2",
+	}
+	for _, sec := range secrets {
+		in := "before " + sec + " after"
+		if got := red.Redact(in); got != "before [REDACTED] after" {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, "before [REDACTED] after")
+		}
+		// Ensure RedactTruncatedPrefix matches Redact when secret is before keepBytes margin.
+		padded := in + strings.Repeat(" ", 64)
+		if got := red.RedactTruncatedPrefix(padded, 32); got != "before [REDACTED] after" {
+			t.Errorf("RedactTruncatedPrefix(%q) = %q, want %q", sec, got, "before [REDACTED] after")
+		}
+	}
+	// Leading xoxe. must never survive when a rotated token crosses the truncation boundary.
+	rot := "prefix xoxe." + "xoxb-" + strings.Repeat("9", 40)
+	if got := red.RedactTruncatedPrefix(rot, 20); strings.Contains(got, "xoxe.") || !strings.HasSuffix(got, "[REDACTED]") {
+		t.Errorf("RedactTruncatedPrefix rotated token = %q", got)
+	}
+	// Benign identifiers and domains must remain untouched.
+	benign := []string{
+		"xoxe-client-v1",
+		"xapp-adapter-v2",
+		"xwfp-handler-01",
+		"xoxe.example.com",
+		"rapidapi.com",
+		"cloudapi.example.com",
+		"MSG.delivery_failed",
+		"var8_handler",
+		"vertexai-client",
+		"xai-adapter.go",
+		"pplx-client-v2",
+		"r8_" + strings.Repeat("x", 20), // below tightened 32-char threshold
+	}
+	for _, b := range benign {
+		if got := red.Redact(b); got != b {
+			t.Errorf("Redact benign %q = %q, want unchanged", b, got)
+		}
+		if got := red.RedactTruncatedPrefix(b+strings.Repeat(" ", 16), 8); got != b {
+			t.Errorf("RedactTruncatedPrefix benign %q = %q, want unchanged", b, got)
+		}
+	}
+}
+
+func TestRedactorTokenCountExemptionsFailClosed(t *testing.T) {
+	t.Parallel()
+	red := model.NewRedactor(nil)
+	keepText := []string{
+		"prompt_token_count: 123",
+		"token_count=1540",
+		"tokencount: 0",
+		`{"prompt_token_count":123}`,
+		`{"prompt_token_count":9999999999}`,
+		`{"prompt_tokens_details":{"cached":4}}`,
+	}
+	for _, s := range keepText {
+		if got := red.Redact(s); got != s {
+			t.Errorf("Redact(%q) = %q, want unchanged", s, got)
+		}
+		if got := red.RedactTruncatedPrefix(s+strings.Repeat(" ", 16), 8); got != s {
+			t.Errorf("RedactTruncatedPrefix(%q) = %q, want unchanged", s, got)
+		}
+	}
+	redactText := []string{
+		`secret_token_count: "opaque"`,
+		`secret_token_count: 123`,
+		`api_token_count="` + "eyJ" + `hbGciOiJIUzI1NiJ9"`,
+		`token_count="raw-secret"`,
+		`{"prompt_token_count":"123"}`,
+		`token_count=99999999999`,
+		`prompt_token_count: -1`,
+		`prompt_token_count: 12.3`,
+		`prompt_token_count: 123secret`,
+		`token_count=123&leak=abc`,
+	}
+	for _, s := range redactText {
+		if got := red.Redact(s); !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("Redact(%q) = %q, want [REDACTED]", s, got)
+		}
+		if got := red.RedactTruncatedPrefix(s+strings.Repeat(" ", 16), 8); !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("RedactTruncatedPrefix(%q) = %q, want [REDACTED]", s, got)
+		}
+	}
+	// RedactValue parity for int64, float64, tokens_details, and abuse cases.
+	val, ok := red.RedactValue(map[string]any{
+		"prompt_token_count":    int64(123),
+		"completion_tokencount": float64(456),
+		"prompt_tokens_details": map[string]any{
+			"cached":       int64(4),
+			"audio_tokens": float64(2),
+			"nested":       map[string]any{"text_tokens": 9, "note": "raw-secret"},
+			"secret":       4,
+		},
+		"tokens_details":        map[string]any{"access": "raw-secret", "bad_float": 1.5, "too_big": int64(10_000_000_000), "neg": -1, "flag": true},
+		"secret_tokens_details": map[string]any{"cached": int64(4)},
+		"bad_details_scalar":    "raw",
+		"secret_token_count":    int64(123),
+		"string_token_count":    "123",
+		"overflow_token_count":  int64(99_999_999_999),
+		"frac_token_count":      float64(12.5),
+		"strmap":                map[string]string{"token_count": "123"},
+	}).(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected RedactValue type")
+	}
+	if val["prompt_token_count"] != int64(123) || val["completion_tokencount"] != float64(456) {
+		t.Fatalf("numeric token_count lost: %+v", val)
+	}
+	ptd, ok := val["prompt_tokens_details"].(map[string]any)
+	if !ok || ptd["cached"] != int64(4) || ptd["audio_tokens"] != float64(2) || ptd["secret"] != "[REDACTED]" {
+		t.Fatalf("unexpected prompt_tokens_details: %+v", val["prompt_tokens_details"])
+	}
+	nested, ok := ptd["nested"].(map[string]any)
+	if !ok || nested["text_tokens"] != 9 || nested["note"] != "[REDACTED]" {
+		t.Fatalf("unexpected nested tokens_details: %+v", ptd["nested"])
+	}
+	td, ok := val["tokens_details"].(map[string]any)
+	if !ok || td["access"] != "[REDACTED]" || td["bad_float"] != "[REDACTED]" || td["too_big"] != "[REDACTED]" || td["neg"] != "[REDACTED]" || td["flag"] != "[REDACTED]" {
+		t.Fatalf("tokens_details failed open: %+v", val["tokens_details"])
+	}
+	for _, k := range []string{"secret_tokens_details", "secret_token_count", "string_token_count", "overflow_token_count", "frac_token_count"} {
+		if val[k] != "[REDACTED]" {
+			t.Errorf("val[%q] = %#v, want [REDACTED]", k, val[k])
+		}
+	}
+	if sm, ok := val["strmap"].(map[string]string); !ok || sm["token_count"] != "[REDACTED]" {
+		t.Fatalf("map[string]string token_count must redact: %+v", val["strmap"])
+	}
+	if val2, ok := red.RedactValue(map[string]any{"tokens_details": "raw-secret"}).(map[string]any); !ok || val2["tokens_details"] != "[REDACTED]" {
+		t.Fatalf("scalar tokens_details failed open: %+v", val2)
 	}
 }
 

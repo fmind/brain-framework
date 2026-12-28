@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 // QueryClause represents one parsed FTS search clause.
@@ -64,7 +64,7 @@ type SectionHit struct {
 	Bytes     int
 }
 
-// ReviewNode holds compact metadata for one record loaded directly from SQLite v7.
+// ReviewNode holds compact metadata for one record loaded directly from SQLite v8.
 type ReviewNode struct {
 	Ref           string
 	Source        string

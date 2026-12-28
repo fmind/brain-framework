@@ -5,15 +5,15 @@ import (
 	"io"
 	"strings"
 
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 const (
 	stderrBatchLimit = 64
 	pemTailOverlap   = 128
-	minSecretMargin  = 128
+	minSecretMargin  = 512
 )
 
 type stderrDrainer struct {

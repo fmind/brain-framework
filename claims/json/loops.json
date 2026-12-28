@@ -19,6 +19,10 @@
             {
               "status": "passed",
               "title": "Verify bf run --due dispatches matching event-triggered loops"
+            },
+            {
+              "status": "passed",
+              "title": "Verify bf state seen, decide, and cooldown subcommands"
             }
           ]
         }

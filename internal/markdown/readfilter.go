@@ -10,7 +10,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 const maxLinkSpecIDs = 10_000

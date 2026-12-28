@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/safeio" //nolint:staticcheck // SA1019: internal caller migrates when safeio moves to internal/ in v44
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 const (
@@ -14,7 +13,7 @@ const (
 )
 
 // ParseYAML12Strict parses a strict YAML 1.2 document (<= MaxSchema bytes) via
-// safeio.LoadStrictYAMLWithOptions with bounded depth and node counts, returning
+// loadStrictYAML with bounded depth and node counts, returning
 // native Go values (map[string]any, []any, string, int64, float64, bool, nil).
 // Anchors, aliases, merge keys (<<), duplicate mapping keys, non-finite floats,
 // depth > 32, and node counts > 20,000 are rejected. YAML 1.1 booleans ("on",
@@ -30,7 +29,7 @@ func ParseYAML12Strict(data []byte, label string) (any, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, nil //nolint:nilnil // empty YAML document decodes to nil
 	}
-	val, err := safeio.LoadStrictYAMLWithOptions(string(data), safeio.YAMLOptions{
+	val, err := loadStrictYAML(string(data), strictYAMLOptions{
 		Name:     label,
 		MaxDepth: maxYAMLDepth,
 		MaxNodes: maxYAMLNodes,

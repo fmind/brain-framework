@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
-	"github.com/fmind/brain-framework/v43/internal/runtime"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/runtime"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 // FormatBuild renders bf build summary text.
@@ -356,6 +356,10 @@ func FormatLogs(res retrieve.LogsResult) string {
 		}
 		exitStr := formatOptionalNumber(it, "exit_code", "")
 		durStr := formatOptionalNumber(it, "duration_ms", "ms")
+		msg := model.StringField(it, "message")
+		if dl, _ := it["dead_lettered"].(bool); dl {
+			msg += formatDeadLetterSuffix(it)
+		}
 		rows[i] = []string{
 			model.StringField(it, "time"),
 			model.StringField(it, "loop"),
@@ -363,7 +367,7 @@ func FormatLogs(res retrieve.LogsResult) string {
 			model.StringField(it, "severity"),
 			exitStr,
 			durStr,
-			model.StringField(it, "message"),
+			msg,
 			model.StringField(it, "error"),
 		}
 	}
@@ -372,6 +376,55 @@ func FormatLogs(res retrieve.LogsResult) string {
 		out += fmt.Sprintf("(truncated: showing %d; pass --all or --limit)\n", res.Count)
 	}
 	return out
+}
+
+func formatDeadLetterSuffix(m map[string]any) string { //allow:dynamic-map formats dead-letter metadata from arbitrary log entry map
+	var b strings.Builder
+	b.WriteString(" dead_lettered")
+	if cnt := formatOptionalNumber(m, "dead_letter_count", ""); cnt != "" {
+		b.WriteByte('=')
+		b.WriteString(cnt)
+	}
+	if seqs := formatEventSeqs(m["event_seqs"]); seqs != "" {
+		b.WriteString(" seqs=")
+		b.WriteString(seqs)
+		if trunc, _ := m["event_seqs_truncated"].(bool); trunc {
+			b.WriteString(",+...")
+		}
+	}
+	return b.String()
+}
+
+func formatEventSeqs(raw any) string {
+	var parts []string
+	appendNum := func(v any) {
+		switch n := v.(type) {
+		case int:
+			parts = append(parts, strconv.Itoa(n))
+		case int64:
+			parts = append(parts, strconv.FormatInt(n, 10))
+		case float64:
+			parts = append(parts, strconv.Itoa(int(n)))
+		}
+	}
+	switch s := raw.(type) {
+	case []int:
+		parts = make([]string, 0, len(s))
+		for _, n := range s {
+			parts = append(parts, strconv.Itoa(n))
+		}
+	case []int64:
+		parts = make([]string, 0, len(s))
+		for _, n := range s {
+			parts = append(parts, strconv.FormatInt(n, 10))
+		}
+	case []any:
+		parts = make([]string, 0, len(s))
+		for _, item := range s {
+			appendNum(item)
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 func formatOptionalNumber(m map[string]any, key, suffix string) string { //allow:dynamic-map formats numeric field from arbitrary summary map
@@ -471,4 +524,32 @@ func emptyDash(s string) string {
 		return "-"
 	}
 	return SanitizeLine(s)
+}
+
+// FormatDoctor renders bf doctor unified health audit output.
+func FormatDoctor(res retrieve.DoctorResult, p ColorProfile) string {
+	var b strings.Builder
+	status := Colorize(p, "32", "ok")
+	if !res.OK {
+		status = Colorize(p, "31", "failed")
+	}
+	fmt.Fprintf(&b, "doctor %s: brain=%s errors=%d warnings=%d watch_running=%v\n",
+		status, SanitizeLine(res.Brain), res.ErrorCount, res.WarningCount, res.WatchRunning)
+	for _, f := range res.Findings {
+		label := f.Severity
+		if f.Severity == "error" {
+			label = Colorize(p, "31", label)
+		} else {
+			label = Colorize(p, "33", label)
+		}
+		if f.Ref != "" {
+			fmt.Fprintf(&b, "  %s [%s] %s: %s\n", label, SanitizeLine(f.Category), SanitizeLine(f.Ref), SanitizeLine(f.Message))
+		} else {
+			fmt.Fprintf(&b, "  %s [%s] %s\n", label, SanitizeLine(f.Category), SanitizeLine(f.Message))
+		}
+		if f.Hint != "" {
+			fmt.Fprintf(&b, "    hint: %s\n", SanitizeLine(f.Hint))
+		}
+	}
+	return b.String()
 }

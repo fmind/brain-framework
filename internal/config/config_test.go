@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
 )
 
 func TestParseYAML12Strict(t *testing.T) {
@@ -236,7 +236,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		t.Fatalf("DiscoverBrain = %+v err=%v", disc, err)
 	}
 	// Verify embedded schemas match docs/ and compile as Draft 2020-12.
-	for _, name := range []string{"bf", "record"} {
+	for _, name := range []string{"bf", "record", "eval"} {
 		emb, err := config.BuiltinSchemaBytes(name)
 		if err != nil {
 			t.Fatal(err)
@@ -252,7 +252,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}

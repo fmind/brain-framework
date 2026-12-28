@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v43/internal/cli"
+	"github.com/fmind/brain-framework/v44/internal/cli"
 )
 
 func runBF(t *testing.T, args ...string) (code int, stdout, stderr string) {

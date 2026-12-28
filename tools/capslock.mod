@@ -1,4 +1,4 @@
-module github.com/fmind/brain-framework/v43/tools/capslock
+module github.com/fmind/brain-framework/v44/tools/capslock
 
 go 1.27
 

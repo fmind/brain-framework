@@ -46,7 +46,7 @@ func TestCollectCovDirs(t *testing.T) {
 func TestParseCovdataOutputs(t *testing.T) {
 	t.Parallel()
 
-	pctRaw := "github.com/fmind/brain-framework/v43/cmd/bf\tcoverage: 72.7% of statements\n\ngithub.com/fmind/brain-framework/v43/internal/cli\tcoverage: 91.5% of statements\n"
+	pctRaw := "github.com/fmind/brain-framework/v44/cmd/bf\tcoverage: 72.7% of statements\n\ngithub.com/fmind/brain-framework/v44/internal/cli\tcoverage: 91.5% of statements\n"
 	pkgs, err := parseCovdataPercent(pctRaw)
 	if err != nil || len(pkgs) != 2 || pkgs[0].percent != 72.7 || pkgs[1].percent != 91.5 {
 		t.Fatalf("parseCovdataPercent() = (%+v, %v)", pkgs, err)
@@ -73,8 +73,8 @@ func TestCheckFloors(t *testing.T) {
 	t.Parallel()
 
 	prod := []string{
-		"github.com/fmind/brain-framework/v43/cmd/bf",
-		"github.com/fmind/brain-framework/v43/internal/cli",
+		"github.com/fmind/brain-framework/v44/cmd/bf",
+		"github.com/fmind/brain-framework/v44/internal/cli",
 	}
 
 	t.Run("passes when all floors met", func(t *testing.T) {

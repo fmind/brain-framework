@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -404,5 +404,55 @@ func TestQueryCenterSnippetPreservesLeadingTokenAtWindowBoundary(t *testing.T) {
 	}
 	if !strings.Contains(res.Items[0].Snippet, "target-token-alpha") {
 		t.Fatalf("snippet skipped leading token at window boundary: %q", res.Items[0].Snippet)
+	}
+}
+
+func TestScanFallbackORRelaxation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, cfg := setupTestBrain(t)
+	writeNote := func(rel, body string) {
+		t.Helper()
+		if _, err := fsx.WriteAtomic(store.Root(), rel, []byte(body), 0o644, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeNote("concepts/scan-one.md", "---\ntype: concept\nstatus: stable\nupdated: 2026-01-01\n---\n\n# One\n\n## Intro\n\nMonthly status.\n")
+	writeNote("concepts/scan-two.md", "---\ntype: concept\nstatus: stable\nupdated: 2026-01-01\n---\n\n# Two\n\n## Intro\n\nOverview.\n\n## Budget {#sec-budget}\n\nMonthly cloud billing overview.\n")
+	writeNote("concepts/scan-three.md", "---\ntype: concept\nstatus: stable\nupdated: 2026-01-01\n---\n\n# Three\n\n## Billing\n\nMonthly cloud billing alert.\n")
+	if _, err := records.BuildNotes(ctx, store, cfg, "41.0.0", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Remove SQLite cache so retrieve.Query takes the streaming JSONL scan fallback path.
+	if err := os.Remove(filepath.Join(store.RootPath(), ".bf/cache/index.sqlite3")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Strict AND hit excludes partial-only notes.
+	andRes, err := retrieve.Query(ctx, store, cfg, retrieve.QueryOptions{Query: "monthly cloud alert"})
+	if err != nil || andRes.Engine != "scan" || andRes.Total != 1 || andRes.Items[0].Ref != "concepts/scan-three.md" {
+		t.Fatalf("scan strict AND: %+v err=%v", andRes, err)
+	}
+
+	// 2. Partial multi-term query relaxes to OR ranked by distinct matching clauses,
+	// attributes the matching section anchor, and honors scope filters.
+	orRes, err := retrieve.Query(ctx, store, cfg, retrieve.QueryOptions{
+		Query:  "monthly cloud missingtoken",
+		Scopes: []string{"concepts"},
+	})
+	if err != nil || orRes.Engine != "scan" || orRes.Total != 3 {
+		t.Fatalf("scan OR fallback: %+v err=%v", orRes, err)
+	}
+	if orRes.Items[2].Ref != "concepts/scan-one.md" {
+		t.Fatalf("expected 1-clause match last, got %+v", orRes.Items)
+	}
+	if orRes.Items[0].Anchor != "sec-budget" && orRes.Items[1].Anchor != "sec-budget" {
+		t.Fatalf("expected #sec-budget anchor on concepts/scan-two.md, got %+v", orRes.Items)
+	}
+
+	// 3. Single-clause miss returns zero hits.
+	missRes, err := retrieve.Query(ctx, store, cfg, retrieve.QueryOptions{Query: "zznonexistent"})
+	if err != nil || missRes.Engine != "scan" || missRes.Total != 0 || len(missRes.Items) != 0 {
+		t.Fatalf("scan single-clause miss: %+v err=%v", missRes, err)
 	}
 }

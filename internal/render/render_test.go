@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v43/internal/render"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/render"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
 )
 
 func TestResolveColorProfilePrecedence(t *testing.T) {
@@ -68,6 +68,49 @@ func TestFormatQueryAndReviewColorizeAfterSanitize(t *testing.T) {
 	}
 	if strings.Contains(qout, "\x1b[31mTitle") {
 		t.Fatalf("expected untrusted title ANSI escaped, got %q", qout)
+	}
+
+	dout := render.FormatDoctor(retrieve.DoctorResult{
+		OK:           false,
+		Brain:        "b",
+		ErrorCount:   1,
+		WarningCount: 1,
+		Findings: []retrieve.DoctorFinding{
+			{Severity: "error", Category: "loop", Ref: "job", Message: "failed", Hint: "check logs"},
+			{Severity: "warning", Category: "orphans", Message: "1 orphan"},
+		},
+	}, render.ColorNone)
+	if !strings.Contains(dout, "doctor failed:") || !strings.Contains(dout, "error [loop] job: failed") || !strings.Contains(dout, "warning [orphans] 1 orphan") {
+		t.Fatalf("unexpected FormatDoctor output: %q", dout)
+	}
+}
+
+func TestSanitizeTextAndLineEscapesOSCC1AndTagRunes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+	}{
+		{"OSC BEL", "hi\x1b]0;spoof\x07end", []string{"\x1b", "\x07"}},
+		{"OSC ST", "hi\x1b]52;c;AAAA\x1b\\end", []string{"\x1b"}},
+		{"C1 CSI", "hi\u009b31mred", []string{"\u009b"}},
+		{"Unicode tag", "hi\U000e0041\U000e0042end", []string{"\U000e0041", "\U000e0042"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			txt := render.SanitizeText(tc.in)
+			line := render.SanitizeLine(tc.in)
+			for _, bad := range tc.forbidden {
+				if strings.Contains(txt, bad) {
+					t.Errorf("SanitizeText leaked %q: %q", bad, txt)
+				}
+				if strings.Contains(line, bad) {
+					t.Errorf("SanitizeLine leaked %q: %q", bad, line)
+				}
+			}
+		})
 	}
 }
 

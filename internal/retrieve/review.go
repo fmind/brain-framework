@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/index"
-	"github.com/fmind/brain-framework/v43/internal/markdown"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/index"
+	"github.com/fmind/brain-framework/v44/internal/markdown"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 const defaultReviewLimit = 20
@@ -94,7 +94,7 @@ type taskRow struct {
 }
 
 // Review evaluates note staleness (future_updated, due, newer_evidence) and open/due tasks read-only,
-// querying SQLite v7 directly when fresh and falling back to typed JSONL scans when stale.
+// querying SQLite v8 directly when fresh and falling back to typed JSONL scans when stale.
 func Review(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReviewOptions) (ReviewResult, error) {
 	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
 		return ReviewResult{}, err
@@ -440,6 +440,9 @@ func loadMemoryReviewBucket(
 		if err := json.Unmarshal(trimmed, &rec); err != nil {
 			return nil //nolint:nilerr // tolerate corrupt row during review scan
 		}
+		if (rec.Source != "" && rec.Source != b.Source) || !strings.HasPrefix(rec.Ref, b.Source+":") {
+			return nil
+		}
 		ts := effectiveNodeTime(rec.EffectiveTS(), rec.IngestedAt, nowKey)
 		if ts != "" {
 			recTimes[rec.Ref] = ts
@@ -618,7 +621,18 @@ func findNewerEvidence(
 }
 
 func reviewEdgeAllowed(view *config.ViewSpec, kind, to string) bool {
-	return view == nil || kind != "note" || view.AllowsNote(to)
+	if view == nil {
+		return true
+	}
+	if kind == "note" {
+		return view.AllowsNote(to)
+	}
+	if kind == "record" || kind == "memory" {
+		// Defense-in-depth against forged ref prefixes; assumes ref prefix matches source name rather than an entity alias.
+		src, _, ok := strings.Cut(to, ":")
+		return ok && view.AllowsSource(src)
+	}
+	return true
 }
 
 func reviewIncomingTargets(n noteReviewRow) []string {

@@ -19,7 +19,7 @@ bf review --ref projects/launch.md
 
 ## 2. Search and follow links (`bf query`)
 
-`bf query` searches titles, descriptions, tags, aliases, refs, and `level >= 2` raw Markdown note sections via SQLite `sections_fts` BM25 ranking. Curated notes receive a `2.5x` ranking boost over raw ingested records so decisions surface first.
+`bf query` ranks records across titles, descriptions, tags, aliases, refs, and text via SQLite `fts` BM25 (falling back from `AND` to `OR` when a multi-term query returns zero hits), and attributes matching `level >= 2` raw Markdown note section anchors via `sections_fts`. Curated notes receive a `2.5x` ranking boost over raw ingested records so decisions surface first.
 
 ```bash
 # Ranked full-text search (supports "quoted phrases" and prefix* matching)

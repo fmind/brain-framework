@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 var reservedFrontmatter = map[string]bool{
@@ -19,6 +20,9 @@ var reservedFrontmatter = map[string]bool{
 func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]any, rawFM, body string, err error) { //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	if int64(len(raw)) > model.MaxNote {
 		return nil, "", "", model.NewRuntimeError("note_too_large", label+" exceeds 4 MiB limit", nil)
+	}
+	if !utf8.Valid(raw) {
+		return nil, "", "", model.NewRuntimeError("invalid_utf8", label+": note must be valid UTF-8", nil)
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	textStr := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")

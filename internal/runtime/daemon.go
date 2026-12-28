@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/schedule"
-	"github.com/fmind/brain-framework/v43/internal/state"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/schedule"
+	"github.com/fmind/brain-framework/v44/internal/state"
 )
 
 const (

@@ -8,10 +8,10 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/index"
-	"github.com/fmind/brain-framework/v43/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/index"
+	"github.com/fmind/brain-framework/v44/internal/records"
 )
 
 func TestIndexHelpersDeltaFreshAndQueries(t *testing.T) {
@@ -72,6 +72,88 @@ func TestIndexHelpersDeltaFreshAndQueries(t *testing.T) {
 	}
 	if _, err := index.ParseQueryClauses(string(make([]byte, 1025))); err == nil {
 		t.Fatal("expected oversized query rejection")
+	}
+}
+
+func TestIndexSearchORFallback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "idxor", "OR fallback.", "43.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	writeNote := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeNote("concepts/rare.md", "---\ntype: concept\ntitle: Cap\ndescription: Cap cap.\ntags: [cap]\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Cap\n\nCap cap cap.\n")
+	writeNote("concepts/other.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Status\n\nMonthly update log.\n")
+	writeNote("concepts/cloud.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Infra\n\n## Intro\n\nOverview note.\n\n## Billing {#sec-budget}\n\nGoogle Cloud monthly billing alert configuration.\n")
+	writeNote("concepts/secret.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Secret\n\nMonthly cloud spending cap alerts.\n")
+	for _, name := range []string{"concepts/m1.md", "concepts/m2.md", "concepts/m3.md", "concepts/m4.md", "concepts/m5.md"} {
+		writeNote(name, "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Notes\n\nMonthly cloud alert.\n")
+	}
+
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := records.BuildNotes(ctx, store, cfg, "43.0.0", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	rdr := index.OpenReader(ctx, store)
+	defer func() { _ = rdr.Close() }()
+
+	// 1. Strict AND hit excludes partial-only notes.
+	andClauses, err := index.ParseQueryClauses("google cloud billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	andHits, andTotal, err := rdr.Search(ctx, index.SearchFilter{Clauses: andClauses, Limit: 10})
+	if err != nil || andTotal != 1 || andHits[0].Record.Ref != "concepts/cloud.md" {
+		t.Fatalf("strict AND: total=%d hits=%v err=%v", andTotal, andHits, err)
+	}
+
+	// 2. Partial multi-term query falls back to BM25 OR, ranks best match first,
+	// attributes the best-matching section anchor, and respects ViewFilter.
+	partClauses, err := index.ParseQueryClauses("monthly cloud spending cap alert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partHits, partTotal, err := rdr.Search(ctx, index.SearchFilter{
+		Clauses:      partClauses,
+		NotePrefixes: []string{"concepts/cloud.md", "concepts/other.md", "concepts/rare.md"},
+		Limit:        10,
+	})
+	if err != nil || partTotal != 3 || len(partHits) != 3 {
+		t.Fatalf("OR fallback: total=%d len=%d err=%v", partTotal, len(partHits), err)
+	}
+	if partHits[0].Record.Ref != "concepts/cloud.md" || partHits[0].Anchor != "sec-budget" {
+		t.Fatalf("OR fallback top hit: ref=%s anchor=%q, want concepts/cloud.md#sec-budget", partHits[0].Record.Ref, partHits[0].Anchor)
+	}
+	if partHits[2].Record.Ref != "concepts/rare.md" && partHits[1].Record.Ref != "concepts/rare.md" {
+		t.Fatalf("OR fallback missing concepts/rare.md: %+v", partHits)
+	}
+
+	// 3. Single-term miss stays empty.
+	missClauses, err := index.ParseQueryClauses("nonexistentword")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missHits, missTotal, err := rdr.Search(ctx, index.SearchFilter{Clauses: missClauses, Limit: 10})
+	if err != nil || missTotal != 0 || len(missHits) != 0 {
+		t.Fatalf("single-term miss: total=%d len=%d err=%v", missTotal, len(missHits), err)
 	}
 }
 

@@ -6,13 +6,14 @@ Plain text default output, global --json structured envelopes, command-scoped --
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     2 |           2 |    0 |       0 |      0 |
+|     3 |           3 |    0 |       0 |      0 |
 
 ## Overview
 
 | Status        | ID                                                                                                                                                   | Title                                                                                                                    | Source                                      |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
 | [implemented] | [CLI-COLOR](#cli-color-color-flags-and-no_color-disable-ansi-escapes-reliably)                                                                       | Color flags and NO_COLOR disable ANSI escapes reliably                                                                   | [`claim_cli_test.go`](../claim_cli_test.go) |
+| [implemented] | [CLI-DOCTOR](#cli-doctor-bf-doctor-unifies-status-check-orphan-and-optional-eval-auditing-strictly-read-only)                                        | bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only                                   | [`claim_cli_test.go`](../claim_cli_test.go) |
 | [implemented] | [CLI-ENVELOPE](#cli-envelope-plain-text-is-default-on-stdout---json-emits-structured-envelopes-and-pre-report-errors-emit-structured-json-to-stderr) | Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr | [`claim_cli_test.go`](../claim_cli_test.go) |
 
 ## CLI-COLOR: Color flags and NO_COLOR disable ANSI escapes reliably
@@ -25,6 +26,17 @@ Steps:
 - [x] Verify --no-color overrides --color=always
 
 Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli`
+
+## CLI-DOCTOR: bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only
+
+bf doctor aggregates loop attention, config/note/memory checks, orphan artifacts, and optional eval/baseline results into one JSON envelope and exits 1 on errors (or warnings with --strict).
+
+Steps:
+
+- [x] Healthy brain passes bf doctor --json
+- [x] Orphan warning passes default doctor and fails --strict
+
+Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `health`
 
 ## CLI-ENVELOPE: Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr
 

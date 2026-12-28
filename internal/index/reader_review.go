@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/fmind/brain-framework/v43/internal/markdown"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/markdown"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 const reviewQueryBatch = 400
@@ -29,7 +29,7 @@ type ReviewRecordTime struct {
 	IngestedAt string
 }
 
-// ReviewNotesData holds targeted note review metadata loaded directly from SQLite v7
+// ReviewNotesData holds targeted note review metadata loaded directly from SQLite v8
 // without scanning unrelated memory records.
 type ReviewNotesData struct {
 	Notes        []*ReviewNode
@@ -38,7 +38,7 @@ type ReviewNotesData struct {
 }
 
 // LoadReviewForNotes loads only target note rows, their tasks, aliases, outgoing links,
-// joined incoming link edges, and outgoing link target timestamps from SQLite v7.
+// joined incoming link edges, and outgoing link target timestamps from SQLite v8.
 func (r *Reader) LoadReviewForNotes(
 	ctx context.Context,
 	filterRefs []string,

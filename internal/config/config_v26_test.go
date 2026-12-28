@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/config"
 )
 
 func TestConfigV26GroupExtendsPartialIngestAndLoopTiming(t *testing.T) {
@@ -229,6 +229,9 @@ loops: {}
 	v := cfg.Views["shared"]
 	if !v.RequiresExport() {
 		t.Fatal("expected RequiresExport() true for source_filters view")
+	}
+	if _, err := config.ResolveView(cfg, "shared", ""); err == nil || !strings.Contains(err.Error(), "source_filters") {
+		t.Fatalf("ResolveView(source_filters) = %v, want error mentioning source_filters", err)
 	}
 	if !config.MatchesWhere(map[string]any{"attributes": map[string]any{"calendar": "family"}}, v.SourceFilters["cal"]) {
 		t.Fatal("expected matching record")

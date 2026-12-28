@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/index"
-	"github.com/fmind/brain-framework/v43/internal/markdown"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/index"
+	"github.com/fmind/brain-framework/v44/internal/markdown"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes int, extra []string) QueryItem {
@@ -42,15 +44,14 @@ func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes 
 // buildFTSSnippet generates a snippet from the ranked section's compiled plain text
 // (falling back to raw Markdown or rec.Text when plain section text is unavailable).
 func buildFTSSnippet(store *fsx.Store, h index.SearchHit, clauses []index.QueryClause, width int) string {
-	terms, phrase := queryTermsAndPhrase(clauses)
-	needles := termsWithPhrase(terms, phrase)
+	spec := buildSnippetSpec(clauses)
 	if h.Record.Kind == "note" && h.Anchor != "" && markdown.IsAllowedNotePath(h.Record.Ref) {
 		sliceText := extractPlainSectionText(h.Record, h.Anchor)
 		if sliceText == "" && h.SectionBytes > 0 {
 			sliceText = readSectionMarkdown(store, h.Record.Ref, h.SectionStart, h.SectionBytes)
 		}
 		if sliceText != "" {
-			snip := centerSnippet(sliceText, needles, width)
+			snip := centerSnippet(sliceText, spec, width)
 			if snip != h.Record.Description {
 				return snip
 			}
@@ -114,19 +115,76 @@ func readSectionMarkdown(store *fsx.Store, ref string, startByte, byteLen int) s
 }
 
 func buildScanSnippet(rec model.Record, clauses []index.QueryClause, width int) string {
-	terms, phrase := queryTermsAndPhrase(clauses)
-	needles := termsWithPhrase(terms, phrase)
-	if len(terms) > 0 {
-		for _, tk := range rec.Tasks {
-			if tk.Text != "" && containsAnyFolded(tk.Text, terms) {
-				return centerSnippet(tk.Text, needles, width)
+	return buildScanSnippetWithSpec(rec, buildSnippetSpec(clauses), width)
+}
+
+func buildScanSnippetWithSpec(rec model.Record, spec snippetSpec, width int) string {
+	if len(spec.terms) == 0 {
+		return centerSnippet(fallbackContextText(rec), spec, width)
+	}
+	if len(rec.Tasks) == 0 {
+		if rec.Text != "" {
+			snip, phraseHit, distinct := centerSnippetMatch(rec.Text, spec, width)
+			if phraseHit || distinct > 0 || fallbackContextText(rec) == rec.Text {
+				return snip
 			}
 		}
-		if rec.Text != "" && containsAnyFolded(rec.Text, terms) {
-			return centerSnippet(rec.Text, needles, width)
+		return centerSnippet(fallbackContextText(rec), spec, width)
+	}
+	bestSnip, bestPhrase, bestDistinct := "", false, 0
+	for _, tk := range rec.Tasks {
+		if tk.Text == "" {
+			continue
+		}
+		snip, phraseHit, distinct := centerSnippetMatch(tk.Text, spec, width)
+		if betterSnippetMatch(phraseHit, distinct, bestPhrase, bestDistinct) {
+			bestSnip, bestPhrase, bestDistinct = snip, phraseHit, distinct
+		}
+		if isOptimalSnippetMatch(bestPhrase, bestDistinct, spec) {
+			return bestSnip
 		}
 	}
-	return centerSnippet(fallbackContextText(rec), terms, width)
+	textSnip, textTried := "", false
+	if rec.Text != "" {
+		textTried = true
+		snip, phraseHit, distinct := centerSnippetMatch(rec.Text, spec, width)
+		textSnip = snip
+		if betterSnippetMatch(phraseHit, distinct, bestPhrase, bestDistinct) {
+			return snip
+		}
+	}
+	if bestPhrase || bestDistinct > 0 {
+		return bestSnip
+	}
+	fb := fallbackContextText(rec)
+	if textTried && fb == rec.Text {
+		return textSnip
+	}
+	return centerSnippet(fb, spec, width)
+}
+
+func betterSnippetMatch(candPhrase bool, candDistinct int, bestPhrase bool, bestDistinct int) bool {
+	if candPhrase != bestPhrase {
+		return candPhrase
+	}
+	return candDistinct > bestDistinct
+}
+
+func isOptimalSnippetMatch(phraseHit bool, distinct int, spec snippetSpec) bool {
+	if len(spec.explicitPhrases) > 0 {
+		return phraseHit
+	}
+	return distinct == len(spec.terms)
+}
+
+func countDistinctTokens(toks []string) int {
+	n := 0
+	for i, tok := range toks {
+		if !slices.Contains(toks[:i], tok) {
+			n++
+		}
+	}
+	return n
 }
 
 func fallbackContextText(rec model.Record) string {
@@ -142,42 +200,56 @@ func fallbackContextText(rec model.Record) string {
 	return rec.Ref
 }
 
-func containsAnyFolded(s string, terms []string) bool {
-	fs := model.FoldASCII(s)
-	return slices.ContainsFunc(terms, func(t string) bool { return strings.Contains(fs, t) })
+type snippetTerm struct {
+	text   string
+	prefix bool
 }
 
-func termsWithPhrase(terms []string, phrase string) []string {
-	if phrase == "" {
-		return terms
-	}
-	return append([]string{phrase}, terms...)
+type snippetSpec struct {
+	terms           []snippetTerm
+	explicitPhrases [][]string
+	fallbackPhrase  []string
 }
 
-func queryTermsAndPhrase(clauses []index.QueryClause) (terms []string, phrase string) {
-	var all []string
-	var long []string
-	seen := map[string]bool{}
+func buildSnippetSpec(clauses []index.QueryClause) snippetSpec {
+	var all []snippetTerm
+	var long []snippetTerm
+	idxByText := map[string]int{}
+	var explicit [][]string
 	for _, c := range clauses {
-		for _, tok := range tokenizeFolded(c.Text) {
-			if seen[tok] {
+		toks := tokenizeFolded(c.Text)
+		if c.Phrase && len(toks) >= 2 {
+			explicit = append(explicit, toks)
+		}
+		for _, tok := range toks {
+			if idx, ok := idxByText[tok]; ok {
+				if c.Prefix && !c.Phrase {
+					all[idx].prefix = true
+				}
 				continue
 			}
-			seen[tok] = true
-			all = append(all, tok)
-			if len([]rune(tok)) >= 2 {
-				long = append(long, tok)
-			}
+			idxByText[tok] = len(all)
+			all = append(all, snippetTerm{text: tok, prefix: c.Prefix && !c.Phrase})
 		}
 	}
-	terms = long
+	for _, t := range all {
+		if len([]rune(t.text)) >= 2 {
+			long = append(long, t)
+		}
+	}
+	terms := long
 	if len(terms) == 0 {
 		terms = all
 	}
-	if len(terms) >= 2 {
-		phrase = strings.Join(terms, " ")
+	var fallback []string
+	hasPrefix := slices.ContainsFunc(terms, func(t snippetTerm) bool { return t.prefix })
+	if len(explicit) == 0 && len(terms) >= 2 && !hasPrefix {
+		fallback = make([]string, len(terms))
+		for i, t := range terms {
+			fallback[i] = t.text
+		}
 	}
-	return terms, phrase
+	return snippetSpec{terms: terms, explicitPhrases: explicit, fallbackPhrase: fallback}
 }
 
 func stripHeadingAttrSuffixes(body string) string {
@@ -198,7 +270,171 @@ func stripHeadingAttrSuffixes(body string) string {
 	return strings.Join(lines, "\n")
 }
 
-func centerSnippet(body string, needles []string, width int) string {
+type phraseMatcher struct {
+	toks   []string
+	lps    []int
+	starts []int
+	pos    int
+}
+
+func newPhraseMatcher(toks []string) phraseMatcher {
+	lps := make([]int, len(toks))
+	for i, j := 1, 0; i < len(toks); {
+		if toks[i] == toks[j] {
+			j++
+			lps[i] = j
+			i++
+			continue
+		}
+		if j > 0 {
+			j = lps[j-1]
+			continue
+		}
+		i++
+	}
+	return phraseMatcher{toks: toks, lps: lps, starts: make([]int, len(toks))}
+}
+
+func (pm *phraseMatcher) step(tok []byte, overflow bool, tokStart, tokIdx int) (int, bool) {
+	m := len(pm.toks)
+	pm.starts[tokIdx%m] = tokStart
+	if overflow {
+		pm.pos = 0
+		return 0, false
+	}
+	for pm.pos > 0 && string(tok) != pm.toks[pm.pos] {
+		pm.pos = pm.lps[pm.pos-1]
+	}
+	if string(tok) == pm.toks[pm.pos] {
+		pm.pos++
+		if pm.pos == m {
+			pm.pos = pm.lps[m-1]
+			return pm.starts[(tokIdx-m+1)%m], true
+		}
+	}
+	return 0, false
+}
+
+type snippetMatcher struct {
+	terms     []snippetTerm
+	exactID   map[string]int
+	prefixes  [256][]int
+	hasPrefix bool
+	maxBytes  int
+	explicit  []phraseMatcher
+	fallback  *phraseMatcher
+}
+
+func newSnippetMatcher(spec snippetSpec) snippetMatcher {
+	sm := snippetMatcher{
+		terms:   spec.terms,
+		exactID: make(map[string]int, len(spec.terms)),
+	}
+	for i, t := range spec.terms {
+		sm.maxBytes = max(sm.maxBytes, len(t.text))
+		if t.prefix {
+			sm.hasPrefix = true
+			sm.prefixes[t.text[0]] = append(sm.prefixes[t.text[0]], i)
+			continue
+		}
+		sm.exactID[t.text] = i
+	}
+	if len(spec.explicitPhrases) > 0 {
+		sm.explicit = make([]phraseMatcher, len(spec.explicitPhrases))
+		for i, p := range spec.explicitPhrases {
+			for _, tok := range p {
+				sm.maxBytes = max(sm.maxBytes, len(tok))
+			}
+			sm.explicit[i] = newPhraseMatcher(p)
+		}
+	} else if len(spec.fallbackPhrase) >= 2 {
+		pm := newPhraseMatcher(spec.fallbackPhrase)
+		sm.fallback = &pm
+	}
+	return sm
+}
+
+func (sm *snippetMatcher) matchTerms(tok []byte, overflow bool, dst []int) []int {
+	dst = dst[:0]
+	if len(tok) == 0 {
+		return dst
+	}
+	if !overflow {
+		if id, ok := sm.exactID[string(tok)]; ok {
+			dst = append(dst, id)
+		}
+	}
+	if sm.hasPrefix {
+		for _, id := range sm.prefixes[tok[0]] {
+			pfx := sm.terms[id].text
+			if len(tok) >= len(pfx) && string(tok[:len(pfx)]) == pfx {
+				dst = append(dst, id)
+			}
+		}
+	}
+	return dst
+}
+
+type snippetHit struct {
+	termID    int
+	startRune int
+}
+
+type snippetWindow struct {
+	width        int
+	termCount    int
+	counts       []int
+	distinct     int
+	q            []snippetHit
+	head         int
+	bestDistinct int
+	bestStart    int
+	bestEnd      int
+}
+
+func newSnippetWindow(width, termCount int) snippetWindow {
+	return snippetWindow{
+		width:     width,
+		termCount: termCount,
+		counts:    make([]int, termCount),
+	}
+}
+
+func (sw *snippetWindow) add(matches []int, tokStart, tokEnd int) bool {
+	winEnd := min(tokEnd, tokStart+sw.width)
+	for sw.head < len(sw.q) && winEnd-sw.q[sw.head].startRune > sw.width {
+		lt := sw.q[sw.head].termID
+		sw.counts[lt]--
+		if sw.counts[lt] == 0 {
+			sw.distinct--
+		}
+		sw.head++
+	}
+	for _, id := range matches {
+		if sw.counts[id] == 0 {
+			sw.distinct++
+		}
+		sw.counts[id]++
+		sw.q = append(sw.q, snippetHit{termID: id, startRune: tokStart})
+	}
+	if sw.distinct > sw.bestDistinct {
+		sw.bestDistinct = sw.distinct
+		sw.bestStart = sw.q[sw.head].startRune
+		sw.bestEnd = tokEnd
+	}
+	if sw.head > 64 && sw.head*2 >= len(sw.q) {
+		n := copy(sw.q, sw.q[sw.head:])
+		sw.q = sw.q[:n]
+		sw.head = 0
+	}
+	return sw.bestDistinct == sw.termCount
+}
+
+func isASCIIAlnum(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z')
+}
+
+func centerSnippet(body string, spec snippetSpec, width int) string {
 	flat := strings.Join(strings.Fields(stripHeadingAttrSuffixes(body)), " ")
 	if flat == "" {
 		return ""
@@ -207,31 +443,209 @@ func centerSnippet(body string, needles []string, width int) string {
 	if len(runes) <= width {
 		return flat
 	}
-	folded := model.FoldASCII(flat)
-	bestByte := -1
-	for _, n := range needles {
-		if n == "" {
-			continue
-		}
-		if idx := strings.Index(folded, n); idx >= 0 {
-			if strings.Contains(n, " ") {
-				bestByte = idx
-				break
-			}
-			if bestByte < 0 || idx < bestByte {
-				bestByte = idx
-			}
-		}
-	}
-	if bestByte < 0 {
+	if len(spec.terms) == 0 && len(spec.explicitPhrases) == 0 {
 		return truncateRunes(flat, width)
 	}
-	bestRune := foldedByteToRuneIndex(runes, bestByte)
-	rStart := 0
-	if bestRune > width/3 {
-		rStart = min(bestRune-width/3, len(runes)-width)
+	bestStart, bestEnd, found, _, _ := findBestSnippetSpan(runes, spec, width)
+	if !found {
+		return truncateRunes(flat, width)
 	}
-	rEnd := min(rStart+width, len(runes))
+	return alignSnippetWindow(runes, bestStart, bestEnd, width)
+}
+
+func centerSnippetMatch(text string, spec snippetSpec, width int) (snippet string, phraseHit bool, distinct int) {
+	flat := strings.Join(strings.Fields(stripHeadingAttrSuffixes(text)), " ")
+	if flat == "" {
+		return "", false, 0
+	}
+	runes := []rune(flat)
+	if len(spec.terms) == 0 && len(spec.explicitPhrases) == 0 {
+		if len(runes) <= width {
+			return flat, false, 0
+		}
+		return truncateRunes(flat, width), false, 0
+	}
+	bestStart, bestEnd, found, phraseHit, distinct := findBestSnippetSpan(runes, spec, width)
+	if len(runes) <= width {
+		return flat, phraseHit, distinct
+	}
+	if !found {
+		return truncateRunes(flat, width), false, 0
+	}
+	return alignSnippetWindow(runes, bestStart, bestEnd, width), phraseHit, distinct
+}
+
+type snippetScanner struct {
+	sm         snippetMatcher
+	win        snippetWindow
+	buf        []byte
+	matches    []int
+	singleTerm bool
+	inTok      bool
+	overflow   bool
+	tokStart   int
+	tokEnd     int
+	tokIdx     int
+	bestStart  int
+	bestEnd    int
+	found      bool
+	phraseHit  bool
+	distinct   int
+	done       bool
+}
+
+func newSnippetScanner(spec snippetSpec, width int) snippetScanner {
+	sm := newSnippetMatcher(spec)
+	return snippetScanner{
+		sm:         sm,
+		win:        newSnippetWindow(width, len(spec.terms)),
+		buf:        make([]byte, 0, min(sm.maxBytes, 64)),
+		matches:    make([]int, 0, 4),
+		singleTerm: len(spec.terms) == 1 && len(sm.explicit) == 0,
+	}
+}
+
+func (sc *snippetScanner) appendWordRune(fr rune, runeIdx int) {
+	if !sc.inTok {
+		sc.inTok = true
+		sc.overflow = false
+		sc.tokStart = runeIdx
+		sc.buf = sc.buf[:0]
+	}
+	sc.tokEnd = runeIdx + 1
+	if sc.overflow {
+		return
+	}
+	if len(sc.buf)+utf8.RuneLen(fr) <= sc.sm.maxBytes {
+		sc.buf = utf8.AppendRune(sc.buf, fr)
+		return
+	}
+	sc.overflow = true
+}
+
+func (sc *snippetScanner) matchPhrases() bool {
+	for i := range sc.sm.explicit {
+		if pStart, ok := sc.sm.explicit[i].step(sc.buf, sc.overflow, sc.tokStart, sc.tokIdx); ok {
+			sc.bestStart, sc.bestEnd, sc.found, sc.done = pStart, sc.tokEnd, true, true
+			sc.phraseHit = true
+			sc.distinct = max(sc.win.bestDistinct, countDistinctTokens(sc.sm.explicit[i].toks))
+			return true
+		}
+	}
+	if sc.sm.fallback != nil {
+		if pStart, ok := sc.sm.fallback.step(sc.buf, sc.overflow, sc.tokStart, sc.tokIdx); ok {
+			sc.bestStart, sc.bestEnd, sc.found, sc.done = pStart, sc.tokEnd, true, true
+			sc.distinct = len(sc.sm.terms)
+			return true
+		}
+	}
+	return false
+}
+
+func (sc *snippetScanner) flush() {
+	if !sc.inTok {
+		return
+	}
+	sc.inTok = false
+	if sc.matchPhrases() {
+		sc.tokIdx++
+		return
+	}
+	sc.tokIdx++
+	sc.matches = sc.sm.matchTerms(sc.buf, sc.overflow, sc.matches)
+	if len(sc.matches) == 0 {
+		return
+	}
+	if sc.singleTerm {
+		sc.bestStart, sc.bestEnd, sc.found, sc.done = sc.tokStart, sc.tokEnd, true, true
+		sc.distinct = 1
+		return
+	}
+	if sc.win.add(sc.matches, sc.tokStart, sc.tokEnd) && len(sc.sm.explicit) == 0 {
+		sc.done = true
+	}
+}
+
+func (sc *snippetScanner) feedRune(r rune, i int) {
+	if r < 128 {
+		if isASCIIAlnum(r) {
+			if r >= 'A' && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			sc.appendWordRune(r, i)
+			return
+		}
+		sc.flush()
+		return
+	}
+	folded := model.FoldASCII(string(r))
+	if folded == "" {
+		if sc.inTok {
+			sc.tokEnd = i + 1
+		}
+		return
+	}
+	sc.feedFolded(folded, i)
+}
+
+func (sc *snippetScanner) feedFolded(folded string, runeIdx int) {
+	for _, fr := range folded {
+		if unicode.IsLetter(fr) || unicode.IsNumber(fr) {
+			sc.appendWordRune(fr, runeIdx)
+			continue
+		}
+		sc.flush()
+		if sc.done {
+			return
+		}
+	}
+}
+
+func findBestSnippetSpan(runes []rune, spec snippetSpec, width int) (bestStart, bestEnd int, found, phraseHit bool, distinct int) {
+	sc := newSnippetScanner(spec, width)
+	for i, r := range runes {
+		sc.feedRune(r, i)
+		if sc.done {
+			break
+		}
+	}
+	if !sc.done {
+		sc.flush()
+	}
+	if sc.found {
+		return sc.bestStart, sc.bestEnd, true, sc.phraseHit, sc.distinct
+	}
+	if sc.win.bestDistinct > 0 {
+		return sc.win.bestStart, sc.win.bestEnd, true, false, sc.win.bestDistinct
+	}
+	return 0, 0, false, false, 0
+}
+
+func alignSnippetWindow(runes []rune, bestStart, bestEnd, width int) string {
+	n := len(runes)
+	span := bestEnd - bestStart
+	rStart := bestStart
+	if span < width {
+		lead := min(width/3, (width-span)/2)
+		rStart = bestStart - lead
+	}
+	rStart = max(0, min(rStart, n-width))
+	rEnd := min(rStart+width, n)
+	for rStart < bestStart && rStart < rEnd && unicode.Is(unicode.Mn, runes[rStart]) {
+		rStart++
+	}
+	if rEnd < n && unicode.Is(unicode.Mn, runes[rEnd]) {
+		cut := rEnd
+		for cut > rStart && unicode.Is(unicode.Mn, runes[cut-1]) {
+			cut--
+		}
+		if cut > rStart {
+			cut--
+		}
+		if cut > rStart && cut >= bestEnd {
+			rEnd = cut
+		}
+	}
 	return string(runes[rStart:rEnd])
 }
 

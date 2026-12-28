@@ -42,7 +42,7 @@ If an ingested record should stay removed on future syncs, list its ID (one per 
 
 Upgrade the CLI with `brew upgrade fmind/tap/bf` (or install the latest package/archive from [GitHub Releases](https://github.com/fmind/brain-framework/releases)).
 
-Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v42 -> v43`, bump `bf.yaml` to `version: 26`, rebuild caches cleanly to SQLite v8 via `bf build`, and optionally adopt `groups.<name>.extends`, loop-level `active_hours`/`debounce`, partial `ingest:` overrides (plus `allow_empty`, `rolling`, `max_drop_ratio`), `views.<name>.source_filters`, `eval.schema.json`, and `bf status --min-failures`/`--failure-grace`.
+Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v43 -> v44`, the deprecated Go SDK packages (`safeio/` and `loopstate/`) are removed because `bf` is a pure CLI; `bf.yaml` stays on `version: 26` and new native commands (`bf doctor`, `bf state seen`, `bf state decide`, `bf state cooldown`) are available. For `v42 -> v43`, bump `bf.yaml` to `version: 26`, rebuild caches cleanly to SQLite v8 via `bf build`, and optionally adopt `groups.<name>.extends`, loop-level `active_hours`/`debounce`, partial `ingest:` overrides (plus `allow_empty`, `rolling`, `max_drop_ratio`), `views.<name>.source_filters`, `eval.schema.json`, and `bf status --min-failures`/`--failure-grace`.
 
 ## 4. Maintenance runbook
 

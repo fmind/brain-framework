@@ -44,6 +44,41 @@
           "steps": [
             {
               "status": "passed",
+              "title": "Healthy brain passes bf doctor --json"
+            },
+            {
+              "status": "passed",
+              "title": "Orphan warning passes default doctor and fails --strict"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CLI-DOCTOR",
+      "id_explicit": true,
+      "qualname": "TestClaimCLIDoctor",
+      "section": null,
+      "source": {
+        "path": "claim_cli_test.go"
+      },
+      "status": "implemented",
+      "summary": "bf doctor aggregates loop attention, config/note/memory checks, orphan artifacts, and optional eval/baseline results into one JSON envelope and exits 1 on errors (or warnings with --strict).",
+      "tags": [
+        "cli",
+        "health"
+      ],
+      "title": "bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
               "title": "Verify plain text default and compact --json envelope on bf status"
             },
             {
@@ -84,10 +119,10 @@
   ],
   "counts": {
     "broken": 0,
-    "implemented": 2,
+    "implemented": 3,
     "skipped": 0,
     "todo": 0,
-    "total": 2
+    "total": 3
   },
   "description": "Plain text default output, global --json structured envelopes, command-scoped --jsonl and --raw, flag interleaving, color precedence, shell completion, and removed v40 commands.",
   "schema_version": 1,

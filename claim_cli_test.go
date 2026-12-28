@@ -111,3 +111,36 @@ func TestClaimCLIColorControl(t *testing.T) {
 		})
 	})
 }
+
+func TestClaimCLIDoctor(t *testing.T) {
+	t.Parallel()
+	modCLI.Test(t, claims.Spec{
+		ID:          "CLI-DOCTOR",
+		Title:       "bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only",
+		Description: "bf doctor aggregates loop attention, config/note/memory checks, orphan artifacts, and optional eval/baseline results into one JSON envelope and exits 1 on errors (or warnings with --strict).",
+		Tags:        []string{"cli", "health"},
+	}, func(c *claims.C) {
+		dir := newClaimBrain(c)
+
+		c.Step("Healthy brain passes bf doctor --json", func() {
+			res := runBF(c, "", "", nil, "doctor", "--brain", dir, "--json")
+			doc := mustJSON(c, res.stdout)
+			ok, _ := doc["ok"].(bool)
+			if res.code != 0 || !ok || doc["error_count"] != float64(0) {
+				c.Fatalf("expected healthy doctor: code=%d doc=%+v err=%q", res.code, doc, res.stderr)
+			}
+		})
+
+		c.Step("Orphan warning passes default doctor and fails --strict", func() {
+			writeBrainFile(c, dir, ".bf/state/loops/orphan.json", "{}\n", 0o600)
+			rDef := runBF(c, "", "", nil, "doctor", "--brain", dir, "--json")
+			if rDef.code != 0 {
+				c.Fatalf("default doctor should pass on warning: code=%d out=%q err=%q", rDef.code, rDef.stdout, rDef.stderr)
+			}
+			rStrict := runBF(c, "", "", nil, "doctor", "--brain", dir, "--strict")
+			if rStrict.code != 1 || !strings.Contains(rStrict.stdout, "doctor failed:") {
+				c.Fatalf("strict doctor should fail on warning: code=%d out=%q err=%q", rStrict.code, rStrict.stdout, rStrict.stderr)
+			}
+		})
+	})
+}

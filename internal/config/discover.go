@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 // Discovery holds the resolved brain root path and whether cwd is inside it.
@@ -144,7 +144,7 @@ func isWithin(path, base string) bool {
 }
 
 // ResolveView validates an active --view / BF_VIEW selection against cfg.
-// Refuses conflicting --view overrides of BF_VIEW and refuses live views with exclude_attrs.
+// Refuses conflicting --view overrides of BF_VIEW and refuses live views with exclude_attrs or source_filters.
 func ResolveView(cfg *Config, flagView, envView string) (*ViewSpec, error) {
 	flagView = strings.TrimSpace(flagView)
 	envView = strings.TrimSpace(envView)
@@ -162,8 +162,8 @@ func ResolveView(cfg *Config, flagView, envView string) (*ViewSpec, error) {
 	if !ok {
 		return nil, model.NewUsageError(fmt.Sprintf("unknown view %q", name))
 	}
-	if len(spec.ExcludeAttrs) > 0 {
-		return nil, model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs and cannot be used live; run bf view export %s <DEST>", name, name))
+	if spec.RequiresExport() {
+		return nil, model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs or source_filters and cannot be used live; run bf view export %s <DEST>", name, name))
 	}
 	return &spec, nil
 }

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/index"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/index"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
 )
 
 func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
@@ -241,7 +241,8 @@ sources:
 		{"single-diacritic-folded", "reseau", []string{"mail:m1"}, 11},
 		{"phrase-exact", `"alpha beta"`, []string{"bulk2:b2"}, 1},
 		{"prefix-multi-bucket", "arch*", []string{"bulk3:b3", "mail:m1"}, 11},
-		{"multi-clause-miss", "reseau alpha", nil, 0},
+		{"multi-clause-or-fallback", "reseau alpha", []string{"mail:m1", "bulk3:b3", "bulk2:b2"}, 11},
+		{"multi-clause-full-miss", "zzmissing1 zzmissing2", nil, 0},
 		{"word-boundary-no-false-positive", "arc", nil, 0},
 	}
 	for _, tc := range cases {

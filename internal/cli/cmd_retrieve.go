@@ -8,13 +8,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/model"
-	"github.com/fmind/brain-framework/v43/internal/records"
-	"github.com/fmind/brain-framework/v43/internal/render"
-	"github.com/fmind/brain-framework/v43/internal/retrieve"
-	"github.com/fmind/brain-framework/v43/internal/tui"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v44/internal/render"
+	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v44/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {
@@ -309,6 +309,76 @@ func (e *runtimeEnv) cmdCheck() *cli.Command {
 				err = e.writeJSON(res)
 			} else {
 				err = e.writeText(render.FormatCheck(res, e.colorProfile(cmd)))
+			}
+			if err != nil {
+				return err
+			}
+			if !res.OK {
+				return exitCodeError{code: model.ExitFail}
+			}
+			return nil
+		},
+	}
+}
+
+func (e *runtimeEnv) cmdDoctor() *cli.Command {
+	return &cli.Command{
+		Name:     "doctor",
+		Category: "Retrieval",
+		Usage:    "Run unified read-only health audit across loops, checks, orphans, and optional evals",
+		Flags: []cli.Flag{
+			&cli.IntFlag{Name: "min-failures", Value: 1, Usage: "ignore failed cycle loops below N consecutive failures"},
+			&cli.StringFlag{Name: "failure-grace", Usage: "ignore failed cycle loops that succeeded within duration (e.g. 48h)"},
+			&cli.BoolFlag{Name: "strict", Usage: "fail on warnings as well as errors"},
+			&cli.BoolFlag{Name: "citations", Usage: "verify inline record citations"},
+			&cli.IntFlag{Name: "max-section-lines", Usage: "warn when sections exceed N lines"},
+			&cli.IntFlag{Name: "max-section-bytes", Usage: "warn when sections exceed N bytes"},
+			&cli.BoolFlag{Name: "eval", Usage: "include retrieval evals in the doctor run"},
+			&cli.StringFlag{Name: "eval-file", Value: retrieve.DefaultEvalFile, Usage: "brain-relative YAML 1.2 eval cases file"},
+			&cli.StringFlag{Name: "baseline", Usage: "compare eval results against baseline JSON file"},
+			&cli.BoolFlag{Name: "allow-missing-memories", Usage: "skip eval cases whose memory file is absent"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() > 0 {
+				return model.NewUsageError("bf doctor does not accept positional arguments")
+			}
+			minFails := cmd.Int("min-failures")
+			if minFails < 1 {
+				return model.NewUsageError("--min-failures must be >= 1")
+			}
+			var failGrace time.Duration
+			if raw := strings.TrimSpace(cmd.String("failure-grace")); raw != "" {
+				d, derr := model.ParseDuration(raw, "--failure-grace", true)
+				if derr != nil {
+					return model.NewUsageError(derr.Error())
+				}
+				failGrace = d
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := retrieve.Doctor(ctx, store, cfg, retrieve.DoctorOptions{
+				MinFailures:          minFails,
+				FailureGrace:         failGrace,
+				Strict:               cmd.Bool("strict"),
+				Citations:            cmd.Bool("citations"),
+				MaxSectionLines:      cmd.Int("max-section-lines"),
+				MaxSectionBytes:      cmd.Int("max-section-bytes"),
+				RunEval:              cmd.Bool("eval"),
+				EvalFile:             cmd.String("eval-file"),
+				BaselinePath:         cmd.String("baseline"),
+				AllowMissingMemories: cmd.Bool("allow-missing-memories"),
+				Version:              e.version,
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				err = e.writeJSON(res)
+			} else {
+				err = e.writeText(render.FormatDoctor(res, e.colorProfile(cmd)))
 			}
 			if err != nil {
 				return err

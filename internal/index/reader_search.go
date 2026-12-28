@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 // ParseQueryClauses tokenizes user search text into phrases, prefixes, and terms.
@@ -98,14 +98,7 @@ func buildFTSQueryOp(clauses []QueryClause, op string) string {
 	return strings.Join(parts, op)
 }
 
-// Search executes a structured or FTS5 BM25 query and hydrates hits via pread.
-func (r *Reader) Search(ctx context.Context, filter SearchFilter) ([]SearchHit, int, error) {
-	if !r.Available() {
-		return nil, 0, ErrStale
-	}
-	ftsExpr := BuildFTSQuery(filter.Clauses)
-	where, args := buildWhereSQL(filter)
-
+func searchSQL(ftsExpr, where string, limit int) string {
 	var selectSQL string
 	if ftsExpr != "" {
 		selectSQL = "WITH matched AS (" +
@@ -114,20 +107,87 @@ func (r *Reader) Search(ctx context.Context, filter SearchFilter) ([]SearchHit, 
 			"FROM fts JOIN records r ON r.rowid = fts.rowid WHERE fts MATCH ? " + where +
 			") SELECT rec_id, ref, source, kind, file_offset, byte_len, score, COUNT(*) OVER() AS total_count " +
 			"FROM matched ORDER BY score ASC, sort_ts DESC, ref ASC"
-		args = append([]any{ftsExpr}, args...)
 	} else {
 		selectSQL = "SELECT r.rowid, r.ref, r.source, r.kind, r.file_offset, r.byte_len, 0.0 AS score, " +
 			"COUNT(*) OVER() AS total_count " +
 			"FROM records r WHERE 1=1 " + where +
 			" ORDER BY CASE WHEN r.kind = 'note' THEN 0 ELSE 1 END, r.sort_ts DESC, r.ref ASC"
 	}
-
-	if filter.Limit > 0 {
-		selectSQL += fmt.Sprintf(" LIMIT %d", filter.Limit)
+	if limit > 0 {
+		selectSQL += fmt.Sprintf(" LIMIT %d", limit)
 	}
-	rawRows, err := r.queryRawRows(ctx, selectSQL, args)
+	return selectSQL
+}
+
+func uniqueClauseExprs(clauses []QueryClause) []string {
+	seen := make(map[string]bool, len(clauses))
+	out := make([]string, 0, len(clauses))
+	for _, c := range clauses {
+		expr := buildFTSQueryOp([]QueryClause{c}, " AND ")
+		key := strings.ToLower(expr)
+		if expr == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, expr)
+	}
+	return out
+}
+
+func buildORSearchQuery(clauses []QueryClause, orExpr, where string, whereArgs []any, limit int) (string, []any) {
+	clauseExprs := uniqueClauseExprs(clauses)
+	if len(clauseExprs) <= 1 {
+		return searchSQL(orExpr, where, limit), append([]any{orExpr}, whereArgs...)
+	}
+	sub := make([]string, len(clauseExprs))
+	args := make([]any, 0, 1+len(whereArgs)+len(clauseExprs))
+	args = append(args, orExpr)
+	args = append(args, whereArgs...)
+	for i, expr := range clauseExprs {
+		sub[i] = "SELECT rowid FROM fts WHERE fts MATCH ?"
+		args = append(args, expr)
+	}
+	selectSQL := "WITH matched AS (" +
+		"SELECT r.rowid AS rec_id, r.ref, r.source, r.kind, r.file_offset, r.byte_len, r.sort_ts, " +
+		"(bm25(fts, 10.0, 5.0, 3.0, 4.0, 2.0, 1.0) * CASE WHEN r.kind = 'note' THEN 2.5 ELSE 1.0 END) AS score " +
+		"FROM fts JOIN records r ON r.rowid = fts.rowid WHERE fts MATCH ? " + where +
+		"), clause_hits AS (" +
+		"SELECT rowid AS rec_id, COUNT(*) AS hits FROM (" + strings.Join(sub, " UNION ALL ") + ") GROUP BY rowid" +
+		") SELECT m.rec_id, m.ref, m.source, m.kind, m.file_offset, m.byte_len, m.score, COUNT(*) OVER() AS total_count " +
+		"FROM matched m JOIN clause_hits ch ON ch.rec_id = m.rec_id " +
+		"ORDER BY ch.hits DESC, m.score ASC, m.sort_ts DESC, m.ref ASC"
+	if limit > 0 {
+		selectSQL += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	return selectSQL, args
+}
+
+// Search executes a structured or FTS5 BM25 query and hydrates hits via pread.
+func (r *Reader) Search(ctx context.Context, filter SearchFilter) ([]SearchHit, int, error) {
+	if !r.Available() {
+		return nil, 0, ErrStale
+	}
+	ftsExpr := BuildFTSQuery(filter.Clauses)
+	where, whereArgs := buildWhereSQL(filter)
+	args := whereArgs
+	if ftsExpr != "" {
+		args = append([]any{ftsExpr}, whereArgs...)
+	}
+
+	rawRows, err := r.queryRawRows(ctx, searchSQL(ftsExpr, where, filter.Limit), args)
 	if err != nil {
 		return nil, 0, err
+	}
+	// When a strict AND query returns zero hits across multiple clauses, fall back
+	// to OR ranked by distinct matching clauses first, then BM25 score.
+	if len(rawRows) == 0 && len(filter.Clauses) > 1 {
+		if orExpr := buildFTSQueryOp(filter.Clauses, " OR "); orExpr != "" && orExpr != ftsExpr {
+			orSQL, orArgs := buildORSearchQuery(filter.Clauses, orExpr, where, whereArgs, filter.Limit)
+			rawRows, err = r.queryRawRows(ctx, orSQL, orArgs)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
 	}
 	total := 0
 	if len(rawRows) > 0 {

@@ -11,15 +11,25 @@ import (
 	"sync/atomic"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v43/internal/config"
-	"github.com/fmind/brain-framework/v43/internal/fsx"
-	"github.com/fmind/brain-framework/v43/internal/index"
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v44/internal/index"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 type scoredHit struct {
-	item   QueryItem
-	sortTS string
+	item           QueryItem
+	sortTS         string
+	matchedClauses int
+	rec            *model.Record
+}
+
+type bucketWorkerResult struct {
+	exact        []scoredHit
+	partial      []scoredHit
+	exactCount   int
+	partialCount int
+	err          error
 }
 
 type scanClause struct {
@@ -32,15 +42,27 @@ func compileScanClauses(clauses []index.QueryClause) []scanClause {
 	if len(clauses) == 0 {
 		return nil
 	}
+	seen := make(map[string]bool, len(clauses))
 	out := make([]scanClause, 0, len(clauses))
 	for _, c := range clauses {
 		toks := tokenizeFolded(c.Text)
 		if len(toks) == 0 {
 			continue
 		}
+		joined := strings.Join(toks, " ")
+		key := joined
+		if c.Phrase || len(toks) > 1 {
+			key = "P:" + key
+		} else if c.Prefix {
+			key = "X:" + key
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		needle := ""
 		if c.Phrase || len(toks) > 1 {
-			needle = " " + strings.Join(toks, " ") + " "
+			needle = " " + joined + " "
 		}
 		out = append(out, scanClause{
 			clause:       c,
@@ -74,38 +96,102 @@ func scanFallback(store *fsx.Store, cfg *config.Config, f index.SearchFilter, vi
 		return []QueryItem{}, 0, nil
 	}
 	compiled := compileScanClauses(f.Clauses)
+	spec := buildSnippetSpec(f.Clauses)
 	var scanned atomic.Int64
-	var matches []scoredHit
+	var hasExact atomic.Bool
+	var res bucketWorkerResult
 	if len(eligible) == 1 {
-		if err := scanOneBucket(store, eligible[0], f, compiled, view, allowedFromTargets, &matches, &scanned); err != nil {
+		if err := scanOneBucket(store, eligible[0], f, compiled, spec, view, allowedFromTargets, &res, &hasExact, &scanned); err != nil {
 			return nil, 0, err
 		}
 	} else {
-		matches, err = scanBucketsParallel(store, eligible, f, compiled, view, allowedFromTargets, &scanned)
+		res, err = scanBucketsParallel(store, eligible, f, compiled, spec, view, allowedFromTargets, &hasExact, &scanned)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-	slices.SortFunc(matches, func(a, b scoredHit) int {
-		switch {
-		case lessScoredHit(a, b, len(f.Clauses) > 0):
-			return -1
-		case lessScoredHit(b, a, len(f.Clauses) > 0):
-			return 1
-		default:
-			return 0
-		}
-	})
-	total := len(matches)
-	limit := total
+	matches := res.exact
+	total := res.exactCount
+	relaxOR := false
+	if total == 0 && res.partialCount > 0 {
+		matches = res.partial
+		total = res.partialCount
+		relaxOR = true
+	}
+	sortScoredHits(matches, relaxOR, len(f.Clauses) > 0)
+	limit := len(matches)
 	if f.Limit > 0 && f.Limit < limit {
 		limit = f.Limit
 	}
 	items := make([]QueryItem, limit)
 	for i := range limit {
+		if matches[i].rec != nil {
+			finalizeHitItem(&matches[i].item, *matches[i].rec, f.Clauses, spec)
+			matches[i].rec = nil
+		}
 		items[i] = matches[i].item
 	}
 	return items, total, nil
+}
+
+func sortScoredHits(matches []scoredHit, relaxOR, hasClauses bool) {
+	slices.SortFunc(matches, func(a, b scoredHit) int {
+		if relaxOR && a.matchedClauses != b.matchedClauses {
+			if a.matchedClauses > b.matchedClauses {
+				return -1
+			}
+			return 1
+		}
+		switch {
+		case lessScoredHit(a, b, hasClauses):
+			return -1
+		case lessScoredHit(b, a, hasClauses):
+			return 1
+		default:
+			return 0
+		}
+	})
+}
+
+func pruneScoredHits(hits *[]scoredHit, limit int, relaxOR, hasClauses bool) {
+	if limit <= 0 || limit > math.MaxInt/2 || len(*hits) < max(2*limit, 64) {
+		return
+	}
+	sortScoredHits(*hits, relaxOR, hasClauses)
+	clear((*hits)[limit:])
+	*hits = (*hits)[:limit]
+}
+
+func minimalSnippetRecord(rec model.Record) *model.Record {
+	return &model.Record{
+		Kind:        rec.Kind,
+		Ref:         rec.Ref,
+		Title:       rec.Title,
+		Description: rec.Description,
+		Text:        rec.Text,
+		Headings:    rec.Headings,
+		Tasks:       rec.Tasks,
+	}
+}
+
+func finalizeHitItem(item *QueryItem, rec model.Record, clauses []index.QueryClause, spec snippetSpec) {
+	if len(clauses) == 0 {
+		return
+	}
+	if rec.Kind == "note" {
+		anchor, secBytes, extra := scanNoteSections(rec, clauses)
+		item.Anchor = anchor
+		item.SectionBytes = secBytes
+		if anchor != "" && len(extra) > 0 {
+			item.Anchors = append([]string{anchor}, extra...)
+		} else {
+			item.Anchors = nil
+		}
+		if anchor == "" {
+			item.SectionBytes = 0
+		}
+	}
+	item.Snippet = buildScanSnippetWithSpec(rec, spec, 240)
 }
 
 func scanBucketsParallel(
@@ -113,44 +199,76 @@ func scanBucketsParallel(
 	eligible []index.SourceStat,
 	f index.SearchFilter,
 	compiled []scanClause,
+	spec snippetSpec,
 	view *config.ViewSpec,
 	allowedFromTargets map[string]bool,
+	hasExact *atomic.Bool,
 	scanned *atomic.Int64,
-) ([]scoredHit, error) {
-	bucketMatches := make([][]scoredHit, len(eligible))
-	bucketErrs := make([]error, len(eligible))
+) (bucketWorkerResult, error) {
 	jobs := make(chan int, len(eligible))
 	for i := range eligible {
 		jobs <- i
 	}
 	close(jobs)
 	workers := min(max(1, runtime.GOMAXPROCS(0)), 8, len(eligible))
+	results := make([]bucketWorkerResult, workers)
 	var wg sync.WaitGroup
-	for range workers {
+	for w := range workers {
 		wg.Go(func() {
+			var res bucketWorkerResult
 			for idx := range jobs {
-				var local []scoredHit
-				bucketErrs[idx] = scanOneBucket(store, eligible[idx], f, compiled, view, allowedFromTargets, &local, scanned)
-				bucketMatches[idx] = local
+				if err := scanOneBucket(store, eligible[idx], f, compiled, spec, view, allowedFromTargets, &res, hasExact, scanned); err != nil {
+					res.err = err
+					break
+				}
+				if hasExact.Load() && len(res.partial) > 0 {
+					clear(res.partial)
+					res.partial = nil
+				}
 			}
+			results[w] = res
 		})
 	}
 	wg.Wait()
-	totalHits := 0
-	for i, err := range bucketErrs {
-		if err != nil {
-			return nil, err
+	var merged bucketWorkerResult
+	exactLen := 0
+	partialLen := 0
+	for _, r := range results {
+		if r.err != nil {
+			return bucketWorkerResult{}, r.err
 		}
-		totalHits += len(bucketMatches[i])
+		merged.exactCount += r.exactCount
+		merged.partialCount += r.partialCount
+		exactLen += len(r.exact)
+		partialLen += len(r.partial)
 	}
-	matches := make([]scoredHit, 0, totalHits)
-	for _, local := range bucketMatches {
-		matches = append(matches, local...)
+	if merged.exactCount > 0 {
+		merged.exact = make([]scoredHit, 0, exactLen)
+		for _, r := range results {
+			merged.exact = append(merged.exact, r.exact...)
+		}
+		merged.partialCount = 0
+		return merged, nil
 	}
-	return matches, nil
+	merged.partial = make([]scoredHit, 0, partialLen)
+	for _, r := range results {
+		merged.partial = append(merged.partial, r.partial...)
+	}
+	return merged, nil
 }
 
-func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, compiled []scanClause, view *config.ViewSpec, allowedFromTargets map[string]bool, matches *[]scoredHit, scanned *atomic.Int64) error {
+func scanOneBucket(
+	store *fsx.Store,
+	b index.SourceStat,
+	f index.SearchFilter,
+	compiled []scanClause,
+	spec snippetSpec,
+	view *config.ViewSpec,
+	allowedFromTargets map[string]bool,
+	res *bucketWorkerResult,
+	hasExact *atomic.Bool,
+	scanned *atomic.Int64,
+) error {
 	file, _, err := fsx.OpenRegularNoFollow(store.Root(), b.Rel, true)
 	if err != nil {
 		if fsx.IsNotExist(err) {
@@ -159,6 +277,9 @@ func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, c
 		return err
 	}
 	defer func() { _ = file.Close() }()
+	multiClause := len(compiled) > 1
+	hasClauses := len(f.Clauses) > 0
+	deferFinalize := f.Limit > 0
 	return fsx.ScanJSONLLines(file, model.MaxFile, func(_ int64, line []byte) error {
 		if scanned.Add(1) > model.MaxTotalFiles {
 			return model.NewRuntimeError("too_many_records", "scan exceeded 1,000,000 records", nil)
@@ -171,21 +292,34 @@ func scanOneBucket(store *fsx.Store, b index.SourceStat, f index.SearchFilter, c
 		if err := json.Unmarshal(trimmed, &rec); err != nil {
 			return nil //nolint:nilerr // tolerate isolated bad lines during fallback scan
 		}
-		score, ok := matchRecordScan(rec, f, compiled, view, allowedFromTargets)
+		matchedClauses, score, ok := matchRecordScan(rec, f, compiled, view, allowedFromTargets)
 		if !ok {
 			return nil
 		}
-		var anchor string
-		var secBytes int
-		var extra []string
-		if len(f.Clauses) > 0 && rec.Kind == "note" {
-			anchor, secBytes, extra = scanNoteSections(rec, f.Clauses)
+		isPartial := multiClause && matchedClauses < len(compiled)
+		if isPartial && hasExact.Load() {
+			return nil
 		}
-		item := recordToQueryItem(rec, score, anchor, secBytes, extra)
-		if len(f.Clauses) > 0 {
-			item.Snippet = buildScanSnippet(rec, f.Clauses, 240)
+		item := recordToQueryItem(rec, score, "", 0, nil)
+		var deferred *model.Record
+		if deferFinalize && hasClauses {
+			deferred = minimalSnippetRecord(rec)
+		} else if hasClauses {
+			finalizeHitItem(&item, rec, f.Clauses, spec)
 		}
-		*matches = append(*matches, scoredHit{item: item, sortTS: model.TSKey(rec.EffectiveTS(), false)})
+		hit := scoredHit{item: item, sortTS: model.TSKey(rec.EffectiveTS(), false), matchedClauses: matchedClauses, rec: deferred}
+		if isPartial {
+			res.partialCount++
+			res.partial = append(res.partial, hit)
+			pruneScoredHits(&res.partial, f.Limit, true, hasClauses)
+			return nil
+		}
+		if multiClause {
+			hasExact.Store(true)
+		}
+		res.exactCount++
+		res.exact = append(res.exact, hit)
+		pruneScoredHits(&res.exact, f.Limit, false, hasClauses)
 		return nil
 	})
 }
@@ -222,43 +356,51 @@ func bucketEligible(b index.SourceStat, f index.SearchFilter) bool {
 	return slices.Contains(f.Sources, b.Source)
 }
 
-func matchRecordScan(rec model.Record, f index.SearchFilter, compiled []scanClause, view *config.ViewSpec, allowedFromTargets map[string]bool) (float64, bool) {
+func matchRecordScan(rec model.Record, f index.SearchFilter, compiled []scanClause, view *config.ViewSpec, allowedFromTargets map[string]bool) (matchedClauses int, score float64, ok bool) {
+	if !matchesRecordFilters(rec, f, view, allowedFromTargets) {
+		return 0, 0, false
+	}
+	if len(compiled) == 0 {
+		return 0, 0, true
+	}
+	matchedClauses, score = scoreRecordScan(rec, compiled)
+	if matchedClauses == 0 {
+		return 0, 0, false
+	}
+	return matchedClauses, score, true
+}
+
+func matchesRecordFilters(rec model.Record, f index.SearchFilter, view *config.ViewSpec, allowedFromTargets map[string]bool) bool {
 	if view != nil && !view.AllowsRecord(rec) {
-		return 0, false
+		return false
 	}
 	if f.Kind != "" && rec.Kind != f.Kind {
-		return 0, false
+		return false
 	}
 	if slices.Contains(f.ExcludeSources, rec.Source) {
-		return 0, false
+		return false
 	}
 	if !matchesScopeScan(rec.Ref, rec.Source, rec.Kind, f) {
-		return 0, false
+		return false
 	}
 	if f.Type != "" && rec.Type != f.Type {
-		return 0, false
+		return false
 	}
 	if f.Status != "" {
 		if rec.Status != f.Status {
-			return 0, false
+			return false
 		}
 	} else if f.ExcludeClosedActions && rec.Kind == "note" && rec.Source == "actions" && (rec.Status == "done" || rec.Status == "cancelled") {
-		return 0, false
+		return false
 	}
 	if f.Tag != "" && !slices.Contains(rec.Tags, f.Tag) {
-		return 0, false
+		return false
 	}
 	sortTS := model.TSKey(rec.EffectiveTS(), false)
 	if (f.SinceKey != "" && (sortTS == "" || sortTS < f.SinceKey)) || (f.UntilKey != "" && (sortTS == "" || sortTS > f.UntilKey)) {
-		return 0, false
+		return false
 	}
-	if !matchesLinksScan(rec, f.LinksTo, allowedFromTargets) {
-		return 0, false
-	}
-	if len(f.Clauses) == 0 {
-		return 0, true
-	}
-	return scoreRecordScan(rec, compiled)
+	return matchesLinksScan(rec, f.LinksTo, allowedFromTargets)
 }
 
 func loadOutgoingTargetsScan(store *fsx.Store, buckets []index.SourceStat, linksFrom []string, view *config.ViewSpec) map[string]bool {
@@ -422,9 +564,9 @@ func buildScanFields(rec model.Record) [6]string {
 	return raw
 }
 
-func scoreRecordScan(rec model.Record, clauses []scanClause) (float64, bool) {
+func scoreRecordScan(rec model.Record, clauses []scanClause) (matchedClauses int, score float64) {
 	if len(clauses) == 0 {
-		return 0, true
+		return 0, 0
 	}
 	raw := buildScanFields(rec)
 	weights := [6]float64{10.0, 5.0, 3.0, 4.0, 2.0, 1.0}
@@ -456,13 +598,16 @@ func scoreRecordScan(rec model.Record, clauses []scanClause) (float64, bool) {
 				matched = true
 			}
 		}
-		if !matched {
-			return 0, false
+		if matched {
+			matchedClauses++
+			total += clauseScore
 		}
-		total += clauseScore
+	}
+	if matchedClauses == 0 {
+		return 0, 0
 	}
 	if rec.Kind == "note" {
 		total *= index.NoteBoost
 	}
-	return math.Round(total*10000) / 10000, true
+	return matchedClauses, math.Round(total*10000) / 10000
 }

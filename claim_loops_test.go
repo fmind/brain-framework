@@ -97,5 +97,29 @@ loops:
 				c.Fatalf("expected run --due to dispatch event loop: code=%d doc=%+v err=%q", res.code, doc, res.stderr)
 			}
 		})
+
+		c.Step("Verify bf state seen, decide, and cooldown subcommands", func() {
+			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--add", "item:1", "--hash", "abc"); r.code != 0 {
+				c.Fatalf("state seen --add failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--check", "item:1", "--hash", "abc"); r.code != 0 {
+				c.Fatalf("state seen --check hit failed: %s %s", r.stdout, r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--check", "missing"); r.code != 1 {
+				c.Fatalf("state seen --check miss should exit 1, got %d", r.code)
+			}
+			if r := runBF(c, "", "", nil, "state", "decide", "on-ev", "--brain", dir, "--action", "ignore", "--key", "alert:1", "--ref", "item:1"); r.code != 0 {
+				c.Fatalf("state decide --action failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "state", "decide", "on-ev", "--brain", dir, "--check", "item:1"); r.code != 0 {
+				c.Fatalf("state decide --check ref hit failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "state", "cooldown", "on-ev", "--brain", dir, "--set", "cd:1"); r.code != 0 {
+				c.Fatalf("state cooldown --set failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "state", "cooldown", "on-ev", "--brain", dir, "--check", "cd:1", "--window", "1h"); r.code != 0 {
+				c.Fatalf("state cooldown --check active failed: %s", r.stderr)
+			}
+		})
 	})
 }

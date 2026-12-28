@@ -2,12 +2,16 @@ package model
 
 import (
 	"cmp"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 )
 
-const pemMaxBytes = 16384
+const (
+	pemMaxBytes   = 16384
+	maxTokenCount = 9_999_999_999
+)
 
 var (
 	pemBegRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}(?:PRIVATE KEY|PRIVATE KEY BLOCK)-----`)
@@ -20,7 +24,15 @@ var (
 		`(?i)(?:\bbearer\s+[A-Za-z0-9._~+/=-]{8,}` +
 			`|\b(?:proxy[_-]?)?authorization\\?["']?\s*[:=]\s*\\?["']?[A-Za-z0-9._-]+\s+[A-Za-z0-9._~+/=,-]{8,}\\?["']?` +
 			`|\b(?:set-)?cookie\\?["']?\s*[:=]\s*\\?["']?[^\r\n"']{6,}\\?["']?)` +
-			`|(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|ya29\.|sk-|sk_live_|sk_test_|rk_live_|whsec_|xox[baprs]-|npm_|pypi-|hf_)[A-Za-z0-9._-]{8,}` +
+			`|(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|ya29\.|sk-|sk_live_|sk_test_|rk_live_|whsec_|xoxe\.(?:xox[bp]|xapp)-|xox[baprs]-|npm_|pypi-|hf_)[A-Za-z0-9._-]{8,}` +
+			`|\b(?:xoxe|xapp|xwfp)-(?:\d+-[A-Za-z0-9._-]{8,}|[A-Za-z0-9._-]{16,})` +
+			`|\bxai-[A-Za-z0-9]{24,}\b` +
+			`|\bgsk_[A-Za-z0-9]{24,}\b` +
+			`|\bpplx-[A-Za-z0-9]{24,}\b` +
+			`|\bdop_v1_[a-f0-9]{32,}\b` +
+			`|\br8_[A-Za-z0-9]{32,}\b` +
+			`|\bSG\.[A-Za-z0-9_-]{20,24}\.[A-Za-z0-9_-]{40,48}\b` +
+			`|\bdapi[a-fA-F0-9]{32}(?:-\d)?\b` +
 			`|(?:AGE-SECRET-KEY-1[A-Z0-9]{50,}|age-secret-key-1[a-z0-9]{50,})` +
 			`|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`,
 	)
@@ -32,6 +44,13 @@ var (
 	kvKeyRe = regexp.MustCompile(
 		`(?i)(?:password|passwd|passphrase|secret|private[_-]?key|api[_-]?key|access[_-]?key|credential|authorization|cookie|token|jwt)`,
 	)
+
+	strongSecretKeyRe = regexp.MustCompile(
+		`(?i)(?:password|passwd|passphrase|secret|private[_-]?key|api[_-]?key|access[_-]?key|credential|authorization|cookie|jwt)`,
+	)
+	exemptTokenCountKeyRe    = regexp.MustCompile(`(?i)(?:^|[_-])token_?count$`)
+	exemptTokensDetailsKeyRe = regexp.MustCompile(`(?i)(?:^|[_-])tokens_details$`)
+	boundedCountRe           = regexp.MustCompile(`^[0-9]{1,10}$`)
 )
 
 // PemAction classifies a streamed stderr line under PEM block suppression.
@@ -174,8 +193,80 @@ func (r *Redactor) Redact(text string) string {
 	out = redactPEMInline(out)
 	out = urlCredRe.ReplaceAllString(out, "${1}[REDACTED]@")
 	out = secretTokenRe.ReplaceAllString(out, "[REDACTED]")
-	out = kvAssignRe.ReplaceAllString(out, "${1}[REDACTED]")
+	out = redactKVAssign(out)
 	return out
+}
+
+func isExemptTokenCountKey(key string) bool {
+	return !strongSecretKeyRe.MatchString(key) && exemptTokenCountKeyRe.MatchString(key)
+}
+
+func isExemptTokensDetailsKey(key string) bool {
+	return !strongSecretKeyRe.MatchString(key) && exemptTokensDetailsKeyRe.MatchString(key)
+}
+
+func isBoundedCountInt(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n >= 0 && int64(n) <= maxTokenCount
+	case int8:
+		return n >= 0
+	case int16:
+		return n >= 0
+	case int32:
+		return n >= 0
+	case int64:
+		return n >= 0 && n <= maxTokenCount
+	case uint:
+		return uint64(n) <= maxTokenCount
+	case uint8, uint16, uint32:
+		return true
+	case uint64:
+		return n <= maxTokenCount
+	case float64:
+		return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 && n <= maxTokenCount && math.Trunc(n) == n
+	default:
+		return false
+	}
+}
+
+func isExemptKVAssign(assign string) bool {
+	idx := strings.IndexAny(assign, ":=")
+	if idx < 0 {
+		return false
+	}
+	key := strings.TrimSpace(assign[:idx])
+	key = strings.TrimRight(key, `"'`)
+	key = strings.TrimSuffix(key, `\`)
+	val := strings.TrimSpace(assign[idx+1:])
+	return isExemptTokenCountKey(key) && boundedCountRe.MatchString(val)
+}
+
+func redactKVAssign(text string) string {
+	locs := kvAssignRe.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cur := 0
+	changed := false
+	for _, loc := range locs {
+		if len(loc) < 6 || isExemptKVAssign(text[loc[4]:loc[5]]) {
+			continue
+		}
+		if !changed {
+			b.Grow(len(text))
+			changed = true
+		}
+		b.WriteString(text[cur:loc[4]])
+		b.WriteString("[REDACTED]")
+		cur = loc[5]
+	}
+	if !changed {
+		return text
+	}
+	b.WriteString(text[cur:])
+	return b.String()
 }
 
 func redactPEMInline(text string) string {
@@ -267,19 +358,62 @@ func (r *Redactor) RedactValue(val any) any {
 		}
 		return out
 	case map[string]any: //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
-		out := make(map[string]any, len(v)) //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
-		for k, item := range v {
-			ck := r.Redact(k)
-			if kvKeyRe.MatchString(k) && item != nil && item != "" {
-				out[ck] = "[REDACTED]"
-			} else {
-				out[ck] = r.RedactValue(item)
-			}
-		}
-		return out
+		return r.redactAnyMap(v)
 	default:
 		return val
 	}
+}
+
+func (r *Redactor) redactAnyMap(m map[string]any) map[string]any { //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
+	out := make(map[string]any, len(m)) //allow:dynamic-map recursively redacts arbitrary decoded JSON/YAML maps
+	for k, item := range m {
+		ck := r.Redact(k)
+		if !kvKeyRe.MatchString(k) || item == nil || item == "" {
+			out[ck] = r.RedactValue(item)
+			continue
+		}
+		switch {
+		case isExemptTokenCountKey(k) && isBoundedCountInt(item):
+			out[ck] = item
+		case isExemptTokensDetailsKey(k):
+			if sub, ok := item.(map[string]any); ok { //allow:dynamic-map recursively redacts tokens_details maps
+				out[ck] = r.redactTokensDetailsMap(sub)
+			} else {
+				out[ck] = "[REDACTED]"
+			}
+		default:
+			out[ck] = "[REDACTED]"
+		}
+	}
+	return out
+}
+
+func (r *Redactor) redactTokensDetailsMap(m map[string]any) map[string]any { //allow:dynamic-map recursively redacts tokens_details maps
+	out := make(map[string]any, len(m)) //allow:dynamic-map recursively redacts tokens_details maps
+	for k, item := range m {
+		ck := r.Redact(k)
+		switch {
+		case item == nil || item == "":
+			out[ck] = item
+		case strongSecretKeyRe.MatchString(k):
+			out[ck] = "[REDACTED]"
+		case isBoundedCountInt(item):
+			out[ck] = item
+		case isExemptTokensDetailsKey(k):
+			if sub, ok := item.(map[string]any); ok { //allow:dynamic-map recursively redacts nested tokens_details maps
+				out[ck] = r.redactTokensDetailsMap(sub)
+			} else {
+				out[ck] = "[REDACTED]"
+			}
+		default:
+			if sub, ok := item.(map[string]any); ok && !kvKeyRe.MatchString(k) { //allow:dynamic-map recursively redacts nested tokens_details maps
+				out[ck] = r.redactTokensDetailsMap(sub)
+			} else {
+				out[ck] = "[REDACTED]"
+			}
+		}
+	}
+	return out
 }
 
 func (r *Redactor) secretSpans(text string) [][2]int {
@@ -307,6 +441,11 @@ func (r *Redactor) secretSpans(text string) [][2]int {
 		}
 		spans = append(spans, [2]int{beg[0], end})
 	}
+	return append(spans, regexSecretSpans(text)...)
+}
+
+func regexSecretSpans(text string) [][2]int {
+	var spans [][2]int
 	for _, re := range []*regexp.Regexp{urlCredRe, secretTokenRe, kvAssignRe} {
 		for _, loc := range re.FindAllStringSubmatchIndex(text, -1) {
 			if re == urlCredRe && len(loc) >= 8 {
@@ -314,7 +453,9 @@ func (r *Redactor) secretSpans(text string) [][2]int {
 				continue
 			}
 			if re == kvAssignRe && len(loc) >= 6 {
-				spans = append(spans, [2]int{loc[4], loc[5]})
+				if !isExemptKVAssign(text[loc[4]:loc[5]]) {
+					spans = append(spans, [2]int{loc[4], loc[5]})
+				}
 				continue
 			}
 			spans = append(spans, [2]int{loc[0], loc[1]})

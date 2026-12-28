@@ -4,7 +4,5 @@
 // backed by Markdown notes, canonical JSONL streams, a disposable SQLite FTS5
 // cache, and continuous UNIX loops supervised by the bf CLI.
 //
-// Brain Framework is a language-agnostic CLI; the legacy Go SDK packages
-// (safeio and loopstate) are deprecated and scheduled to move under internal/
-// in v44.
+// Brain Framework is a pure, language-agnostic CLI with no public Go SDK.
 package bf

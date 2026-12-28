@@ -9,16 +9,16 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v43/internal/model"
+	"github.com/fmind/brain-framework/v44/internal/model"
 )
 
 const (
 	// BFSchemaURL is the pinned canonical $id for bf.schema.json.
-	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/bf.schema.json"
+	BFSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/bf.schema.json"
 	// RecordSchemaURL is the pinned canonical $id for record.schema.json.
-	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/record.schema.json"
+	RecordSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/record.schema.json"
 	// EvalSchemaURL is the pinned canonical $id for eval.schema.json.
-	EvalSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v43.0.0/docs/eval.schema.json"
+	EvalSchemaURL = "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/eval.schema.json"
 )
 
 //go:embed schemas/bf.schema.json schemas/record.schema.json schemas/eval.schema.json
