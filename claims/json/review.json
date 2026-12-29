@@ -34,7 +34,7 @@
     "total": 1
   },
   "description": "Note staleness detection, due task reporting, and terminal status exclusion.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "review",
   "title": "Review & Staleness"
 }

@@ -44,7 +44,7 @@
     "total": 1
   },
   "description": "Event bus emission, dedupe, default hiding of notes.built, and clean SIGTERM shutdown of headless bf watch.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "watch",
   "title": "Watch & Events"
 }

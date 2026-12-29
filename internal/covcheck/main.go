@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,53 @@ var (
 type packageCoverage struct {
 	pkg     string
 	percent float64
+}
+
+type testEvent struct {
+	Action     string  `json:"Action"`
+	Package    string  `json:"Package"`
+	ImportPath string  `json:"ImportPath"`
+	Test       string  `json:"Test"`
+	Elapsed    float64 `json:"Elapsed"`
+	Output     string  `json:"Output"`
+}
+
+func summarizeTestJSON(modPrefix string, raw []byte, failed bool, stdout, stderr io.Writer) {
+	var passedPkgs, passedTests int
+	var failBuf strings.Builder
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		var ev testEvent
+		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
+			if failed {
+				failBuf.WriteString(line + "\n")
+			}
+			continue
+		}
+		switch {
+		case ev.Action == "pass" && ev.Test == "":
+			passedPkgs++
+			_, _ = fmt.Fprintf(stdout, "ok  \t%s (%.2fs)\n", shortPkg(ev.Package, modPrefix), ev.Elapsed)
+		case ev.Action == "pass":
+			passedTests++
+		case (ev.Action == "fail" || ev.Action == "build-fail") && ev.Test == "":
+			pkg := ev.Package
+			if pkg == "" {
+				pkg = ev.ImportPath
+			}
+			_, _ = fmt.Fprintf(stderr, "FAIL\t%s (%.2fs)\n", shortPkg(pkg, modPrefix), ev.Elapsed)
+		case (ev.Action == "output" || ev.Action == "build-output") && failed:
+			failBuf.WriteString(ev.Output)
+		}
+	}
+	if failed {
+		_, _ = io.WriteString(stderr, failBuf.String())
+		return
+	}
+	_, _ = fmt.Fprintf(stdout, "Tests: %d passed across %d packages\n", passedTests, passedPkgs)
 }
 
 func shortPkg(pkg, modPrefix string) string {
@@ -205,16 +253,28 @@ func run(ctx context.Context, stdout, stderr io.Writer) error {
 	pkgCSV := strings.Join(prodPkgs, ",")
 
 	testArgs := []string{
-		"test", "-race", "-count=1", "-shuffle=on",
+		"test", "-json", "-race", "-count=1", "-shuffle=on",
 		"-cover", "-covermode=atomic", "-coverpkg=" + pkgCSV,
 		"./...", "-args", "-test.gocoverdir=" + unitDir,
 	}
 	testCmd := exec.CommandContext(ctx, "go", testArgs...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and discovered packages
-	testCmd.Stdout = stdout
+	var testJSON bytes.Buffer
+	testCmd.Stdout = &testJSON
 	testCmd.Stderr = stderr
 	testCmd.Env = append(os.Environ(), "TZ=UTC", "BF_TEST_GOCOVERDIR="+blackboxDir)
-	if err := testCmd.Run(); err != nil {
-		return fmt.Errorf("coverage test run failed: %w", err)
+	testErr := testCmd.Run()
+	summarizeTestJSON(modPrefix, testJSON.Bytes(), testErr != nil, stdout, stderr)
+	if testErr != nil {
+		return fmt.Errorf("coverage test run failed: %w", testErr)
+	}
+
+	claimsCmd := exec.CommandContext(ctx, "go", "tool", "go-claims", "check", "-stdin")
+	claimsCmd.Stdin = bytes.NewReader(testJSON.Bytes())
+	claimsCmd.Stdout = stdout
+	claimsCmd.Stderr = stderr
+	claimsCmd.Env = append(os.Environ(), "TZ=UTC")
+	if err := claimsCmd.Run(); err != nil {
+		return fmt.Errorf("claims drift check failed: %w", err)
 	}
 
 	unitDirs, err := collectCovDirs(unitDir)

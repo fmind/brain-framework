@@ -47,7 +47,7 @@
     "total": 1
   },
   "description": "Upsert/snapshot ingestion, removal guards, forgotten tombstones, and duplicate rejection.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "records",
   "title": "Records & Ingest"
 }

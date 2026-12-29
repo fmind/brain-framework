@@ -72,7 +72,7 @@
     "total": 2
   },
   "description": "Incremental Markdown compilation into memories/_notes.jsonl, reserved frontmatter guards, anchors, and schema checks.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "notes",
   "title": "Notes Compilation"
 }

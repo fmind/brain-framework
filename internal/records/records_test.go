@@ -135,7 +135,7 @@ func TestIngestMultilineInvalidEnvelopePreservesSemanticError(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "env-err", "", "44.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "env-err", "", "45.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := fsx.OpenStore(dir)

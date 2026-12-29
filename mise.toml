@@ -39,9 +39,9 @@ typos = "1.53.0"
 vale = "3.33.1"
 
 [tasks.all]
-description = "Run check and test in parallel, then coverage and build"
-depends = ["check", "test"]
-run = [{ task = "coverage" }, { task = "build" }]
+description = "Run check and single-pass test+claims+coverage in parallel, then build"
+depends = ["check", "coverage"]
+run = [{ task = "build" }]
 
 [tasks.bench]
 description = "Run scale and latency benchmarks against synthetic disk corpora"
@@ -85,7 +85,7 @@ description = "Remove build artifacts and temporary coverage files"
 run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.coverage]
-description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
+description = "Run unit and black-box GOCOVERDIR tests, claims drift, and coverage floors in one pass"
 env.TZ = "UTC"
 run = "go run ./internal/covcheck"
 

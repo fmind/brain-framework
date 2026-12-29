@@ -134,7 +134,7 @@
     "total": 3
   },
   "description": "Strict YAML 1.2 bf.yaml v27 validation, view discovery locks, group inheritance, and removed fields.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "config",
   "title": "Configuration"
 }

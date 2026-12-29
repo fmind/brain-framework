@@ -221,7 +221,7 @@ line](private.md), [filtered](cal:priv), [kept](cal:ok), and [q][qref].
 	}
 
 	// SkipLock must not create .bf/locks in the source brain.
-	if _, err := records.ExportView(ctx, store, cfg, "44.0.0", records.ExportViewOptions{
+	if _, err := records.ExportView(ctx, store, cfg, "45.0.0", records.ExportViewOptions{
 		ViewName: "pub",
 		Dest:     destDir,
 		SkipLock: true,

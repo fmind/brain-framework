@@ -84,7 +84,7 @@
     "total": 2
   },
   "description": "Confinement via os.Root, symlink rejection, private 0700/0600 permissions, and read-only SQLite sidecar/WAL safety.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "storage",
   "title": "Storage & Trust Boundaries"
 }
