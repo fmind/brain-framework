@@ -110,19 +110,3 @@ changelog:
 release:
   prerelease: auto
   replace_existing_draft: true
-homebrew_casks:
-  - name: bf
-    binaries:
-      - bf
-    completions:
-      bash: completions/bf.bash
-      zsh: completions/bf.zsh
-      fish: completions/bf.fish
-    repository:
-      owner: fmind
-      name: homebrew-tap
-    directory: Casks
-    homepage: "https://github.com/fmind/brain-framework"
-    description: "Turn a regular Git folder into a living second brain that you own forever"
-    license: MIT
-    skip_upload: true
