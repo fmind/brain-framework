@@ -8,6 +8,11 @@ import (
 
 func TestRewriteInlineLineLinearTimeAndCorrectness(t *testing.T) {
 	t.Parallel()
+	budget := 10 * time.Second
+	if testing.CoverMode() != "" {
+		// Coverage instrumentation (-race -covermode=atomic) adds heavy overhead on CI runners.
+		budget = 30 * time.Second
+	}
 	var descTicks strings.Builder
 	for k := 256; k >= 1; k-- {
 		descTicks.WriteString(strings.Repeat("`", k))
@@ -36,7 +41,7 @@ func TestRewriteInlineLineLinearTimeAndCorrectness(t *testing.T) {
 			t.Fatal("unexpected empty rewriteInlineLine output with refDefs")
 		}
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
+	if elapsed := time.Since(start); elapsed > budget {
 		t.Fatalf("adversarial inline link rewrite took %v (expected linear time)", elapsed)
 	}
 
@@ -102,7 +107,7 @@ func TestRewriteInlineLineLinearTimeAndCorrectness(t *testing.T) {
 			t.Fatalf("CompileNote dropped trailing link on adversarial input (len=%d, links=%+v)", len(adv), cn.Record.Links)
 		}
 	}
-	if elapsed := time.Since(e2eStart); elapsed > 10*time.Second {
+	if elapsed := time.Since(e2eStart); elapsed > budget {
 		t.Fatalf("end-to-end adversarial goldmark tests took %v", elapsed)
 	}
 
