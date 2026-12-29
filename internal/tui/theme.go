@@ -46,7 +46,7 @@ type Theme struct {
 	BorderStyle lipgloss.Style
 }
 
-// DefaultTheme constructs the canonical Fmind light palette from ~/fmind/theme/DESIGN.md
+// DefaultTheme constructs the canonical Fmind light palette from fmind/theme (DESIGN.md)
 // paired with a contrast-calibrated dark adaptation.
 func DefaultTheme(isDark bool) Theme {
 	ld := lipgloss.LightDark(isDark)
