@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
@@ -50,7 +51,7 @@ func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
 
 	// View-restricted status and review without index.
 	pubView := cfg.Views["public"]
-	stView, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{View: &pubView})
+	stView, err := health.Status(ctx, store, cfg, health.StatusOptions{View: &pubView})
 	if err != nil || stView.View != "public" {
 		t.Fatalf("status view scan: %+v err=%v", stView, err)
 	}
@@ -58,7 +59,7 @@ func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
 	_ = os.MkdirAll(store.Abs("actions/job/inputs"), 0o700)
 	_ = os.MkdirAll(store.Abs("logs"), 0o700)
 	_ = os.WriteFile(store.Abs("logs/sync.jsonl"), []byte("{corrupt"), 0o600)
-	chk, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Citations: true})
+	chk, err := health.Check(ctx, store, cfg, health.CheckOptions{Citations: true})
 	if err != nil || chk.WarningCount == 0 {
 		t.Fatalf("check audit tail warning: %+v err=%v", chk, err)
 	}
@@ -79,12 +80,12 @@ func TestRetrieveScanFallbackSectionsLinksFromAndCheckAudit(t *testing.T) {
 		st.Status = "failed"
 		st.Error = ""
 	})
-	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "bad", "exit_code": 2, "stderr": "fatal crash"}, nil)
-	if st, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true, Now: time.Now().UTC()}); err != nil || len(st.Attention) == 0 {
+	_ = state.AppendLoopRecord(store, "sync", state.LogEntry{Message: "bad", ExitCode: new(2), Stderr: "fatal crash"}, nil)
+	if st, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true, Now: time.Now().UTC()}); err != nil || len(st.Attention) == 0 {
 		t.Fatalf("status attention log fallback: %+v err=%v", st, err)
 	}
 	// ReadLogs merged with --since ISO timestamp and --errors.
-	if lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Since: "2020-01-01", ErrorsOnly: true}); err != nil || lg.Total == nil || *lg.Total == 0 {
+	if lg, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Since: "2020-01-01", ErrorsOnly: true}); err != nil || lg.Total == nil || *lg.Total == 0 {
 		t.Fatalf("logs iso since errors: %+v err=%v", lg, err)
 	}
 }

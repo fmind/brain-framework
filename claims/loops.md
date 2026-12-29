@@ -23,6 +23,6 @@ Steps:
 - [x] Run job, skipper (exit 10), and deferrer (exit 75)
 - [x] Verify pause, resume, state show, state reset, and state prune
 - [x] Verify bf run --due dispatches matching event-triggered loops
-- [x] Verify bf state seen, decide, and cooldown subcommands
+- [x] Verify bf track seen, decide, and cooldown subcommands
 
 Status: [implemented] | Source: [`claim_loops_test.go`](../claim_loops_test.go) | Tags: `loops` `security`

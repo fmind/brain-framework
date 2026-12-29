@@ -8,8 +8,8 @@ import (
 	"os"
 	"slices"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 func (b *EventBus) findDedupeHits(wanted map[dedupeKey]bool) (map[dedupeKey]Event, error) {
@@ -106,7 +106,13 @@ func (b *EventBus) recordDedupeCache(evs []Event, validated bool) {
 		b.cacheLoaded = false
 		return
 	}
-	b.cacheMtimeNs, b.cacheSize, b.cacheIno = fsx.FileStat(info)
+	mt, sz, ino := fsx.FileStat(info)
+	if b.cacheLoaded && (ino != b.cacheIno || sz < b.cacheSize) {
+		// Compaction rotated or shrank events.jsonl; reload the rolling window on next dedupe.
+		b.cacheLoaded = false
+		return
+	}
+	b.cacheMtimeNs, b.cacheSize, b.cacheIno = mt, sz, ino
 	for _, ev := range evs {
 		if id, ok := ev.Data["id"].(string); ok && id != "" {
 			b.putDedupeLocked(dedupeKey{source: ev.Source, kind: ev.Kind, id: id}, ev)

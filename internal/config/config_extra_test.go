@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
 )
 
 func TestConfigExtraValidationDiscoveryAndArgs(t *testing.T) {
@@ -22,7 +22,7 @@ func TestConfigExtraValidationDiscoveryAndArgs(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: ext
 timezone: Europe/Paris
 concurrency:
@@ -38,8 +38,9 @@ views:
   v1:
     notes: [concepts]
     sources: [mail]
-    exclude_attrs:
-      scope: [private, health]
+    export:
+      exclude_attrs:
+        scope: [private, health]
 groups:
   g1:
     run: [./bin/poll]
@@ -48,7 +49,7 @@ groups:
     active_hours: "08:00-20:00"
     debounce: 3s
     home: isolated
-    network: true
+    require_network: true
     env:
       FOO: bar
     env_from: [ALLOWED_KEY]
@@ -90,7 +91,7 @@ loops:
 	if cfg.Views["v1"].AllowsSource("other") || !cfg.Views["v1"].AllowsSource("mail") {
 		t.Fatal("view source allowlist failed")
 	}
-	argv, err := config.ResolveLoopArgv(store, cfg.Loops["poll"])
+	argv, err := config.ResolveLoopArgv(cfg.Loops["poll"])
 	if err != nil || len(argv) != 3 || argv[0] != "./bin/poll" || argv[1] != "--flag" || argv[2] != "{{loop}}" {
 		t.Fatalf("expected composed group run + args argv: %v err=%v", argv, err)
 	}
@@ -110,14 +111,14 @@ loops:
 	}
 	// Reject invalid configs.
 	for _, bad := range []string{
-		"version: 26\nname: BadName\n",
-		"version: 26\nname: ok\ntimezone: Invalid/Zone\n",
-		"version: 26\nname: ok\nconcurrency: 99\n",
-		"version: 26\nname: ok\nviews:\n  v:\n    description: empty\n",
-		"version: 26\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
-		"version: 26\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
-		"version: 26\nname: ok\nloops:\n  a:\n    when: 1m\n",
-		"version: 26\nname: ok\nloops:\n  a:\n    run: [\"{{brain}}/bin/x\"]\n",
+		"version: 27\nname: BadName\n",
+		"version: 27\nname: ok\ntimezone: Invalid/Zone\n",
+		"version: 27\nname: ok\nconcurrency: 99\n",
+		"version: 27\nname: ok\nviews:\n  v:\n    description: empty\n",
+		"version: 27\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
+		"version: 27\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
+		"version: 27\nname: ok\nloops:\n  a:\n    when: 1m\n",
+		"version: 27\nname: ok\nloops:\n  a:\n    run: [\"{{brain}}/bin/x\"]\n",
 	} {
 		if _, err := config.ParseBytes([]byte(bad)); err == nil {
 			t.Fatalf("expected ParseBytes error for:\n%s", bad)

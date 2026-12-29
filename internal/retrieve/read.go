@@ -10,11 +10,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // ReadProjection enumerates mutually exclusive bf read projections.
@@ -108,7 +108,7 @@ func ValidateReadOptions(opts *ReadOptions) error {
 	if len(opts.Targets) == 0 {
 		return model.NewUsageError("bf read requires at least one target")
 	}
-	opts.Targets = dedupeKeepOrder(opts.Targets)
+	opts.Targets = model.DedupeStrings(opts.Targets)
 	if len(opts.Targets) > model.MaxReadTargets {
 		return model.NewUsageError(fmt.Sprintf("bf read accepts at most %d targets", model.MaxReadTargets))
 	}
@@ -174,7 +174,7 @@ func ReadOne(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Rea
 }
 
 func readOneWithReader(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReadOptions, target string, sharedRdr *index.Reader) (ReadEnvelope, error) {
-	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+	if err := config.CheckLiveView(opts.View); err != nil {
 		return ReadEnvelope{}, err
 	}
 	rdr := sharedRdr
@@ -198,7 +198,7 @@ func readOneWithReader(ctx context.Context, store *fsx.Store, cfg *config.Config
 
 // ReadBatch reads 1..100 deduplicated targets returning a BatchReadResult.
 func ReadBatch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReadOptions) (BatchReadResult, error) {
-	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+	if err := config.CheckLiveView(opts.View); err != nil {
 		return BatchReadResult{}, err
 	}
 	rdr := index.OpenReader(ctx, store)
@@ -300,7 +300,10 @@ func readByParsed(ctx context.Context, store *fsx.Store, cfg *config.Config, rdr
 }
 
 func resolveAliasTarget(ctx context.Context, store *fsx.Store, cfg *config.Config, rdr *index.Reader, view *config.ViewSpec, alias string) (string, error) {
-	variants := markdown.AliasVariants(alias)
+	var variants []string
+	if alias != "" {
+		variants = []string{alias}
+	}
 	if view == nil && rdr.Available() {
 		if fresh, ferr := rdr.IsFresh(cfg.SearchExcl, nil); ferr == nil && fresh {
 			if ref, _, ok, err := rdr.FindByAlias(ctx, variants); err == nil && ok {
@@ -455,7 +458,7 @@ func readNoteOrFile(store *fsx.Store, cfg *config.Config, opts ReadOptions, targ
 	var resolved string
 	for _, cand := range []string{base, base + ".md", base + "/index.md"} {
 		cand = path.Clean(cand)
-		if !markdown.IsAllowedNotePath(cand) {
+		if !model.IsAllowedNotePath(cand) {
 			continue
 		}
 		// Check view allowlist before stat so --view never acts as a filesystem existence oracle.
@@ -741,16 +744,4 @@ func capEnvelopeJSON(env *ReadEnvelope, maxBytes int) error {
 		return nil
 	}
 	return model.NewUsageError(fmt.Sprintf("--max-bytes %d is too small for the minimal read envelope", maxBytes))
-}
-
-func dedupeKeepOrder(in []string) []string {
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }

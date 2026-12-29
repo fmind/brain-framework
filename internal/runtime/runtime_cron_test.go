@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 75\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: 27\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -83,20 +83,20 @@ func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	}
 }
 
-func TestLegacyV40ScheduleLastCleanup(t *testing.T) {
+func TestScheduleLastCanonicalKeyRecorded(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 7, 0, 0, 0, time.UTC)
-	// Running a scheduled loop writes the canonical key and deletes the legacy key.
+	// Running a scheduled loop writes the canonical schedule key.
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "migsched", "Legacy key cleanup.", "41.0.1"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "migsched", "Schedule key test.", "45.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "ok.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: 27\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +109,9 @@ func TestLegacyV40ScheduleLastCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.UpdateLoopState(store, "job", nil, func(st *state.LoopState) {
-		st.ScheduleLast["every:3600"] = now.Add(-2 * time.Hour).Format(time.RFC3339)
-	}); err != nil {
-		t.Fatal(err)
-	}
 	sc := cfg.Loops["job"].Schedules[0]
 	res := runtime.ExecuteLoop(ctx, store, cfg, cfg.Loops["job"], runtime.ExecOptions{
-		Trigger: "schedule", Schedule: &sc, Now: now, Version: "41.0.1",
+		Trigger: "schedule", Schedule: &sc, Now: now, Version: "45.0.0",
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteLoop failed: %+v", res)
@@ -127,8 +122,5 @@ func TestLegacyV40ScheduleLastCleanup(t *testing.T) {
 	}
 	if after.ScheduleLast["1h"] == "" {
 		t.Fatalf("expected canonical schedule_last[1h] set: %+v", after.ScheduleLast)
-	}
-	if _, exists := after.ScheduleLast["every:3600"]; exists {
-		t.Fatalf("expected legacy every:3600 deleted: %+v", after.ScheduleLast)
 	}
 }

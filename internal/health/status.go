@@ -1,4 +1,4 @@
-package retrieve
+package health
 
 import (
 	"bytes"
@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 // ReasonOrder defines the canonical attention reason precedence.
@@ -28,7 +28,6 @@ type StatusOptions struct {
 	Group        string
 	Pool         string
 	Verbose      bool
-	Check        bool
 	MinFailures  int
 	FailureGrace time.Duration
 	View         *config.ViewSpec
@@ -44,32 +43,32 @@ type SourceCount struct {
 
 // LoopStatusRow summarizes one loop for bf status --loops / attention.
 type LoopStatusRow struct {
-	Name                string         `json:"name"`
-	Description         string         `json:"description,omitempty"`
-	Group               string         `json:"group,omitempty"`
-	Pool                string         `json:"pool,omitempty"`
-	Mode                string         `json:"mode"`
-	IngestMode          string         `json:"ingest_mode,omitempty"`
-	Enabled             bool           `json:"enabled"`
-	Paused              bool           `json:"paused,omitzero"`
-	PausedUntil         string         `json:"paused_until,omitempty"`
-	Status              string         `json:"status"`
-	Reasons             []string       `json:"reasons,omitempty"`
-	Failures            int            `json:"failures,omitzero"`
-	ConsecutiveFailures int            `json:"consecutive_failures,omitzero"`
-	EventSeq            int            `json:"event_seq,omitzero"`
-	DeadLettered        int            `json:"dead_lettered,omitzero"`
-	EventsMissed        int            `json:"events_missed,omitzero"`
-	FirstFailedAt       string         `json:"first_failed_at,omitempty"`
-	BackoffUntil        string         `json:"backoff_until,omitempty"`
-	LastStart           string         `json:"last_start,omitempty"`
-	LastEnd             string         `json:"last_end,omitempty"`
-	LastSuccess         string         `json:"last_success,omitempty"`
-	DurationMs          int            `json:"duration_ms,omitzero"`
-	Runs                int            `json:"runs,omitzero"`
-	Error               string         `json:"error,omitempty"`
-	Trigger             string         `json:"trigger,omitempty"`
-	LastRun             map[string]any `json:"last_run,omitempty"` //allow:dynamic-map exposes opaque last_run summary map
+	Name                string            `json:"name"`
+	Description         string            `json:"description,omitempty"`
+	Group               string            `json:"group,omitempty"`
+	Pool                string            `json:"pool,omitempty"`
+	Mode                string            `json:"mode"`
+	IngestMode          string            `json:"ingest_mode,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Paused              bool              `json:"paused,omitzero"`
+	PausedUntil         string            `json:"paused_until,omitempty"`
+	Status              string            `json:"status"`
+	Reasons             []string          `json:"reasons,omitempty"`
+	Failures            int               `json:"failures,omitzero"`
+	ConsecutiveFailures int               `json:"consecutive_failures,omitzero"`
+	EventSeq            int               `json:"event_seq,omitzero"`
+	DeadLettered        int               `json:"dead_lettered,omitzero"`
+	EventsMissed        int               `json:"events_missed,omitzero"`
+	FirstFailedAt       string            `json:"first_failed_at,omitempty"`
+	BackoffUntil        string            `json:"backoff_until,omitempty"`
+	LastStart           string            `json:"last_start,omitempty"`
+	LastEnd             string            `json:"last_end,omitempty"`
+	LastSuccess         string            `json:"last_success,omitempty"`
+	DurationMs          int               `json:"duration_ms,omitzero"`
+	Runs                int               `json:"runs,omitzero"`
+	Error               string            `json:"error,omitempty"`
+	Trigger             string            `json:"trigger,omitempty"`
+	LastRun             *state.RunSummary `json:"last_run,omitempty"`
 }
 
 // StatusResult is the top-level bf status JSON envelope.
@@ -98,7 +97,7 @@ type StatusResult struct {
 // Status computes a strictly read-only summary of brain health, index freshness,
 // watcher liveness, orphans, and loop attention.
 func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts StatusOptions) (StatusResult, error) {
-	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+	if err := config.CheckLiveView(opts.View); err != nil {
 		return StatusResult{}, err
 	}
 	if opts.View != nil && (opts.Loops || opts.FailedOnly || opts.Group != "" || opts.Pool != "" || opts.MinFailures > 1 || opts.FailureGrace > 0) {
@@ -112,9 +111,7 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 	}
 
 	unbuilt, _ := records.UnbuiltNoteRefs(store)
-	if opts.View != nil {
-		unbuilt = filterUnbuiltForView(unbuilt, opts.View)
-	}
+	unbuilt = config.FilterViewNotes(opts.View, unbuilt)
 	rdr := index.OpenReader(ctx, store)
 	defer func() { _ = rdr.Close() }()
 	fresh, _ := rdr.IsFresh(cfg.SearchExcl, nil)
@@ -155,7 +152,7 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 		for name := range cfg.Views {
 			knownViews[name] = true
 		}
-		knownSources := knownMemorySources(store, cfg, nil)
+		knownSources, _ := records.KnownMemorySources(store, cfg, nil)
 		res.Orphans = state.ListOrphans(store, knownLoops, knownSources, knownViews)
 
 		attention, loops, probs := inspectLoops(store, cfg, opts, firstSeq, now)
@@ -166,10 +163,6 @@ func Status(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Stat
 		res.Problems = probs
 	}
 
-	if opts.Check {
-		res.OK = len(res.Attention) == 0 && len(res.UnbuiltNotes) == 0 && !res.IndexStale &&
-			len(res.Problems) == 0 && res.Orphans.Total() == 0
-	}
 	return res, nil
 }
 
@@ -297,7 +290,7 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 	if lp.HasEvents() {
 		evMissed = st.PendingEventsMissed + liveMissed
 	}
-	degraded, _ := st.LastRun["incomplete"].(bool)
+	degraded := st.LastRun.Incomplete
 	shrinking, emptySnap := snapshotHealthReasons(lp, st)
 	overdue := !pausedNow && (schedule.IsScheduleOverdue(lp, st, now, loc) || schedule.IsDeferredOverdue(lp, st, now))
 	var reasons []string
@@ -313,6 +306,11 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		errMsg = logErrorFallback(store, name)
 	}
 	backoffUntil := computeBackoffUntil(lp, st, pausedNow, now)
+	var lastRunPtr *state.RunSummary
+	if !st.LastRun.IsZero() {
+		lr := st.LastRun
+		lastRunPtr = &lr
+	}
 	row := LoopStatusRow{
 		Name:                name,
 		Description:         lp.Description,
@@ -338,7 +336,7 @@ func inspectOneLoop(store *fsx.Store, name string, lp config.LoopSpec, loc *time
 		Runs:                st.Runs,
 		Error:               errMsg,
 		Trigger:             loopTriggerLabel(lp),
-		LastRun:             st.LastRun,
+		LastRun:             lastRunPtr,
 	}
 	if lp.Ingest != nil {
 		row.IngestMode = lp.Ingest.Mode
@@ -380,24 +378,30 @@ func snapshotHealthReasons(lp config.LoopSpec, st *state.LoopState) (shrinking, 
 	if !lp.Enabled || lp.Mode != "cycle" || lp.Ingest == nil || lp.Ingest.Mode != "snapshot" {
 		return false, false
 	}
-	if st == nil || st.Status != "ok" || len(st.LastRun) == 0 {
+	if st == nil || (st.Status != "idle" && st.Status != "ok") || st.LastRun.IsZero() {
 		return false, false
 	}
-	if mode, _ := st.LastRun["mode"].(string); mode != "" && mode != "snapshot" {
+	if st.LastRun.Mode != "" && st.LastRun.Mode != "snapshot" {
 		return false, false
 	}
-	recs, hasRecs := lastRunInt(st.LastRun, "records")
-	if !hasRecs {
+	if st.LastRun.Records == nil {
 		return false, false
 	}
+	recs := *st.LastRun.Records
 	emptySnap = !lp.Ingest.AllowEmpty && recs == 0
 	maxRatio := 0.10
 	if lp.Ingest.MaxDropRatio != nil {
 		maxRatio = *lp.Ingest.MaxDropRatio
 	}
 	if maxRatio < 1.0 {
-		added, _ := lastRunInt(st.LastRun, "added")
-		removed, _ := lastRunInt(st.LastRun, "removed")
+		added := 0
+		if st.LastRun.Added != nil {
+			added = *st.LastRun.Added
+		}
+		removed := 0
+		if st.LastRun.Removed != nil {
+			removed = *st.LastRun.Removed
+		}
 		previous := recs - added + removed
 		lost := removed
 		if lp.Ingest.Rolling {
@@ -407,23 +411,6 @@ func snapshotHealthReasons(lp config.LoopSpec, st *state.LoopState) (shrinking, 
 		shrinking = previous > 0 && float64(lost) > threshold
 	}
 	return shrinking, emptySnap
-}
-
-func lastRunInt(m map[string]any, key string) (int, bool) { //allow:dynamic-map exposes opaque last_run summary map
-	raw, ok := m[key]
-	if !ok || raw == nil {
-		return 0, false
-	}
-	switch v := raw.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	default:
-		return 0, false
-	}
 }
 
 func computeReasons(failed bool, deadLettered, evMissed int, crashed, degraded, shrinking, emptySnap, overdue bool) []string {
@@ -475,18 +462,21 @@ func logErrorFallback(store *fsx.Store, name string) string {
 		if len(trimmed) == 0 {
 			continue
 		}
-		obj, err := model.DecodeJSONObjectStrict(trimmed, state.LogRel(name), false)
-		if err != nil {
+		entry, derr := state.DecodeLogEntry(trimmed, state.LogRel(name))
+		if derr != nil {
 			break
 		}
-		if s := model.StringField(obj, "error"); s != "" {
-			return model.NewRedactor(nil).Redact(s)
+		if entry.Error != "" {
+			return model.NewRedactor(nil).Redact(entry.Error)
 		}
-		if s := model.StringField(obj, "stderr"); s != "" {
-			return model.NewRedactor(nil).Redact(s)
+		if entry.Stderr != "" {
+			return model.NewRedactor(nil).Redact(entry.Stderr)
 		}
-		if ec, ok := obj["exit_code"].(int64); ok && ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred {
-			return fmt.Sprintf("exit code %d", ec)
+		if entry.ExitCode != nil {
+			ec := *entry.ExitCode
+			if ec != 0 && ec != model.ExitSkipped && ec != model.ExitDeferred {
+				return fmt.Sprintf("exit code %d", ec)
+			}
 		}
 		break
 	}

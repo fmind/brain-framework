@@ -5,9 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
 )
 
 func TestRetrieveCheckErrorsBrokenLinksAndExportGuards(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRetrieveCheckErrorsBrokenLinksAndExportGuards(t *testing.T) {
 	if err := os.WriteFile(store.Abs("memories/issues.forgotten"), []byte("999\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	chk, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Strict: true})
+	chk, err := health.Check(ctx, store, cfg, health.CheckOptions{Strict: true})
 	if err != nil || chk.OK || chk.ErrorCount < 2 || chk.WarningCount < 1 {
 		t.Fatalf("expected check errors+warnings: %+v err=%v", chk, err)
 	}

@@ -183,8 +183,8 @@
           ],
           "description": "Default record ingestion setting inherited by cycle loops in this group (override with ingest: false)."
         },
-        "network": {
-          "description": "Default network flag inherited by cycle loops.",
+        "require_network": {
+          "description": "Default require_network flag inherited by cycle loops.",
           "type": "boolean"
         },
         "pool": {
@@ -306,7 +306,7 @@
           "then": {
             "properties": {
               "ingest": false,
-              "network": false,
+              "require_network": false,
               "pool": false,
               "timeout": false,
               "when": false,
@@ -403,7 +403,7 @@
           ],
           "type": "string"
         },
-        "network": {
+        "require_network": {
           "default": false,
           "description": "Defer cycle execution while bf watch detects offline connectivity after wake.",
           "type": "boolean"
@@ -620,40 +620,16 @@
           ]
         }
       ],
-      "description": "Declarative read-only allowlist view enforced by --view NAME or BF_VIEW.",
+      "description": "Declarative read-only allowlist view enforced by --view NAME, BF_VIEW, or bf export.",
       "properties": {
         "description": {
           "description": "Short description of this read-only view.",
           "maxLength": 512,
           "type": "string"
         },
-        "exclude_attrs": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "maxLength": 128,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "items": {
-                  "maxLength": 128,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "maxItems": 64,
-                "minItems": 1,
-                "type": "array",
-                "uniqueItems": true
-              }
-            ]
-          },
-          "description": "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf view export.",
-          "minProperties": 1,
-          "propertyNames": {
-            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
-          },
-          "type": "object"
+        "export": {
+          "$ref": "#/$defs/ViewExport",
+          "description": "Export-only scrubbing and filtering rules materialized by bf export (forbids live --view / BF_VIEW)."
         },
         "notes": {
           "description": "Allowed note folders, path prefixes, or exact note paths under concepts/, projects/, or actions/.",
@@ -675,12 +651,49 @@
           "maxItems": 128,
           "type": "array",
           "uniqueItems": true
+        }
+      },
+      "title": "View",
+      "type": "object"
+    },
+    "ViewExport": {
+      "additionalProperties": false,
+      "description": "Export-only scrubbing and filtering rules materialized by bf export.",
+      "minProperties": 1,
+      "properties": {
+        "exclude_attrs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              }
+            ]
+          },
+          "description": "Attribute key/value rules stripped from notes ({: key=val}) and memories (attributes.<key>) during bf export.",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+          },
+          "type": "object"
         },
         "source_filters": {
           "additionalProperties": {
             "$ref": "#/$defs/WherePredicates"
           },
-          "description": "Per-source dot-path predicates evaluated against memory records during bf view export.",
+          "description": "Per-source dot-path predicates evaluated against memory records during bf export.",
           "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/SourceName"
@@ -688,7 +701,7 @@
           "type": "object"
         }
       },
-      "title": "View",
+      "title": "ViewExport",
       "type": "object"
     },
     "Window": {
@@ -792,7 +805,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/bf.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/bf.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Brain Framework configuration and loop orchestration (bf.yaml).",
@@ -962,7 +975,7 @@
       "type": "string"
     },
     "version": {
-      "const": 26,
+      "const": 27,
       "description": "Brain configuration format version.",
       "type": "integer"
     },

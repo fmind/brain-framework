@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 func TestRecordsPureAppendLinksAndSchemaList(t *testing.T) {

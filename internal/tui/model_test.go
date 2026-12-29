@@ -16,18 +16,18 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
-	"github.com/fmind/brain-framework/v44/internal/tui"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/tui"
 )
 
 func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 	now := time.Date(2026, 12, 25, 8, 50, 39, 0, time.UTC)
-	sources := make([]retrieve.SourceCount, 0, 53)
+	sources := make([]health.SourceCount, 0, 53)
 	names := []string{
 		"issues", "docs", "calendar", "metrics", "mail", "tasks",
 		"feeds", "notes", "tickets", "releases", "alerts", "builds",
@@ -36,12 +36,12 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 		"incidents", "deployments", "backups", "audits",
 	}
 	for i, nm := range names {
-		sources = append(sources, retrieve.SourceCount{Source: nm, Records: 1108 - i*37})
+		sources = append(sources, health.SourceCount{Source: nm, Records: 1108 - i*37})
 	}
 	for len(sources) < 53 {
-		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("sensor-%02d", len(sources)), Records: 1})
+		sources = append(sources, health.SourceCount{Source: fmt.Sprintf("sensor-%02d", len(sources)), Records: 1})
 	}
-	st := retrieve.StatusResult{
+	st := health.StatusResult{
 		OK:          true,
 		Brain:       "demo-brain",
 		Description: "Sample project brain.",
@@ -49,7 +49,7 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 		Records:     420,
 		Sources:     sources,
 		EventsSeq:   120,
-		Loops: []retrieve.LoopStatusRow{
+		Loops: []health.LoopStatusRow{
 			{
 				Name:                "alpha-digest",
 				Group:               "core",
@@ -111,7 +111,7 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 				Runs:       312,
 				DurationMs: 410,
 				LastEnd:    "2026-12-25T08:49:30Z",
-				LastRun:    map[string]any{"added": float64(4)},
+				LastRun:    &state.RunSummary{Added: new(4)},
 				Trigger:    "every 15m",
 			},
 		},
@@ -122,10 +122,10 @@ func syntheticCockpitSnapshot() tui.CockpitSnapshot {
 			{Seq: 120, ID: "e2", Time: "2026-12-25T08:50:10Z", Kind: "loop.message", Source: "team-chat", Data: map[string]any{"channel": "webhook"}},
 		},
 	}
-	logsRes := retrieve.LogsResult{
-		Items: []map[string]any{
-			{"time": "2026-12-25T08:49:30Z", "loop": "metrics-poll", "severity": "INFO", "exit_code": int64(0), "duration_ms": int64(410), "message": "ingested 4 records"},
-			{"time": "2026-12-25T08:40:00Z", "loop": "alpha-digest", "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(2300), "message": "loop.failed", "error": "snapshot for alpha-digest would remove 1 of 1 existing records; pass --allow-removal to confirm"},
+	logsRes := state.LogsResult{
+		Items: []state.LogEntry{
+			{Time: "2026-12-25T08:49:30Z", Loop: "metrics-poll", Severity: "INFO", ExitCode: new(0), DurationMs: new(410), Message: "ingested 4 records"},
+			{Time: "2026-12-25T08:40:00Z", Loop: "alpha-digest", Severity: "ERROR", ExitCode: new(1), DurationMs: new(2300), Message: "loop.failed", Error: "snapshot for alpha-digest would remove 1 of 1 existing records; pass --allow-removal to confirm"},
 		},
 	}
 	ws := &runtime.WatchSnapshot{
@@ -368,13 +368,63 @@ func TestLoadersAndWatchChannel(t *testing.T) {
 			return nil, nil, false, err
 		}
 		return s, c, false, nil
-	})
+	}, health.StatusOptions{})
 	stSnap, err := sSrc(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("NewStatusSource: %v", err)
 	}
 	if stSnap.Brain != "tuibrain" || stSnap.WatchMode {
 		t.Fatalf("unexpected status snap: %+v", stSnap)
+	}
+
+	// Verify NewStatusSource forwards MinFailures and FailureGrace into health.Status.
+	graceDir := filepath.Join(t.TempDir(), "grace")
+	if _, err := records.InitBrain(t.Context(), graceDir, "gracebrain", "Grace test", "45.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(graceDir, "bf.yaml"), []byte("version: 27\nname: gracebrain\ntimezone: UTC\nloops:\n  sync:\n    enabled: true\n    run: [/bin/true]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gStore, err := fsx.OpenStore(graceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gStore.Close() }()
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if err := state.SaveLoopState(gStore, &state.LoopState{
+		Name:                "sync",
+		Status:              "failed",
+		Failures:            1,
+		ConsecutiveFailures: 1,
+		LastSuccess:         nowISO,
+		FirstFailedAt:       nowISO,
+		Error:               "transient error",
+	}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	openFresh := func() (*fsx.Store, *config.Config, bool, error) {
+		s, err := fsx.OpenStore(graceDir)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		c, err := config.Load(s)
+		if err != nil {
+			_ = s.Close()
+			return nil, nil, false, err
+		}
+		return s, c, false, nil
+	}
+	defaultSnap, err := tui.NewStatusSource(openFresh, health.StatusOptions{})(t.Context(), nil)
+	if err != nil || defaultSnap.AttentionCount != 1 {
+		t.Fatalf("default NewStatusSource AttentionCount = %d err=%v, want 1", defaultSnap.AttentionCount, err)
+	}
+	minFailSnap, err := tui.NewStatusSource(openFresh, health.StatusOptions{MinFailures: 2})(t.Context(), nil)
+	if err != nil || minFailSnap.AttentionCount != 0 {
+		t.Fatalf("MinFailures=2 NewStatusSource AttentionCount = %d err=%v, want 0", minFailSnap.AttentionCount, err)
+	}
+	graceSnap, err := tui.NewStatusSource(openFresh, health.StatusOptions{FailureGrace: time.Hour})(t.Context(), nil)
+	if err != nil || graceSnap.AttentionCount != 0 {
+		t.Fatalf("FailureGrace=1h NewStatusSource AttentionCount = %d err=%v, want 0", graceSnap.AttentionCount, err)
 	}
 
 	// Ensure WatchCh updates are applied cleanly via Model.Init/Update.
@@ -421,19 +471,19 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	longLoop := "calendar-sync-worker-job" // 24 chars
 	longSrc := "docs-archive-feed-source"  // 24 chars
-	sources := make([]retrieve.SourceCount, 0, 53)
-	sources = append(sources, retrieve.SourceCount{Source: longSrc, Records: 12345})
+	sources := make([]health.SourceCount, 0, 53)
+	sources = append(sources, health.SourceCount{Source: longSrc, Records: 12345})
 	for len(sources) < 53 {
-		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("source-%02d", len(sources)), Records: 42})
+		sources = append(sources, health.SourceCount{Source: fmt.Sprintf("source-%02d", len(sources)), Records: 42})
 	}
-	st := retrieve.StatusResult{
+	st := health.StatusResult{
 		OK:        true,
 		Brain:     "demo-brain",
 		Notes:     18,
 		Records:   14529,
 		Sources:   sources,
 		EventsSeq: 120,
-		Loops: []retrieve.LoopStatusRow{
+		Loops: []health.LoopStatusRow{
 			{
 				Name:                longLoop,
 				Group:               "sensor",
@@ -480,9 +530,9 @@ func TestDataDrivenColumnsAndWidthInvariant(t *testing.T) {
 			{Seq: 120, ID: "e1", Time: "2026-12-25T09:59:00Z", Kind: "records.ingested", Source: longSrc, Data: map[string]any{"added": 3}},
 		},
 	}
-	logsRes := retrieve.LogsResult{
-		Items: []map[string]any{
-			{"time": "2026-12-25T09:50:00Z", "loop": longLoop, "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(23_917_534), "message": "timeout"},
+	logsRes := state.LogsResult{
+		Items: []state.LogEntry{
+			{Time: "2026-12-25T09:50:00Z", Loop: longLoop, Severity: "ERROR", ExitCode: new(1), DurationMs: new(23_917_534), Message: "timeout"},
 		},
 	}
 	ws := &runtime.WatchSnapshot{
@@ -618,11 +668,11 @@ func assertMaxLineWidth(t *testing.T, maxW int, tab, content string) {
 func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	st := retrieve.StatusResult{
+	st := health.StatusResult{
 		OK:    true,
 		Brain: "demo-brain",
 		Notes: 10,
-		Loops: []retrieve.LoopStatusRow{
+		Loops: []health.LoopStatusRow{
 			{
 				Name:                "alpha-digest",
 				Group:               "finance",
@@ -653,14 +703,14 @@ func TestEnhancementsJumpAttentionHistoryAndSplitLayout(t *testing.T) {
 			{Seq: 2, ID: "e2", Time: "2026-12-25T09:55:00Z", Kind: "loop.succeeded", Source: "quiet-loop", Data: map[string]any{"ok": true}},
 		},
 	}
-	logsRes := retrieve.LogsResult{
-		Items: []map[string]any{
-			{"time": "2026-12-25T09:10:00Z", "loop": "alpha-digest", "run": "r1", "severity": "INFO", "exit_code": int64(0), "message": "ok"},
-			{"time": "2026-12-25T09:20:00Z", "loop": "alpha-digest", "run": "r2", "severity": "INFO", "exit_code": int64(10), "message": "loop.skipped"},
-			{"time": "2026-12-25T09:30:00Z", "loop": "alpha-digest", "run": "r3", "severity": "WARN", "exit_code": int64(75), "message": "loop.deferred"},
+	logsRes := state.LogsResult{
+		Items: []state.LogEntry{
+			{Time: "2026-12-25T09:10:00Z", Loop: "alpha-digest", Run: "r1", Severity: "INFO", ExitCode: new(0), Message: "ok"},
+			{Time: "2026-12-25T09:20:00Z", Loop: "alpha-digest", Run: "r2", Severity: "INFO", ExitCode: new(10), Message: "loop.skipped"},
+			{Time: "2026-12-25T09:30:00Z", Loop: "alpha-digest", Run: "r3", Severity: "WARN", ExitCode: new(75), Message: "loop.deferred"},
 			// Two lines sharing run r4 (INFO + ERROR) must deduplicate to one failed dot.
-			{"time": "2026-12-25T09:40:00Z", "loop": "alpha-digest", "run": "r4", "severity": "INFO", "exit_code": int64(0), "message": "started"},
-			{"time": "2026-12-25T09:41:00Z", "loop": "alpha-digest", "run": "r4", "severity": "ERROR", "exit_code": int64(1), "message": "loop.failed"},
+			{Time: "2026-12-25T09:40:00Z", Loop: "alpha-digest", Run: "r4", Severity: "INFO", ExitCode: new(0), Message: "started"},
+			{Time: "2026-12-25T09:41:00Z", Loop: "alpha-digest", Run: "r4", Severity: "ERROR", ExitCode: new(1), Message: "loop.failed"},
 		},
 	}
 	snap := tui.BuildSnapshot(st, evs, logsRes, nil, now)

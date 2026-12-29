@@ -2,15 +2,18 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/eval"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 // FormatBuild renders bf build summary text.
@@ -156,7 +159,7 @@ func FormatReview(res retrieve.ReviewResult, p ColorProfile) string {
 }
 
 // FormatCheck renders bf check structured errors, warnings, advisories, and hints.
-func FormatCheck(res retrieve.CheckResult, p ColorProfile) string {
+func FormatCheck(res health.CheckResult, p ColorProfile) string {
 	var b strings.Builder
 	tag := Colorize(p, "32", "ok")
 	if !res.OK {
@@ -175,7 +178,7 @@ func FormatCheck(res retrieve.CheckResult, p ColorProfile) string {
 }
 
 // FormatEval renders bf eval summary and per-case outcomes.
-func FormatEval(res retrieve.EvalResult, verbose bool, p ColorProfile) string {
+func FormatEval(res eval.Result, verbose bool, p ColorProfile) string {
 	var b strings.Builder
 	tag := Colorize(p, "32", "ok")
 	if !res.OK {
@@ -211,7 +214,7 @@ func FormatEval(res retrieve.EvalResult, verbose bool, p ColorProfile) string {
 	return b.String()
 }
 
-func writeEvalBaseline(b *strings.Builder, bl *retrieve.EvalBaselineDiff, p ColorProfile) {
+func writeEvalBaseline(b *strings.Builder, bl *eval.BaselineDiff, p ColorProfile) {
 	if !bl.Exists {
 		if bl.Updated {
 			fmt.Fprintf(b, "  baseline created: %s\n", SanitizeLine(bl.Path))
@@ -234,7 +237,7 @@ func writeEvalBaseline(b *strings.Builder, bl *retrieve.EvalBaselineDiff, p Colo
 	}
 }
 
-func writeCheckIssues(b *strings.Builder, label string, issues []retrieve.CheckIssue) {
+func writeCheckIssues(b *strings.Builder, label string, issues []health.CheckIssue) {
 	for _, iss := range issues {
 		prefix := label
 		if iss.Kind != "" {
@@ -252,7 +255,7 @@ func writeCheckIssues(b *strings.Builder, label string, issues []retrieve.CheckI
 }
 
 // FormatStatus renders bf status summary, health indicator, sources, and loop table.
-func FormatStatus(res retrieve.StatusResult, p ColorProfile) string {
+func FormatStatus(res health.StatusResult, p ColorProfile) string {
 	var b strings.Builder
 	hasIssues := !res.OK || len(res.Attention) > 0 || len(res.UnbuiltNotes) > 0 || res.IndexStale || len(res.Problems) > 0 || res.Orphans.Total() > 0
 	tag := Colorize(p, "32", "ok")
@@ -344,31 +347,27 @@ func FormatEvents(res state.ListEventsResult) string {
 }
 
 // FormatLogs renders bf logs list with run ID, exit code, duration, and truncation marker.
-func FormatLogs(res retrieve.LogsResult) string {
+func FormatLogs(res state.LogsResult) string {
 	if len(res.Items) == 0 {
 		return "(no logs)\n"
 	}
 	rows := make([][]string, len(res.Items))
 	for i, it := range res.Items {
-		runID := model.StringField(it, "run")
-		if runID == "" {
-			runID = model.StringField(it, "run_id")
-		}
-		exitStr := formatOptionalNumber(it, "exit_code", "")
-		durStr := formatOptionalNumber(it, "duration_ms", "ms")
-		msg := model.StringField(it, "message")
-		if dl, _ := it["dead_lettered"].(bool); dl {
+		exitStr := formatOptionalInt(it.ExitCode, "")
+		durStr := formatOptionalInt(it.DurationMs, "ms")
+		msg := it.Message
+		if it.DeadLettered {
 			msg += formatDeadLetterSuffix(it)
 		}
 		rows[i] = []string{
-			model.StringField(it, "time"),
-			model.StringField(it, "loop"),
-			runID,
-			model.StringField(it, "severity"),
+			it.EffectiveTime(),
+			it.Loop,
+			it.EffectiveRunID(),
+			it.Severity,
 			exitStr,
 			durStr,
 			msg,
-			model.StringField(it, "error"),
+			it.Error,
 		}
 	}
 	out := FormatTable([]string{"TIME", "LOOP", "RUN", "SEV", "EXIT", "DUR", "MESSAGE", "ERROR"}, rows)
@@ -378,70 +377,31 @@ func FormatLogs(res retrieve.LogsResult) string {
 	return out
 }
 
-func formatDeadLetterSuffix(m map[string]any) string { //allow:dynamic-map formats dead-letter metadata from arbitrary log entry map
+func formatDeadLetterSuffix(it state.LogEntry) string {
 	var b strings.Builder
 	b.WriteString(" dead_lettered")
-	if cnt := formatOptionalNumber(m, "dead_letter_count", ""); cnt != "" {
-		b.WriteByte('=')
-		b.WriteString(cnt)
+	if it.DeadLetterCount != nil {
+		fmt.Fprintf(&b, "=%d", *it.DeadLetterCount)
 	}
-	if seqs := formatEventSeqs(m["event_seqs"]); seqs != "" {
+	if len(it.EventSeqs) > 0 {
+		parts := make([]string, len(it.EventSeqs))
+		for i, n := range it.EventSeqs {
+			parts[i] = strconv.Itoa(n)
+		}
 		b.WriteString(" seqs=")
-		b.WriteString(seqs)
-		if trunc, _ := m["event_seqs_truncated"].(bool); trunc {
+		b.WriteString(strings.Join(parts, ","))
+		if it.EventSeqsTruncated {
 			b.WriteString(",+...")
 		}
 	}
 	return b.String()
 }
 
-func formatEventSeqs(raw any) string {
-	var parts []string
-	appendNum := func(v any) {
-		switch n := v.(type) {
-		case int:
-			parts = append(parts, strconv.Itoa(n))
-		case int64:
-			parts = append(parts, strconv.FormatInt(n, 10))
-		case float64:
-			parts = append(parts, strconv.Itoa(int(n)))
-		}
-	}
-	switch s := raw.(type) {
-	case []int:
-		parts = make([]string, 0, len(s))
-		for _, n := range s {
-			parts = append(parts, strconv.Itoa(n))
-		}
-	case []int64:
-		parts = make([]string, 0, len(s))
-		for _, n := range s {
-			parts = append(parts, strconv.FormatInt(n, 10))
-		}
-	case []any:
-		parts = make([]string, 0, len(s))
-		for _, item := range s {
-			appendNum(item)
-		}
-	}
-	return strings.Join(parts, ",")
-}
-
-func formatOptionalNumber(m map[string]any, key, suffix string) string { //allow:dynamic-map formats numeric field from arbitrary summary map
-	raw, ok := m[key]
-	if !ok || raw == nil {
+func formatOptionalInt(v *int, suffix string) string {
+	if v == nil {
 		return ""
 	}
-	switch v := raw.(type) {
-	case int:
-		return strconv.Itoa(v) + suffix
-	case int64:
-		return strconv.FormatInt(v, 10) + suffix
-	case float64:
-		return strconv.Itoa(int(v)) + suffix
-	default:
-		return ""
-	}
+	return strconv.Itoa(*v) + suffix
 }
 
 func truncateRunesLine(s string, maxLen int) string {
@@ -452,7 +412,7 @@ func truncateRunesLine(s string, maxLen int) string {
 	return string(r[:maxLen-3]) + "..."
 }
 
-// FormatExportView renders bf view export output.
+// FormatExportView renders bf export output.
 func FormatExportView(res records.ExportViewResult) string {
 	mode := "exported"
 	if res.DryRun {
@@ -468,9 +428,9 @@ func FormatExportView(res records.ExportViewResult) string {
 func FormatStateShow(spec config.LoopSpec, st *state.LoopState) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "loop: %s\n", SanitizeLine(spec.Name))
-	fmt.Fprintf(&b, "config: mode=%s enabled=%v group=%s pool=%s timeout=%s network=%v home=%s\n",
+	fmt.Fprintf(&b, "config: mode=%s enabled=%v group=%s pool=%s timeout=%s require_network=%v home=%s\n",
 		SanitizeLine(spec.Mode), spec.Enabled, emptyDash(spec.Group), emptyDash(spec.Pool),
-		spec.Timeout, spec.Network, SanitizeLine(spec.Home))
+		spec.Timeout, spec.RequireNetwork, SanitizeLine(spec.Home))
 	if spec.View != "" {
 		fmt.Fprintf(&b, "view: %s\n", SanitizeLine(spec.View))
 	}
@@ -527,7 +487,7 @@ func emptyDash(s string) string {
 }
 
 // FormatDoctor renders bf doctor unified health audit output.
-func FormatDoctor(res retrieve.DoctorResult, p ColorProfile) string {
+func FormatDoctor(res health.DoctorResult, p ColorProfile) string {
 	var b strings.Builder
 	status := Colorize(p, "32", "ok")
 	if !res.OK {
@@ -552,4 +512,97 @@ func FormatDoctor(res retrieve.DoctorResult, p ColorProfile) string {
 		}
 	}
 	return b.String()
+}
+
+// FormatTrackSeen renders bf track seen output in plain text.
+func FormatTrackSeen(res state.SeenResult) string {
+	switch res.Mode {
+	case "check":
+		return fmt.Sprintf("seen %s: found=%v count=%d\n", SanitizeLine(res.Loop), res.Found, res.Count)
+	case "add":
+		label := "seen"
+		if res.DryRun {
+			label = "would record seen"
+		}
+		return fmt.Sprintf("%s %s: added=%d count=%d\n", label, SanitizeLine(res.Loop), res.Added, res.Count)
+	default:
+		if len(res.Entries) == 0 {
+			return fmt.Sprintf("(no seen entries for %s)\n", SanitizeLine(res.Loop))
+		}
+		keys := make([]string, 0, len(res.Entries))
+		for k := range res.Entries {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		rows := make([][]string, len(keys))
+		for i, k := range keys {
+			ent := res.Entries[k]
+			rows[i] = []string{SanitizeLine(k), emptyDash(ent.Hash), emptyDash(ent.SeenAt)}
+		}
+		return FormatTable([]string{"REF", "HASH", "SEEN_AT"}, rows)
+	}
+}
+
+// FormatTrackDecide renders bf track decide output in plain text.
+func FormatTrackDecide(res state.DecideResult) string {
+	switch res.Mode {
+	case "check":
+		return fmt.Sprintf("decide %s: suppressed=%v count=%d\n", SanitizeLine(res.Loop), res.Suppressed, res.Count)
+	case "set":
+		label := "decide"
+		if res.DryRun {
+			label = "would update decide"
+		}
+		return fmt.Sprintf("%s %s: count=%d\n", label, SanitizeLine(res.Loop), res.Count)
+	default:
+		if len(res.Entries) == 0 {
+			return fmt.Sprintf("(no decisions for %s)\n", SanitizeLine(res.Loop))
+		}
+		keys := make([]string, 0, len(res.Entries))
+		for k := range res.Entries {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		rows := make([][]string, len(keys))
+		for i, k := range keys {
+			ent := res.Entries[k]
+			rows[i] = []string{
+				SanitizeLine(k),
+				SanitizeLine(ent.Action),
+				emptyDash(ent.Ref),
+				emptyDash(ent.Until),
+				emptyDash(ent.Reason),
+				emptyDash(ent.UpdatedAt),
+			}
+		}
+		return FormatTable([]string{"KEY", "ACTION", "REF", "UNTIL", "REASON", "UPDATED_AT"}, rows)
+	}
+}
+
+// FormatTrackCooldown renders bf track cooldown output in plain text.
+func FormatTrackCooldown(res state.CooldownResult) string {
+	switch res.Mode {
+	case "check":
+		return fmt.Sprintf("cooldown %s: active=%v count=%d\n", SanitizeLine(res.Loop), res.Active, res.Count)
+	case "set":
+		label := "cooldown"
+		if res.DryRun {
+			label = "would set cooldown"
+		}
+		return fmt.Sprintf("%s %s: count=%d\n", label, SanitizeLine(res.Loop), res.Count)
+	default:
+		if len(res.Entries) == 0 {
+			return fmt.Sprintf("(no cooldown entries for %s)\n", SanitizeLine(res.Loop))
+		}
+		keys := make([]string, 0, len(res.Entries))
+		for k := range res.Entries {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		rows := make([][]string, len(keys))
+		for i, k := range keys {
+			rows[i] = []string{SanitizeLine(k), SanitizeLine(res.Entries[k])}
+		}
+		return FormatTable([]string{"KEY", "LAST_SET"}, rows)
+	}
 }

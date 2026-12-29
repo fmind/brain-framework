@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func openTempStore(t *testing.T) *fsx.Store {
@@ -61,7 +62,11 @@ func TestNestedLoopStatePauseResetAndLocking(t *testing.T) {
 	secret := "sk_" + "live_SUPERSECRET123456789"
 	big := strings.Repeat("x", 6000)
 	if _, err := state.UpdateLoopState(store, "sync", []string{secret}, func(s *state.LoopState) {
-		s.LastRun = map[string]any{"ok": true, "records": 3, "blob": big, "tok": secret}
+		s.LastRun = state.RunSummary{
+			OK:      new(true),
+			Records: new(3),
+			Extra:   map[string]any{"blob": big, "tok": secret},
+		}
 		s.Error = "failed with " + secret
 		s.Status = "failed"
 		s.ConsecutiveFailures = 2
@@ -76,8 +81,7 @@ func TestNestedLoopStatePauseResetAndLocking(t *testing.T) {
 	if strings.Contains(st.Error, secret) {
 		t.Fatalf("error leaked secret: %q", st.Error)
 	}
-	trunc, _ := st.LastRun["truncated"].(bool)
-	if !trunc || st.LastRun["records"] != float64(3) {
+	if !st.LastRun.Truncated || st.LastRun.Records == nil || *st.LastRun.Records != 3 {
 		t.Fatalf("unexpected compact summary: %+v", st.LastRun)
 	}
 
@@ -266,5 +270,119 @@ func TestEventBusDedupeTailHealAndListVisibility(t *testing.T) {
 	first, latest, err := state.EventBounds(store)
 	if err != nil || first != 1 || latest != 5 {
 		t.Fatalf("bounds = (%d, %d) err=%v, want (1, 5)", first, latest, err)
+	}
+}
+
+func TestLogsEffectiveTimeMergeRedactAndTypeMismatchFallbacks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	// 1. Legacy ended/started timestamps sort cleanly across multi-loop ReadLogs with --limit.
+	if err := os.MkdirAll(store.Abs(state.LogsDirRel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logA := `{"ended":"2026-10-01T10:00:00Z","loop":"a","message":"old-a"}` + "\n" +
+		`{"ended":"2026-10-03T10:00:00Z","loop":"a","message":"newest-a"}` + "\n"
+	logB := `{"time":"2026-10-02T10:00:00Z","loop":"b","message":"mid-b"}` + "\n"
+	if err := os.WriteFile(store.Abs(state.LogRel("a")), []byte(logA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.Abs(state.LogRel("b")), []byte(logB), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := state.ReadLogs(store, "testbrain", state.LogsOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("ReadLogs: %v", err)
+	}
+	if len(res.Items) != 2 || res.Items[0].Message != "mid-b" || res.Items[1].Message != "newest-a" {
+		t.Fatalf("unexpected effective-time multi merge: %+v", res.Items)
+	}
+
+	// 2. LogEntry.Redact redacts secrets across ALL string fields.
+	sec := "SUPER_SECRET_TOKEN_987654"
+	red := model.NewRedactor([]string{sec})
+	entry := state.LogEntry{
+		Time:     "2026-10-01T00:00:00Z " + sec,
+		Ended:    sec,
+		Started:  sec,
+		Loop:     "lp-" + sec,
+		Run:      "run-" + sec,
+		RunID:    "rid-" + sec,
+		Severity: "INFO-" + sec,
+		Trigger:  "trig-" + sec,
+		Message:  "msg-" + sec,
+		Error:    "err-" + sec,
+		Stderr:   "stderr-" + sec,
+	}
+	safe := entry.Redact(red)
+	encodedSafe, err := model.EncodeJSON(safe)
+	if err != nil {
+		t.Fatalf("EncodeJSON redacted LogEntry: %v", err)
+	}
+	if strings.Contains(string(encodedSafe), sec) {
+		t.Fatalf("LogEntry.Redact leaked secret: %s", encodedSafe)
+	}
+
+	// 3. DecodeLogEntry fallback preserves Extra, Summary, non-string error, and IsError()=true.
+	rawLog := []byte(`{"time":"2026-10-04T00:00:00Z","severity":"INFO","message":"upstream failed","error":{"code":502},"duration_ms":12.5,"request_id":"r1","dead_lettered":true,"dead_letter_count":2,"event_seqs":[1,2],"summary":{"added":3,"notes":["concepts/a.md"]}}`)
+	decoded, err := state.DecodeLogEntry(rawLog, "test.jsonl")
+	if err != nil {
+		t.Fatalf("DecodeLogEntry fallback: %v", err)
+	}
+	if !decoded.IsError() {
+		t.Fatalf("expected IsError()=true for object error payload: %+v", decoded)
+	}
+	if decoded.Extra["request_id"] != "r1" || decoded.Extra["duration_ms"] != 12.5 {
+		t.Fatalf("fallback dropped Extra fields: %+v", decoded.Extra)
+	}
+	if !decoded.DeadLettered || decoded.DeadLetterCount == nil || *decoded.DeadLetterCount != 2 || len(decoded.EventSeqs) != 2 {
+		t.Fatalf("fallback dropped dead-letter fields: %+v", decoded)
+	}
+	if decoded.Summary == nil || decoded.Summary.Added == nil || *decoded.Summary.Added != 3 {
+		t.Fatalf("fallback dropped valid Summary counter: %+v", decoded.Summary)
+	}
+	encDecoded, err := model.EncodeJSON(decoded)
+	if err != nil {
+		t.Fatalf("EncodeJSON fallback LogEntry failed: %v", err)
+	}
+	if !strings.Contains(string(encDecoded), `"code":502`) || !strings.Contains(string(encDecoded), `"duration_ms":12.5`) || !strings.Contains(string(encDecoded), `"request_id":"r1"`) {
+		t.Fatalf("EncodeJSON fallback LogEntry omitted Extra fields: %s", encDecoded)
+	}
+
+	// 4. ParseRunSummary fallback preserves valid counters and mismatched/unknown keys.
+	sum, err := state.ParseRunSummary([]byte(`{"added":3,"notes":["concepts/a.md"],"custom":"ok"}`), "lp", nil)
+	if err != nil {
+		t.Fatalf("ParseRunSummary fallback: %v", err)
+	}
+	if !sum.HasCorpusChange() || sum.Added == nil || *sum.Added != 3 || sum.Extra["custom"] != "ok" {
+		t.Fatalf("ParseRunSummary lost fields: %+v", sum)
+	}
+	encSum, err := model.EncodeJSON(sum)
+	if err != nil {
+		t.Fatalf("EncodeJSON fallback RunSummary failed: %v", err)
+	}
+	if !strings.Contains(string(encSum), `"added":3`) || !strings.Contains(string(encSum), `"concepts/a.md"`) || !strings.Contains(string(encSum), `"custom":"ok"`) {
+		t.Fatalf("EncodeJSON fallback RunSummary omitted fields: %s", encSum)
+	}
+
+	// 5. ReadLogs backfill clears colliding non-string/null "loop" in Extra so JSON encoding succeeds.
+	weirdLog := `{"time":"2026-10-05T00:00:00Z","loop":123,"message":"tick"}` + "\n" +
+		`{"time":"2026-10-05T00:01:00Z","loop":null,"error":{"code":502}}` + "\n"
+	if err := os.WriteFile(store.Abs(state.LogRel("weird")), []byte(weirdLog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	weirdRes, err := state.ReadLogs(store, "testbrain", state.LogsOptions{Loop: "weird"})
+	if err != nil || len(weirdRes.Items) != 2 {
+		t.Fatalf("ReadLogs weird: %+v err=%v", weirdRes, err)
+	}
+	if encWeird, err := model.EncodeJSON(weirdRes); err != nil {
+		t.Fatalf("EncodeJSON ReadLogs with non-string loop failed: %v", err)
+	} else if !strings.Contains(string(encWeird), `"loop":"weird"`) || !strings.Contains(string(encWeird), `"code":502`) {
+		t.Fatalf("unexpected encoded weird logs: %s", encWeird)
 	}
 }

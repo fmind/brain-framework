@@ -5,6 +5,7 @@
 min_version = "2026.12.12"
 
 [settings]
+disable_backends = ["asdf"]
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 locked_require_checksum = true
@@ -23,21 +24,24 @@ dir = "{{config_root}}"
 GOTOOLCHAIN = "local"
 
 [tools]
-arbitre = { version = "3.1.0", os = ["linux", "macos"] }
-betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
-dprint = { version = "0.67.2", os = ["linux", "macos"] }
+arbitre = "3.2.0"
+betterleaks = "2.0.3"
+dprint = "0.67.2"
 go = "1.27.5"
-golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
-goreleaser = { version = "2.20.7", os = ["linux", "macos"] }
+golangci-lint = "2.16.0"
+goreleaser = "2.20.7"
 gotestsum = "1.13.0"
-lefthook = { version = "2.3.3", os = ["linux", "macos"] }
-lychee = { version = "0.24.2", os = ["linux", "macos"] }
+lefthook = "2.3.3"
+lychee = "0.24.2"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
+shellcheck = "0.12.0"
+typos = "1.53.0"
+vale = "3.33.1"
 
 [tasks.all]
-description = "Run check, test, coverage, and build"
-run = [{ task = "check" }, { task = "test" }, { task = "coverage" }, { task = "build" }]
+description = "Run check and test in parallel, then coverage and build"
+depends = ["check", "test"]
+run = [{ task = "coverage" }, { task = "build" }]
 
 [tasks.bench]
 description = "Run scale and latency benchmarks against synthetic disk corpora"
@@ -48,10 +52,6 @@ run = "go run ./cmd/bf-bench --records 2000 --notes 100 --repeats 3 --batch 100 
 description = "Compile all Go packages"
 env = { CGO_ENABLED = "0" }
 run = "go build -trimpath ./..."
-
-[tasks.caps]
-description = "Audit Go dependency capabilities with Google Capslock (requires network on first run)"
-run = "go tool -modfile=tools/capslock.mod capslock -packages=./..."
 
 [tasks.check]
 description = "Run all offline static checks"
@@ -67,8 +67,10 @@ run = [
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
+  "typos",
+  "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md docs skills .agents",
   "lychee --offline --include-fragments --no-progress --extensions md .",
-  "arbitre --strict-exit",
+  "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
@@ -103,8 +105,9 @@ description = "Run online security audits (weekly in security.yml)"
 output = "summary"
 run = [
   { task = "vuln" },
-  { task = "caps" },
+  "mise audit --no-global",
   "arbitre --online=strict --strict-exit",
+  "lychee --include-fragments --no-progress --max-concurrency 4 --retry-wait-time 5 --timeout 20 --max-retries 5 --extensions md .",
 ]
 
 [tasks.test]
@@ -113,14 +116,12 @@ env.TZ = "UTC"
 run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
-description = "Upgrade Go deps, Go tools, mise pins, GitHub Actions SHAs, and dprint plugins"
+description = "Upgrade Go deps, Go tools, GitHub Actions SHAs, and dprint plugins"
 run = [
   "go get -u ./...",
   "go get -u tool",
-  "go get -modfile=tools/capslock.mod -u tool",
   "go get -modfile=tools/govulncheck.mod -u tool",
   "go mod tidy",
-  "dot tool mise upgrade",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",
 ]

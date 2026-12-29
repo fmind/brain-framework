@@ -3,23 +3,23 @@
 lockfile_version = 5
 
 [[tools.arbitre]]
-version = "3.1.0"
+version = "3.2.0"
 backend = "packslip:github.com/jdx/arbitre"
-specifiers = ["3.1.0"]
+specifiers = ["3.2.0"]
 
 [tools.arbitre."platforms.linux-arm64"]
-checksum = "sha256:e0adaa491c40591e6220c27c305124bcf9dde8d0c8dfd9264965a92e7b893156"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_linux_arm64.tar.gz"
+checksum = "sha256:3e2674a588bcec47047b0a722b144e0712b04f93f629ad6ee4b0234356c37894"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_linux_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [tools.arbitre."platforms.linux-x64"]
-checksum = "sha256:158fc62366da34cf3461e2b606ca64026c62bbc1c85b2e4b97d31a64ed9a13e9"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_linux_amd64.tar.gz"
+checksum = "sha256:6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [tools.arbitre."platforms.macos-arm64"]
-checksum = "sha256:930459d98e3006c5d1db3758971975f080d2e49600415a48c856d95f023f52e4"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_darwin_arm64.tar.gz"
+checksum = "sha256:0350a73ab4ee32768699dcdf3d0d89c098061762304cc693d5ae707a78a295d8"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_darwin_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [[tools.betterleaks]]
@@ -222,3 +222,49 @@ checksum = "sha256:4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c
 checksum_source = "mise-versions"
 url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.aarch64.tar.xz"
 url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569010"
+
+[[tools.typos]]
+version = "1.53.0"
+backend = "aqua:crate-ci/typos"
+specifiers = ["1.53.0"]
+
+[tools.typos."platforms.linux-arm64"]
+checksum = "sha256:836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6"
+checksum_source = "mise-versions"
+url = "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/crate-ci/typos/releases/assets/815613697"
+
+[tools.typos."platforms.linux-x64"]
+checksum = "sha256:e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681"
+checksum_source = "mise-versions"
+url = "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/crate-ci/typos/releases/assets/815616265"
+
+[tools.typos."platforms.macos-arm64"]
+checksum = "sha256:a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92717"
+checksum_source = "mise-versions"
+url = "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/crate-ci/typos/releases/assets/815617361"
+
+[[tools.vale]]
+version = "3.33.1"
+backend = "aqua:vale-cli/vale"
+specifiers = ["3.33.1"]
+
+[tools.vale."platforms.linux-arm64"]
+checksum = "sha256:5b1f5264c0062dbeda43b1e8ed05d7217089082c1789117652f5804775eb0e7b"
+checksum_source = "mise-versions"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924166055"
+
+[tools.vale."platforms.linux-x64"]
+checksum = "sha256:72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1"
+checksum_source = "mise-versions"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_Linux_64-bit.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924165903"
+
+[tools.vale."platforms.macos-arm64"]
+checksum = "sha256:1fb26df729afdce1c932b22bcbaea08bedbec8d81d45dbf7760ffe371f8366c8"
+checksum_source = "mise-versions"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_macOS_arm64.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924166132"

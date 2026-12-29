@@ -1,0 +1,25 @@
+# Docs: https://github.com/crate-ci/typos/blob/master/docs/reference.md
+
+[files]
+ignore-hidden = false
+extend-exclude = [".git/**"]
+
+[default]
+locale = "en-us"
+
+[default.extend-words]
+Anc = "Anc" # CamelCase segment in test fixture name BadAnc
+Nd = "Nd" # Variable/label segment in internal/tui
+anc = "anc" # Short variable name in tests
+approuve = "approuve" # French fixture string in internal/index
+arbitre = "arbitre" # GitHub Actions linter (jdx/arbitre)
+dayly = "dayly" # Intentional typo test fixture in internal/cronexpr
+dout = "dout" # Test variable name in internal/render
+dows = "dows" # Day-of-week slice variable in internal/cronexpr
+failer = "failer" # Test helper name in internal/runtime
+inh = "inh" # Test variable abbreviation in internal/config
+nd = "nd" # Short variable/name segment in internal/retrieve
+pn = "pn" # Short variable name in internal/index
+ptd = "ptd" # Test variable abbreviation in internal/model
+unparseable = "unparseable" # Accepted spelling in error message
+valide = "valide" # French fixture string in claim_retrieval_test.go

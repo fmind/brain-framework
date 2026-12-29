@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/eval.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/eval.schema.json
 cases:
   - name: policy-keyboard-navigation
     engine: query
@@ -8,7 +8,8 @@ cases:
     max_rank: 1
   - name: issue-keyboard-navigation
     engine: query
-    scope: issues
+    scopes:
+      - issues
     query: keyboard navigation
     expect_refs:
       - issues:WEB-1
@@ -22,13 +23,13 @@ cases:
       - actions/launch-review/index.md
   - name: section-read-decision
     engine: read
-    query: projects/website.md#decision
+    target: projects/website.md#decision
     expect_kind: section
     expect_anchor: decision
     expect_refs:
       - projects/website.md
   - name: alias-read-launch-policy
     engine: read
-    query: policy:launch
+    target: policy:launch
     expect_refs:
       - concepts/launch-policy.md

@@ -6,13 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestAllFormattersAndWatchStream(t *testing.T) {
@@ -72,22 +73,22 @@ func TestAllFormattersAndWatchStream(t *testing.T) {
 	if !strings.Contains(revOut, "a.md") || !strings.Contains(revOut, "2026-01-01!") || !strings.Contains(revOut, "truncated") || !strings.Contains(revOut, "issues:1") {
 		t.Fatalf("FormatReview: %q", revOut)
 	}
-	chkOut := render.FormatCheck(retrieve.CheckResult{
+	chkOut := render.FormatCheck(health.CheckResult{
 		OK: false, Notes: 1, Records: 2, ErrorCount: 1, WarningCount: 1, AdvisoryCount: 1,
-		Errors:     []retrieve.CheckIssue{{Kind: "broken_link", Ref: "a.md", Message: "missing", Hint: "fix ref"}},
-		Warnings:   []retrieve.CheckIssue{{Kind: "citation", Ref: "a.md", Message: "uncited"}},
-		Advisories: []retrieve.CheckIssue{{Kind: "scale", Message: "large"}},
+		Errors:     []health.CheckIssue{{Kind: "broken_link", Ref: "a.md", Message: "missing", Hint: "fix ref"}},
+		Warnings:   []health.CheckIssue{{Kind: "citation", Ref: "a.md", Message: "uncited"}},
+		Advisories: []health.CheckIssue{{Kind: "scale", Message: "large"}},
 	}, p)
 	if !strings.Contains(chkOut, "failed") || !strings.Contains(chkOut, "broken_link") || !strings.Contains(chkOut, "hint: fix ref") || !strings.Contains(chkOut, "advisory[scale]") {
 		t.Fatalf("FormatCheck: %q", chkOut)
 	}
-	stOut := render.FormatStatus(retrieve.StatusResult{
+	stOut := render.FormatStatus(health.StatusResult{
 		OK: true, Brain: "b", Notes: 1, Records: 2, InsideBrain: true, WatchRunning: true,
-		Sources:      []retrieve.SourceCount{{Source: "items", Records: 2}},
+		Sources:      []health.SourceCount{{Source: "items", Records: 2}},
 		IndexStale:   true,
 		UnbuiltNotes: []string{"a.md"},
 		Orphans:      state.OrphanSet{States: []string{"old"}},
-		Loops:        []retrieve.LoopStatusRow{{Name: "l1", Mode: "cycle", Status: "failed", Reasons: []string{"failed"}, Trigger: "every 5m", Error: "boom"}, {Name: "l2", Mode: "cycle", Paused: true}},
+		Loops:        []health.LoopStatusRow{{Name: "l1", Mode: "cycle", Status: "failed", Reasons: []string{"failed"}, Trigger: "every 5m", Error: "boom"}, {Name: "l2", Mode: "cycle", Paused: true}},
 	}, p)
 	if !strings.Contains(stOut, "attention") || !strings.Contains(stOut, "watch_running=true") || !strings.Contains(stOut, "items=2") || !strings.Contains(stOut, "boom") || !strings.Contains(stOut, "paused") || !strings.Contains(stOut, "orphans: 1") {
 		t.Fatalf("FormatStatus: %q", stOut)
@@ -101,10 +102,10 @@ func TestAllFormattersAndWatchStream(t *testing.T) {
 	if got := render.FormatEvents(state.ListEventsResult{}); !strings.Contains(got, "no events") {
 		t.Fatalf("FormatEvents empty: %q", got)
 	}
-	if got := render.FormatLogs(retrieve.LogsResult{Count: 1, Truncated: true, Items: []map[string]any{{"loop": "a", "run_id": "r1", "exit_code": 1, "duration_ms": 25, "severity": "ERROR", "message": "ok"}}}); !strings.Contains(got, "r1") || !strings.Contains(got, "25ms") || !strings.Contains(got, "truncated: showing 1; pass --all or --limit") {
+	if got := render.FormatLogs(state.LogsResult{Count: 1, Truncated: true, Items: []state.LogEntry{{Loop: "a", RunID: "r1", ExitCode: new(1), DurationMs: new(25), Severity: "ERROR", Message: "ok"}}}); !strings.Contains(got, "r1") || !strings.Contains(got, "25ms") || !strings.Contains(got, "truncated: showing 1; pass --all or --limit") {
 		t.Fatalf("FormatLogs: %q", got)
 	}
-	if got := render.FormatLogs(retrieve.LogsResult{}); !strings.Contains(got, "no logs") {
+	if got := render.FormatLogs(state.LogsResult{}); !strings.Contains(got, "no logs") {
 		t.Fatalf("FormatLogs empty: %q", got)
 	}
 	if got := render.FormatExportView(records.ExportViewResult{View: "v", Dest: "/tmp/x", DryRun: true}); !strings.Contains(got, "dry-run") {
@@ -145,5 +146,69 @@ func TestAllFormattersAndWatchStream(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	if render.ResolveColorProfile("auto", false, true) != render.ColorNone {
 		t.Fatal("expected TERM=dumb -> ColorNone")
+	}
+}
+
+func TestFormatTrackLoopDataTablesAndModes(t *testing.T) {
+	t.Parallel()
+	seenList := render.FormatTrackSeen(state.SeenResult{
+		Loop: "sync",
+		Mode: "list",
+		Entries: map[string]state.SeenEntry{
+			"item:2": {Hash: "h2", SeenAt: "2026-12-29T00:00:00Z"},
+			"item:1": {Hash: "h1", SeenAt: "2026-12-28T00:00:00Z"},
+		},
+	})
+	if !strings.Contains(seenList, "REF") || !strings.Contains(seenList, "item:1") || !strings.Contains(seenList, "item:2") {
+		t.Fatalf("FormatTrackSeen list = %q", seenList)
+	}
+	if got := render.FormatTrackSeen(state.SeenResult{Loop: "sync", Mode: "check", Found: true, Count: 2}); !strings.Contains(got, "found=true") {
+		t.Fatalf("FormatTrackSeen check = %q", got)
+	}
+	if got := render.FormatTrackSeen(state.SeenResult{Loop: "sync", Mode: "add", Added: 1, Count: 3, DryRun: true}); !strings.Contains(got, "would record seen") {
+		t.Fatalf("FormatTrackSeen dry-run = %q", got)
+	}
+	if got := render.FormatTrackSeen(state.SeenResult{Loop: "sync", Mode: "list"}); !strings.Contains(got, "(no seen entries") {
+		t.Fatalf("FormatTrackSeen empty = %q", got)
+	}
+
+	decideList := render.FormatTrackDecide(state.DecideResult{
+		Loop: "sync",
+		Mode: "list",
+		Entries: map[string]state.DecisionEntry{
+			"k1": {Action: "ignore", Ref: "item:1", Reason: "noise", UpdatedAt: "2026-12-29T00:00:00Z"},
+		},
+	})
+	if !strings.Contains(decideList, "KEY") || !strings.Contains(decideList, "ignore") || !strings.Contains(decideList, "noise") {
+		t.Fatalf("FormatTrackDecide list = %q", decideList)
+	}
+	if got := render.FormatTrackDecide(state.DecideResult{Loop: "sync", Mode: "check", Suppressed: true, Count: 1}); !strings.Contains(got, "suppressed=true") {
+		t.Fatalf("FormatTrackDecide check = %q", got)
+	}
+	if got := render.FormatTrackDecide(state.DecideResult{Loop: "sync", Mode: "set", Count: 1, DryRun: true}); !strings.Contains(got, "would update decide") {
+		t.Fatalf("FormatTrackDecide set = %q", got)
+	}
+	if got := render.FormatTrackDecide(state.DecideResult{Loop: "sync", Mode: "list"}); !strings.Contains(got, "(no decisions") {
+		t.Fatalf("FormatTrackDecide empty = %q", got)
+	}
+
+	cdList := render.FormatTrackCooldown(state.CooldownResult{
+		Loop: "sync",
+		Mode: "list",
+		Entries: map[string]string{
+			"alert:1": "2026-12-29T01:00:00Z",
+		},
+	})
+	if !strings.Contains(cdList, "LAST_SET") || !strings.Contains(cdList, "alert:1") {
+		t.Fatalf("FormatTrackCooldown list = %q", cdList)
+	}
+	if got := render.FormatTrackCooldown(state.CooldownResult{Loop: "sync", Mode: "check", Active: true, Count: 1}); !strings.Contains(got, "active=true") {
+		t.Fatalf("FormatTrackCooldown check = %q", got)
+	}
+	if got := render.FormatTrackCooldown(state.CooldownResult{Loop: "sync", Mode: "set", Count: 1, DryRun: true}); !strings.Contains(got, "would set cooldown") {
+		t.Fatalf("FormatTrackCooldown set = %q", got)
+	}
+	if got := render.FormatTrackCooldown(state.CooldownResult{Loop: "sync", Mode: "list"}); !strings.Contains(got, "(no cooldown entries") {
+		t.Fatalf("FormatTrackCooldown empty = %q", got)
 	}
 }

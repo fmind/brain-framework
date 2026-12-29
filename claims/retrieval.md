@@ -23,7 +23,7 @@ Steps:
 - [x] Diacritic-folded FTS5 search hits section anchor
 - [x] View with search: exclude uses scan fallback and blocks live exclude_attrs
 - [x] Batch read --budget strictly caps total stdout bytes
-- [x] View export scrubs private notes/sections and omits search: exclude
+- [x] bf export scrubs private notes/sections and omits search: exclude
 - [x] Native bf eval evaluates query, read, export_view, and MRR in-process
 
 Status: [implemented] | Source: [`claim_retrieval_test.go`](../claim_retrieval_test.go) | Tags: `retrieval` `security`

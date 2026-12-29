@@ -2,7 +2,7 @@
 name: bf
 description: "Work with a Brain Framework brain (bf, /bf): query and author Markdown notes, inspect JSONL memories, and run or debug loops, sensors, and daemons."
 license: MIT
-compatibility: Requires Brain Framework 44 (bf) on Linux or macOS.
+compatibility: Requires Brain Framework 45 (bf) on Linux or macOS.
 ---
 
 # Brain Framework (`/bf`)
@@ -24,18 +24,18 @@ Offline `bf` reads enter model context, so never leak private passages, refs, or
 
 ### Files and commands
 
-- **Config (`bf.yaml`, `version: 26`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
-- **Loops**: Standalone executables declared explicitly via `run:` (and optional `args:`) in `bf.yaml`, anywhere you prefer. Groups support `extends:`, loops accept `active_hours:`/`debounce:`, and partial `ingest:` overrides inherit parent settings.
+- **Config (`bf.yaml`, `version: 27`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
+- **Loops**: Standalone executables declared explicitly via `run:` (and optional `args:`) in `bf.yaml`, anywhere you prefer. Groups support `extends:`, loops accept `active_hours:`/`debounce:`/`require_network:`, and partial `ingest:` overrides inherit parent settings.
 - **Canonical data**: `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`) and private durable `logs/<loop>.jsonl`.
 - **Internal state**: Disposable `.bf/cache/index.sqlite3` (v8), `.bf/state/loops/<name>.json`, `.bf/state/events.jsonl`, and `.bf/locks/*.lock`.
-- **Read-only commands**: `status` (supports `--min-failures`, `--failure-grace`, `shrinking`, `empty_snapshot`), `review`, `query`, `read`, `doctor` (unified `status` + `check` + optional `--eval`/`--baseline`), `eval`, `events` (hides `notes.built` by default), `logs` (`--errors` ignores exit `10`/`75`), `state show`, `check` (audits `logs/*.jsonl` and `events.jsonl` tails), and `schema` (`bf|record|eval`).
-- **Scoped views**: Global `--view NAME`, `BF_VIEW`, or loop/group `view:` confine `status`, `review`, `query`, and `read` fail-closed (`exclude_attrs` and `source_filters` require `bf view export`).
-- **Write and run commands**: `init`, `build`, `ingest`, `run`, `pause`, `resume`, `emit`, `watch`, `state reset|prune|seen|decide|cooldown`, and `view export`.
+- **Read-only commands**: `status` (supports `--every DUR`, `--min-failures`, `--failure-grace`, `shrinking`, `empty_snapshot`), `review` (positional `REF...`), `query`, `read`, `doctor` (unified `status` + `check` + `--strict` + optional `--eval`/`--baseline`), `eval` (positional `FILE`), `events` (hides `notes.built` by default), `logs` (`--errors` ignores exit `10`/`75`), `state show`, `check` (audits `logs/*.jsonl` and `events.jsonl` tails), and `schema` (`bf|record|eval`).
+- **Scoped views**: Global `--view NAME`, `BF_VIEW`, or loop/group `view:` confine `status`, `review`, `query`, and `read` fail-closed (`views.<name>.export` with `exclude_attrs` or `source_filters` requires `bf export`).
+- **Write and run commands**: `init`, `build`, `ingest`, `export`, `run`, `pause`, `resume`, `emit`, `watch`, `state reset|prune`, and `track seen|decide|cooldown`.
 - **Safety**: Preview with `--dry-run` and run loops only with authority, never on untrusted checkouts.
 
 ## 1. Orient, Search, and Read
 
-Commands default to compact plain text; pass global `--json` for structured envelopes (pretty on TTY, compact when piped), `--jsonl` on `query`/`events`/`logs`/`watch`, or `--raw` on `read`.
+Commands default to compact plain text. Pass global `--json` for structured envelopes (pretty on TTY, compact when piped), `--jsonl` on `query`/`events`/`logs`/`watch`, or `--raw` on `read`.
 
 ### Workflow
 

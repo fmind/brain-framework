@@ -7,10 +7,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes int, extra []string) QueryItem {
@@ -45,7 +45,7 @@ func recordToQueryItem(rec model.Record, score float64, anchor string, secBytes 
 // (falling back to raw Markdown or rec.Text when plain section text is unavailable).
 func buildFTSSnippet(store *fsx.Store, h index.SearchHit, clauses []index.QueryClause, width int) string {
 	spec := buildSnippetSpec(clauses)
-	if h.Record.Kind == "note" && h.Anchor != "" && markdown.IsAllowedNotePath(h.Record.Ref) {
+	if h.Record.Kind == "note" && h.Anchor != "" && model.IsAllowedNotePath(h.Record.Ref) {
 		sliceText := extractPlainSectionText(h.Record, h.Anchor)
 		if sliceText == "" && h.SectionBytes > 0 {
 			sliceText = readSectionMarkdown(store, h.Record.Ref, h.SectionStart, h.SectionBytes)

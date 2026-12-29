@@ -8,15 +8,15 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/render"
 )
 
 // ErrSIGINT signals exit code 130 when interrupted by os.Interrupt.
@@ -104,6 +104,7 @@ func buildRootCommand(env *runtimeEnv) *cli.Command {
 			env.cmdInit(),
 			env.cmdBuild(),
 			env.cmdIngest(),
+			env.cmdExport(),
 			env.cmdSchema(),
 			env.cmdQuery(),
 			env.cmdRead(),
@@ -112,7 +113,6 @@ func buildRootCommand(env *runtimeEnv) *cli.Command {
 			env.cmdDoctor(),
 			env.cmdEval(),
 			env.cmdStatus(),
-			env.cmdView(),
 			env.cmdRun(),
 			env.cmdWatch(),
 			env.cmdPause(),
@@ -121,6 +121,7 @@ func buildRootCommand(env *runtimeEnv) *cli.Command {
 			env.cmdEvents(),
 			env.cmdLogs(),
 			env.cmdState(),
+			env.cmdTrack(),
 		},
 	}
 	for _, c := range root.Commands {
@@ -169,11 +170,8 @@ func normalizeCLIArgs(args []string, root *cli.Command) (norm, passthrough []str
 		}
 	}
 	tail := before[start:]
-	switch cmd.Name {
-	case "review":
+	if cmd.Name == "review" {
 		tail = rewriteBareDueFlag(tail)
-	case "status":
-		tail = rewriteBareWatchFlag(tail)
 	}
 	interleaved := InterleaveArgs(tail, valFlags)
 	out := make([]string, 0, len(prefix)+len(interleaved))
@@ -206,31 +204,15 @@ func rewriteBareDueFlag(args []string) []string {
 		if out[i] != "--due" {
 			continue
 		}
-		if i+1 == len(out) || strings.HasPrefix(out[i+1], "-") {
+		if i+1 == len(out) || strings.HasPrefix(out[i+1], "-") || looksLikeReviewRef(out[i+1]) {
 			out[i] = "--due=30d"
 		}
 	}
 	return out
 }
 
-func rewriteBareWatchFlag(args []string) []string {
-	out := make([]string, len(args))
-	copy(out, args)
-	for i := range out {
-		if out[i] != "--watch" {
-			continue
-		}
-		if i+1 == len(out) {
-			out[i] = "--watch=2"
-			continue
-		}
-		if strings.HasPrefix(out[i+1], "-") {
-			if _, err := strconv.Atoi(out[i+1]); err != nil {
-				out[i] = "--watch=2"
-			}
-		}
-	}
-	return out
+func looksLikeReviewRef(tok string) bool {
+	return strings.Contains(tok, "/") || strings.HasSuffix(tok, ".md")
 }
 
 func findSubcommandIndex(args []string, globalVal map[string]bool) int {
@@ -281,6 +263,9 @@ func addValueFlags(dst map[string]bool, flags []cli.Flag) {
 }
 
 func (e *runtimeEnv) handleError(ctx context.Context, args []string, err error) int {
+	if errors.Is(err, syscall.EPIPE) {
+		return model.ExitOK
+	}
 	if errors.Is(context.Cause(ctx), ErrSIGINT) {
 		return model.ExitSIGINT
 	}
@@ -406,8 +391,8 @@ func forbidActiveView(cmd *cli.Command) error {
 	case "query", "read", "review":
 		return nil
 	case "status":
-		if cmd.IsSet("watch") || cmd.Bool("loops") || cmd.Bool("failed") || cmd.String("group") != "" || cmd.String("pool") != "" {
-			return model.NewUsageError(source + " forbids status --watch, --loops, --failed, --group, and --pool")
+		if cmd.String("every") != "" || cmd.Bool("loops") || cmd.Bool("failed") || cmd.String("group") != "" || cmd.String("pool") != "" {
+			return model.NewUsageError(source + " forbids status --every, --loops, --failed, --group, and --pool")
 		}
 		return nil
 	default:

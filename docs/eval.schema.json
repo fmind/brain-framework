@@ -2,6 +2,45 @@
   "$defs": {
     "EvalCase": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "engine": {
+                "const": "read"
+              }
+            },
+            "required": [
+              "engine"
+            ]
+          },
+          "then": {
+            "properties": {
+              "query": false
+            },
+            "required": [
+              "target"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "engine": {
+                "const": "query"
+              }
+            },
+            "required": [
+              "engine"
+            ]
+          },
+          "then": {
+            "properties": {
+              "target": false
+            }
+          }
+        }
+      ],
       "description": "One deterministic retrieval evaluation assertion executed by bf eval.",
       "properties": {
         "all_sources": {
@@ -113,18 +152,15 @@
           "type": "string"
         },
         "query": {
-          "description": "Search text (for engine: query) or read target ref (for engine: read).",
-          "type": "string"
-        },
-        "scope": {
-          "description": "Single scope filter (merged with scopes).",
+          "description": "Search text for engine: query.",
           "type": "string"
         },
         "scopes": {
-          "description": "Multiple scope filters (merged with scope).",
+          "description": "Scope filters (note folders/prefixes or memory source names).",
           "items": {
             "type": "string"
           },
+          "minItems": 1,
           "type": "array"
         },
         "since": {
@@ -137,6 +173,11 @@
         },
         "tag": {
           "description": "Filter by tag.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Read target ref, alias, or note#anchor (required for engine: read).",
+          "minLength": 1,
           "type": "string"
         },
         "type": {
@@ -160,7 +201,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/eval.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/eval.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Declarative retrieval evaluation cases for Brain Framework (evals/cases.yaml).",

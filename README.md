@@ -55,7 +55,7 @@ mindmap
 | Requirement | Details                                                   |
 | :---------- | :-------------------------------------------------------- |
 | Platform    | Linux or macOS (`amd64` / `arm64`, POSIX confinement)     |
-| Runtime     | None (single static Go binary; optional `rg`/`jq`/DuckDB) |
+| Runtime     | None (single static Go binary, optional `rg`/`jq`/DuckDB) |
 
 ## Install
 
@@ -123,7 +123,7 @@ Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](doc
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config (version: 26) for search, checks, and loops
+├── bf.yaml         # Declarative config (version: 27) for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
@@ -152,10 +152,10 @@ bf review                                   # Spot stale decisions and open task
 
 ### Continuous loops
 
-Declare plain executable scripts in `bf.yaml` (`version: 26`) and supervise them with `bf watch`:
+Declare plain executable scripts in `bf.yaml` (`version: 27`) and supervise them with `bf watch`:
 
 ```yaml
-version: 26
+version: 27
 name: my-brain
 concurrency:
   default: 4
@@ -189,17 +189,17 @@ loops:
           source: chat
 ```
 
-Use `bf run triage --dry-run` to preview, `bf watch` for the read-only live TUI cockpit, `bf pause` to mute jobs, and `bf status --watch 2` to monitor read-only.
+Use `bf run triage --dry-run` to preview, `bf watch` for the read-only live TUI cockpit, `bf pause` to mute jobs, and `bf status --every 2s` to monitor read-only.
 
 ### Comparison
 
 | Approach                       | Storage and ownership                | Search and agent interface                             | Automation and trust                                        |
 | :----------------------------- | :----------------------------------- | :----------------------------------------------------- | :---------------------------------------------------------- |
 | **Brain Framework**            | Plain Git Markdown + flat JSONL      | Read-only CLI, ranked offline search, `rg`/`jq`/DuckDB | Continuous `bf watch` loops with per-loop secret allowlists |
-| **Plain Markdown / Obsidian**  | Local Markdown files                 | Filename or grep search; no staleness checks           | Manual upkeep or UI plugins; no structured feeds            |
-| **Hosted / MCP memory**        | Opaque or remote database            | Always-on MCP schemas and model-mediated recall        | Extra services and API keys; hard to audit in Git           |
-| **Generic vector RAG**         | Chunked embeddings in a vector index | Similarity over opaque chunks                          | Needs embedding pipelines; weak provenance and backlinks    |
-| **Monolithic agent platforms** | App-owned database or plugin state   | Bundled LLM runtime and platform-specific SDKs         | Broad host or token permissions; hard to swap harnesses     |
+| **Plain Markdown / Obsidian**  | Local Markdown files                 | Filename or grep search, no staleness checks           | Manual upkeep or UI plugins, no structured feeds            |
+| **Hosted / MCP memory**        | Opaque or remote database            | Always-on MCP schemas and model-mediated recall        | Extra services and API keys, hard to audit in Git           |
+| **Generic vector RAG**         | Chunked embeddings in a vector index | Similarity over opaque chunks                          | Needs embedding pipelines, weak provenance and backlinks    |
+| **Monolithic agent platforms** | App-owned database or plugin state   | Bundled LLM runtime and platform-specific SDKs         | Broad host or token permissions, hard to swap harnesses     |
 
 Skip Brain Framework if you want turnkey SaaS connectors, semantic vector search, multi-user web editing, or native Windows without WSL.
 

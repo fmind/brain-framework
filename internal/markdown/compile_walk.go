@@ -7,7 +7,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extast "github.com/yuin/goldmark/extension/ast"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 type astWalker struct {

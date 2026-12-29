@@ -441,6 +441,15 @@ func IsNotExist(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT)
 }
 
+// IsWithin reports whether target equals base or lies strictly inside base.
+func IsWithin(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 func randomHex8() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])

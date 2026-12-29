@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 var (
@@ -117,28 +117,6 @@ func IsActionIOPath(p string) bool {
 		}
 	}
 	return false
-}
-
-// IsAllowedNotePath reports whether p is a confined path inside concepts/, projects/, or actions/.
-func IsAllowedNotePath(p string) bool {
-	if fsx.ValidateRel(p) != nil || strings.ContainsAny(p, ":?") {
-		return false
-	}
-	parts := strings.Split(p, "/")
-	if !model.IsNoteDir(parts[0]) {
-		return false
-	}
-	for _, seg := range parts {
-		if strings.HasPrefix(seg, ".") {
-			return false
-		}
-	}
-	return !IsActionIOPath(p)
-}
-
-// IsCrossBrainNotePath reports whether p is allowed for cross-brain reads/links or views.
-func IsCrossBrainNotePath(p string) bool {
-	return IsAllowedNotePath(p)
 }
 
 // IsAllowedLinkPath reports whether p is a non-private tracked same-brain file path.
@@ -318,7 +296,7 @@ func tryAliasSiblingPath(basePart, anchor string, siblingRoots map[string]string
 		return ParsedLink{}, false, nil
 	}
 	normRest := path.Clean(rest)
-	if !IsCrossBrainNotePath(normRest) {
+	if !model.IsAllowedNotePath(normRest) {
 		return ParsedLink{}, true, model.NewUsageError(fmt.Sprintf("disallowed cross-brain path %q", basePart))
 	}
 	return ParsedLink{To: normRest, Kind: "brain", Host: alias, Anchor: anchor}, true, nil
@@ -360,7 +338,7 @@ func matchSiblingEscape(joined, anchor string, siblingRoots map[string]string) (
 		return ParsedLink{}, model.NewRuntimeError("invalid_link", fmt.Sprintf("link %q escapes brain root", joined), nil)
 	}
 	sibRel := strings.TrimPrefix(joined, bestPrefix)
-	if !IsCrossBrainNotePath(sibRel) {
+	if !model.IsAllowedNotePath(sibRel) {
 		return ParsedLink{}, model.NewRuntimeError("invalid_link", fmt.Sprintf("cross-brain link %q must target concepts/, projects/, or actions/ outside inputs/outputs", joined), nil)
 	}
 	return ParsedLink{To: sibRel, Kind: "brain", Host: bestAlias, Anchor: anchor}, nil
@@ -406,14 +384,6 @@ func NormalizeTags(raw any) ([]string, error) {
 		}
 	}
 	return out, nil
-}
-
-// AliasVariants returns the exact non-empty alias (no urn: doubling).
-func AliasVariants(alias string) []string {
-	if alias == "" {
-		return nil
-	}
-	return []string{alias}
 }
 
 // RecordLinkProblem validates a single link emitted on a sensor memory record.

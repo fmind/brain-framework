@@ -18,18 +18,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	bfRuntime "github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	bfRuntime "github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
-const benchVersion = "41.0.0"
+const benchVersion = "bench"
 
 type benchArgs struct {
 	Records   int
@@ -151,7 +152,7 @@ func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig,
 }
 
 func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Config, string, []benchRecordItem, string, error) {
-	bfYAML := "version: 26\nname: benchmark\ntimezone: UTC\n"
+	bfYAML := fmt.Sprintf("version: %d\nname: benchmark\ntimezone: UTC\n", model.FormatVersion)
 	if _, err := fsx.WriteAtomic(store.Root(), "bf.yaml", []byte(bfYAML), fsx.FileModePrivate, true); err != nil {
 		return nil, "", nil, "", err
 	}
@@ -269,7 +270,7 @@ func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, 
 		{
 			name: "validate",
 			run: func() error {
-				res, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{})
+				res, err := health.Check(ctx, store, cfg, health.CheckOptions{})
 				return checkOp("validate", res.OK, err)
 			},
 		},
@@ -311,7 +312,7 @@ func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, 
 		{
 			name: "status_text",
 			run: func() error {
-				res, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true})
+				res, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
 				if err != nil {
 					return err
 				}
@@ -352,7 +353,7 @@ func buildOperations(ctx context.Context, store *fsx.Store, cfg *config.Config, 
 		{
 			name: "logs_tail_100_loops",
 			run: func() error {
-				res, err := retrieve.ReadLogs(loopStore, loopCfg, retrieve.LogsOptions{Limit: 20, Now: tickNow})
+				res, err := state.ReadLogs(loopStore, loopCfg.Name, state.LogsOptions{Limit: 20, Now: tickNow})
 				return checkOp("logs_tail_100_loops", res.OK, err)
 			},
 		},
@@ -364,7 +365,7 @@ func seedLoopBench(ctx context.Context, root string, now time.Time) (*fsx.Store,
 		return nil, nil, nil, err
 	}
 	var yamlBuf strings.Builder
-	yamlBuf.WriteString("version: 26\nname: loopbench\ntimezone: UTC\nloops:\n")
+	fmt.Fprintf(&yamlBuf, "version: %d\nname: loopbench\ntimezone: UTC\nloops:\n", model.FormatVersion)
 	for i := range 100 {
 		name := fmt.Sprintf("loop-%03d", i)
 		fmt.Fprintf(&yamlBuf, "  %s:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n", name)
@@ -403,7 +404,7 @@ func seedLoopBench(ctx context.Context, root string, now time.Time) (*fsx.Store,
 		var logBuf strings.Builder
 		for j := range 50 {
 			ts := now.Add(-time.Duration(50-j) * time.Second).UTC().Format(time.RFC3339)
-			fmt.Fprintf(&logBuf, `{"time":%q,"loop":%q,"run_id":"r-%d","severity":"INFO","exit_code":0,"duration_ms":5,"message":"tick"}`+"\n", ts, name, j)
+			fmt.Fprintf(&logBuf, `{"time":%q,"loop":%q,"run":"r-%d","severity":"INFO","exit_code":0,"duration_ms":5,"message":"tick"}`+"\n", ts, name, j)
 		}
 		if _, err := fsx.WriteAtomic(store.Root(), state.LogRel(name), []byte(logBuf.String()), fsx.FileModePrivate, true); err != nil {
 			_ = store.Close()

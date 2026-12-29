@@ -23,7 +23,6 @@ import (
 const (
 	minTotalCoverage   = 80.0
 	minPackageCoverage = 70.0
-	modulePrefix       = "github.com/fmind/brain-framework/v44/"
 )
 
 var (
@@ -36,26 +35,26 @@ type packageCoverage struct {
 	percent float64
 }
 
-func shortPkg(pkg string) string {
-	return strings.TrimPrefix(pkg, modulePrefix)
+func shortPkg(pkg, modPrefix string) string {
+	return strings.TrimPrefix(pkg, modPrefix)
 }
 
-func runCmdOutput(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // only invoked with fixed "go" subcommands and discovered package paths
+func runGoOutput(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // only invoked with fixed "go" subcommands and discovered package paths
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
 		if errBuf.Len() > 0 {
-			return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
+			return "", fmt.Errorf("go %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 		}
-		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 	}
 	return out.String(), nil
 }
 
 func listProductionPackages(ctx context.Context) ([]string, error) {
-	raw, err := runCmdOutput(ctx, "go", "list", "./cmd/...", "./internal/...")
+	raw, err := runGoOutput(ctx, "list", "./cmd/...", "./internal/...")
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +134,7 @@ func parseCovdataTotal(raw string) (float64, error) {
 	return 0, errors.New("covdata func returned no total coverage line")
 }
 
-func checkFloors(prodPkgs []string, pkgs []packageCoverage, total float64, stdout, stderr io.Writer) error {
+func checkFloors(modPrefix string, prodPkgs []string, pkgs []packageCoverage, total float64, stdout, stderr io.Writer) error {
 	if len(pkgs) == 0 {
 		return errors.New("no package coverage entries to check")
 	}
@@ -146,7 +145,7 @@ func checkFloors(prodPkgs []string, pkgs []packageCoverage, total float64, stdou
 	var missing []string
 	for _, pkg := range prodPkgs {
 		if !seen[pkg] {
-			missing = append(missing, shortPkg(pkg))
+			missing = append(missing, shortPkg(pkg, modPrefix))
 		}
 	}
 	slices.Sort(missing)
@@ -164,14 +163,14 @@ func checkFloors(prodPkgs []string, pkgs []packageCoverage, total float64, stdou
 		}
 	}
 	if _, err := fmt.Fprintf(stdout, "Coverage: %.1f%% total (floor: %.1f%%, min package: %.1f%%, lowest: %s %.1f%%)\n",
-		total, minTotalCoverage, minPackageCoverage, shortPkg(lowest.pkg), lowest.percent); err != nil {
+		total, minTotalCoverage, minPackageCoverage, shortPkg(lowest.pkg, modPrefix), lowest.percent); err != nil {
 		return err
 	}
 	if len(missing) == 0 && total >= minTotalCoverage && len(below) == 0 {
 		return nil
 	}
 	for _, pc := range below {
-		_, _ = fmt.Fprintf(stderr, "coverage below floor: %s is %.1f%% (< %.1f%%)\n", shortPkg(pc.pkg), pc.percent, minPackageCoverage)
+		_, _ = fmt.Fprintf(stderr, "coverage below floor: %s is %.1f%% (< %.1f%%)\n", shortPkg(pc.pkg, modPrefix), pc.percent, minPackageCoverage)
 	}
 	if total < minTotalCoverage {
 		_, _ = fmt.Fprintf(stderr, "coverage below floor: total is %.1f%% (< %.1f%%)\n", total, minTotalCoverage)
@@ -180,6 +179,11 @@ func checkFloors(prodPkgs []string, pkgs []packageCoverage, total float64, stdou
 }
 
 func run(ctx context.Context, stdout, stderr io.Writer) error {
+	modPath, err := runGoOutput(ctx, "list", "-m")
+	if err != nil {
+		return err
+	}
+	modPrefix := strings.TrimSpace(modPath) + "/"
 	prodPkgs, err := listProductionPackages(ctx)
 	if err != nil {
 		return err
@@ -233,11 +237,11 @@ func run(ctx context.Context, stdout, stderr io.Writer) error {
 
 	pkgArg := "-pkg=" + pkgCSV
 	inArg := "-i=" + strings.Join(allDirs, ",")
-	pctRaw, err := runCmdOutput(ctx, "go", "tool", "covdata", "percent", pkgArg, inArg)
+	pctRaw, err := runGoOutput(ctx, "tool", "covdata", "percent", pkgArg, inArg)
 	if err != nil {
 		return err
 	}
-	funcRaw, err := runCmdOutput(ctx, "go", "tool", "covdata", "func", pkgArg, inArg)
+	funcRaw, err := runGoOutput(ctx, "tool", "covdata", "func", pkgArg, inArg)
 	if err != nil {
 		return err
 	}
@@ -249,7 +253,7 @@ func run(ctx context.Context, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return checkFloors(prodPkgs, pkgs, total, stdout, stderr)
+	return checkFloors(modPrefix, prodPkgs, pkgs, total, stdout, stderr)
 }
 
 func main() {

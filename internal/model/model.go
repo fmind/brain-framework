@@ -13,7 +13,7 @@ import (
 
 const (
 	// FormatVersion is the current bf.yaml format version.
-	FormatVersion = 26
+	FormatVersion = 27
 	// IndexSchemaVersion is the current disposable SQLite FTS5 cache version.
 	IndexSchemaVersion = 8
 	// NotesFile is the canonical compiled notes JSONL file relative to the brain root.
@@ -50,6 +50,8 @@ const (
 	ExitFail = 1
 	// ExitUsage signals invalid CLI usage or conflicting flags.
 	ExitUsage = 2
+	// ExitMiss signals a clean negative check (not seen, not suppressed, or cooldown inactive).
+	ExitMiss = 3
 	// ExitSkipped is the loop exit code indicating a clean skip.
 	ExitSkipped = 10
 	// ExitDeferred is the loop exit code (EX_TEMPFAIL) indicating transient deferral.
@@ -120,9 +122,9 @@ func IsTerminalStatus(status string) bool {
 	return slices.Contains(TerminalStatuses, status)
 }
 
-// IsCrossBrainNotePath reports whether p is a confined note path inside
+// IsAllowedNotePath reports whether p is a confined note path inside
 // concepts/, projects/, or actions/ outside actions/*/**/{inputs,outputs}.
-func IsCrossBrainNotePath(p string) bool {
+func IsAllowedNotePath(p string) bool {
 	if p == "" || strings.ContainsAny(p, ":?\\\x00") || strings.HasPrefix(p, "/") {
 		return false
 	}
@@ -139,6 +141,23 @@ func IsCrossBrainNotePath(p string) bool {
 		}
 	}
 	return true
+}
+
+// DedupeStrings removes duplicate strings while preserving first-seen order.
+func DedupeStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 // AppError carries a stable machine error code, safe message, optional hint, and exit code.

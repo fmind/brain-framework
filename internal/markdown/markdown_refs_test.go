@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 func TestMarkdownRefsAliasesAndProvenance(t *testing.T) {
@@ -13,11 +13,8 @@ func TestMarkdownRefsAliasesAndProvenance(t *testing.T) {
 	if markdown.NoteRole("concepts/a.md") != "flat" || markdown.NoteRole("actions/x/index.md") != "bundle" || markdown.NoteRole("logs/a.jsonl") != "" {
 		t.Fatal("NoteRole mismatch")
 	}
-	if !markdown.IsAllowedNotePath("concepts/a.md") || markdown.IsAllowedNotePath("../x.md") {
+	if !model.IsAllowedNotePath("concepts/a.md") || model.IsAllowedNotePath("../x.md") || model.IsAllowedNotePath("memories/_notes.jsonl") {
 		t.Fatal("IsAllowedNotePath mismatch")
-	}
-	if !markdown.IsCrossBrainNotePath("concepts/a.md") || markdown.IsCrossBrainNotePath("memories/_notes.jsonl") {
-		t.Fatal("IsCrossBrainNotePath mismatch")
 	}
 	if !markdown.IsPrivateDotSegment(".bf") || markdown.IsPrivateDotSegment("concepts") {
 		t.Fatal("IsPrivateDotSegment mismatch")
@@ -27,9 +24,6 @@ func TestMarkdownRefsAliasesAndProvenance(t *testing.T) {
 	}
 	if !markdown.IsActionIOPath("actions/a/inputs/x") || markdown.IsActionIOPath("actions/a/index.md") {
 		t.Fatal("IsActionIOPath mismatch")
-	}
-	if got := markdown.AliasVariants("urn:example:1"); len(got) != 1 || got[0] != "urn:example:1" {
-		t.Fatalf("AliasVariants mismatch: %v", got)
 	}
 	rec := model.Record{Entity: "urn:r:1", Aliases: []string{"a", "b"}}
 	if len(rec.CombinedAliases()) != 3 {

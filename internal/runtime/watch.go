@@ -15,11 +15,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -85,7 +85,9 @@ type watcherEngine struct {
 	cursorSeq     int
 	online        bool
 	probeInFlight bool
+	probeGen      uint64
 	lastNetProbe  time.Time
+	probeWG       sync.WaitGroup
 	wakeHoldUntil time.Time
 	recentNotice  string
 	configDirty   bool
@@ -215,9 +217,11 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 	var sigCode int
 	sigCh := make(chan os.Signal, 2)
 	usr1Ch := make(chan os.Signal, 1)
+	stopSignals := func() {}
 	if !opts.NoSignals {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		defer signal.Stop(sigCh)
+		stopSignals = func() { signal.Stop(sigCh) }
+		defer stopSignals()
 	}
 	if !opts.NoSignals || opts.KeepSIGUSR1 {
 		signal.Notify(usr1Ch, syscall.SIGUSR1)
@@ -226,13 +230,26 @@ func Watch(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Watch
 
 	eng.runBuildIfNeeded(watchCtx)
 	eng.daemons.Reconcile(watchCtx, cfg, time.Now().UTC())
+	if hasEnabledNetworkLoop(cfg) {
+		eng.checkOnline(watchCtx, time.Now().UTC())
+	}
 	eng.broadcastSnapshot(time.Now().UTC())
 
 	var loopWG sync.WaitGroup
-	exitCode := eng.eventLoop(watchCtx, cancel, sigCh, usr1Ch, &sigCode, &loopWG)
+	exitCode := eng.eventLoop(watchCtx, cancel, sigCh, usr1Ch, stopSignals, &sigCode, &loopWG)
 	eng.daemons.StopAll()
 	loopWG.Wait()
+	eng.probeWG.Wait()
 	return exitCode, nil
+}
+
+func hasEnabledNetworkLoop(cfg *config.Config) bool {
+	for _, lp := range cfg.Loops {
+		if lp.Enabled && lp.Mode != "daemon" && lp.RequireNetwork {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *watcherEngine) eventLoop(
@@ -240,6 +257,7 @@ func (e *watcherEngine) eventLoop(
 	cancel context.CancelCauseFunc,
 	sigCh <-chan os.Signal,
 	usr1Ch <-chan os.Signal,
+	stopSignals func(),
 	sigCode *int,
 	wg *sync.WaitGroup,
 ) int {
@@ -283,6 +301,7 @@ func (e *watcherEngine) eventLoop(
 			}
 			return model.ExitOK
 		case sig := <-sigCh:
+			stopSignals()
 			*sigCode = sigExitCode(sig)
 			cancel(model.NewRuntimeError("signal", sig.String(), nil))
 			return *sigCode
@@ -369,6 +388,8 @@ func (e *watcherEngine) recordWakeJump(lastWall, now time.Time, slept time.Durat
 		e.mu.Lock()
 		settle := e.cfg.Watch.WakeSettle
 		e.wakeHoldUntil = now.Add(settle)
+		e.lastNetProbe = time.Time{}
+		e.probeGen++
 		e.recentNotice = "wake detected; settling"
 		e.mu.Unlock()
 	}
@@ -704,18 +725,19 @@ func NewWatchTickRunner(store *fsx.Store, cfg *config.Config, version string) *W
 	bus.EnableDedupeCache()
 	initCursor, initErr := initialEventCursor(store, cfg)
 	eng := &watcherEngine{
-		store:      store,
-		version:    version,
-		bus:        bus,
-		netProbe:   func(context.Context) bool { return true },
-		cfg:        cfg,
-		pools:      makePools(cfg),
-		active:     map[string]bool{},
-		pending:    map[string]*PendingEventState{},
-		loopStates: map[string]*state.LoopState{},
-		runHistory: map[string][]time.Time{},
-		cursorSeq:  initCursor,
-		online:     true,
+		store:        store,
+		version:      version,
+		bus:          bus,
+		netProbe:     func(context.Context) bool { return true },
+		cfg:          cfg,
+		pools:        makePools(cfg),
+		active:       map[string]bool{},
+		pending:      map[string]*PendingEventState{},
+		loopStates:   map[string]*state.LoopState{},
+		runHistory:   map[string][]time.Time{},
+		cursorSeq:    initCursor,
+		online:       true,
+		lastNetProbe: time.Now().UTC(),
 	}
 	if initErr != nil {
 		eng.setNotice("events: " + initErr.Error())

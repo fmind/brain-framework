@@ -21,7 +21,7 @@ func TestClaimRefsBidirectionalAndCheck(t *testing.T) {
 		Tags:        []string{"refs", "retrieval"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", "version: 26\nname: specbrain\ntimezone: UTC\nsources:\n  issues:\n    description: Issues\n", 0o600)
+		writeBrainFile(c, dir, "bf.yaml", "version: 27\nname: specbrain\ntimezone: UTC\nsources:\n  issues:\n    description: Issues\n", 0o600)
 		in := runBF(c, "", `{"id":"42","title":"Bug 42","text":"Fix anchor"}`+"\n", nil, "ingest", "issues", "--brain", dir)
 		if in.code != 0 {
 			c.Fatalf("ingest failed: %s %s", in.stdout, in.stderr)

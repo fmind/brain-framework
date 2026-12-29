@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestSeenDecideCooldownOps(t *testing.T) {
@@ -54,8 +54,14 @@ func TestSeenDecideCooldownOps(t *testing.T) {
 	if _, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "ignore", Key: "k1", Ref: "item:9", Reason: "noisy", Now: now}); err != nil {
 		t.Fatalf("decide ignore: %v", err)
 	}
-	if _, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "snooze", Key: "k2", Until: now.Add(24 * time.Hour).Format(time.RFC3339), Now: now}); err != nil {
-		t.Fatalf("decide snooze: %v", err)
+	if _, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "snooze", Key: "k2", Until: "24h", Now: now}); err != nil {
+		t.Fatalf("decide snooze duration: %v", err)
+	}
+	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{CheckKey: "k2", Now: now.Add(12 * time.Hour)}); err != nil || !res.Suppressed {
+		t.Fatalf("active duration snooze should suppress: %+v err=%v", res, err)
+	}
+	if _, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "snooze", Key: "k3", Until: now.Add(24 * time.Hour).Format(time.RFC3339), Now: now}); err != nil {
+		t.Fatalf("decide snooze RFC3339: %v", err)
 	}
 	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{CheckKey: "item:9", Now: now}); err != nil || !res.Suppressed {
 		t.Fatalf("decide check by ref: %+v err=%v", res, err)
@@ -63,10 +69,10 @@ func TestSeenDecideCooldownOps(t *testing.T) {
 	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{CheckKey: "k2", Now: now.Add(48 * time.Hour)}); err != nil || res.Suppressed {
 		t.Fatalf("expired snooze should not suppress: %+v err=%v", res, err)
 	}
-	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "unignore", Key: "k1", Now: now}); err != nil || res.Count != 1 {
+	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Action: "unignore", Key: "k1", Now: now}); err != nil || res.Count != 2 {
 		t.Fatalf("decide unignore: %+v err=%v", res, err)
 	}
-	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Now: now}); err != nil || res.Count != 1 {
+	if res, err := state.DecideOp(store, "b", "demo", state.DecideOptions{Now: now}); err != nil || res.Count != 2 {
 		t.Fatalf("decide list: %+v err=%v", res, err)
 	}
 

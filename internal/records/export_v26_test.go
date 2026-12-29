@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 func TestExportViewSourceFiltersAndInvalidation(t *testing.T) {
@@ -27,7 +27,7 @@ func TestExportViewSourceFiltersAndInvalidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 26
+	write("bf.yaml", `version: 27
 name: sfbrain
 timezone: UTC
 sources:
@@ -38,10 +38,11 @@ views:
   family:
     description: Shared family events
     sources: [cal]
-    source_filters:
-      cal:
-        attributes.calendar:
-          in: [family, kids]
+    export:
+      source_filters:
+        cal:
+          attributes.calendar:
+            in: [family, kids]
 loops: {}
 `)
 	write("memories/cal.jsonl",
@@ -90,7 +91,7 @@ loops: {}
 	}
 
 	// Changing source_filters invalidates cache fingerprint.
-	write("bf.yaml", strings.ReplaceAll(`version: 26
+	write("bf.yaml", strings.ReplaceAll(`version: 27
 name: sfbrain
 timezone: UTC
 sources:
@@ -101,10 +102,11 @@ views:
   family:
     description: Shared family events
     sources: [cal]
-    source_filters:
-      cal:
-        attributes.calendar:
-          in: [family]
+    export:
+      source_filters:
+        cal:
+          attributes.calendar:
+            in: [family]
 loops: {}
 `, "\r\n", "\n"))
 	cfg2, err := config.Load(store)
@@ -124,29 +126,139 @@ loops: {}
 	}
 
 	// Empty string vs null in source_filters must invalidate export fingerprint.
-	write("bf.yaml", "version: 26\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    source_filters:\n      cal:\n        attributes.tag: \"\"\nloops: {}\n")
+	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: \"\"\nloops: {}\n")
 	cfgEmpty, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := records.ExportView(ctx, store, cfgEmpty, "43.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
+	if r, err := records.ExportView(ctx, store, cfgEmpty, "45.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
 		t.Fatalf("expected rebuild for empty string filter, got %+v err=%v", r, err)
 	}
-	write("bf.yaml", "version: 26\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    source_filters:\n      cal:\n        attributes.tag: null\nloops: {}\n")
+	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
 	cfgNull, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := records.ExportView(ctx, store, cfgNull, "43.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
+	if r, err := records.ExportView(ctx, store, cfgNull, "45.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
 		t.Fatalf("expected rebuild for null vs empty-string filter, got %+v err=%v", r, err)
 	}
 	// Changing cfg.Brains must invalidate export fingerprint.
-	write("bf.yaml", "version: 26\nname: sfbrain\ntimezone: UTC\nbrains:\n  other: ../other\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    source_filters:\n      cal:\n        attributes.tag: null\nloops: {}\n")
+	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nbrains:\n  other: ../other\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
 	cfgBrain, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r, err := records.ExportView(ctx, store, cfgBrain, "43.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
 		t.Fatalf("expected rebuild after brains change, got %+v err=%v", r, err)
+	}
+}
+
+func TestExportViewScrubsMemoryLinksMultilineNoteLinksAndSkipLock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srcDir := t.TempDir()
+	destDir := filepath.Join(t.TempDir(), "exported")
+
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(srcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bf.yaml", `version: 27
+name: scrubbrain
+timezone: UTC
+sources:
+  cal:
+    description: Calendar events
+  secret:
+    description: Private events
+views:
+  pub:
+    description: Public export
+    notes: [concepts/pub.md]
+    sources: [cal]
+    export:
+      source_filters:
+        cal:
+          attributes.calendar:
+            in: [public]
+loops: {}
+`)
+	write("concepts/pub.md", `---
+type: concept
+status: stable
+created: 2026-12-01
+updated: 2026-12-01
+description: Public note.
+---
+
+# Public
+
+See [multi
+line](private.md), [filtered](cal:priv), [kept](cal:ok), and [q][qref].
+
+> [qref]: private.md
+`)
+	write("concepts/private.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-12-01\nupdated: 2026-12-01\ndescription: Private.\n---\n\n# Private\n")
+	write("memories/cal.jsonl",
+		`{"id":"ok","ref":"cal:ok","source":"cal","kind":"memory","title":"Public event","created":"2026-12-01T10:00:00Z","updated":"2026-12-01T10:00:00Z","text":"Open","attributes":{"calendar":"public"},"superseded_by":"concepts/private.md","links":[{"to":"concepts/pub.md","kind":"note"},{"to":"concepts/private.md","kind":"note"},{"to":"cal:priv","kind":"record"},{"to":"secret:s1","kind":"record"},{"to":"https://example.com","kind":"url"}]}`+"\n"+
+			`{"id":"priv","ref":"cal:priv","source":"cal","kind":"memory","title":"Private event","created":"2026-12-01T11:00:00Z","updated":"2026-12-01T11:00:00Z","text":"Hidden","attributes":{"calendar":"private"}}`+"\n",
+	)
+
+	store, err := fsx.OpenStore(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// SkipLock must not create .bf/locks in the source brain.
+	if _, err := records.ExportView(ctx, store, cfg, "44.0.0", records.ExportViewOptions{
+		ViewName: "pub",
+		Dest:     destDir,
+		SkipLock: true,
+	}); err != nil {
+		t.Fatalf("ExportView: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(srcDir, ".bf", "locks")); !os.IsNotExist(err) {
+		t.Fatalf("SkipLock created .bf/locks in source brain: err=%v", err)
+	}
+
+	noteRaw, err := os.ReadFile(filepath.Join(destDir, "concepts/pub.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteText := string(noteRaw)
+	for _, bad := range []string{"private.md", "cal:priv", "[qref]:"} {
+		if strings.Contains(noteText, bad) {
+			t.Fatalf("exported note leaked %q:\n%s", bad, noteText)
+		}
+	}
+	if !strings.Contains(noteText, "[kept](cal:ok)") {
+		t.Fatalf("exported note dropped allowed link:\n%s", noteText)
+	}
+
+	memRaw, err := os.ReadFile(filepath.Join(destDir, "memories/cal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memText := string(memRaw)
+	for _, bad := range []string{"concepts/private.md", "cal:priv", "secret:s1", "superseded_by"} {
+		if strings.Contains(memText, bad) {
+			t.Fatalf("exported memory JSONL leaked %q:\n%s", bad, memText)
+		}
+	}
+	for _, want := range []string{"concepts/pub.md", "https://example.com"} {
+		if !strings.Contains(memText, want) {
+			t.Fatalf("exported memory JSONL dropped allowed link %q:\n%s", want, memText)
+		}
 	}
 }

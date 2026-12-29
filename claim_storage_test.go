@@ -67,7 +67,7 @@ func TestClaimV41SafetyAndParityRegressions(t *testing.T) {
 		Tags:        []string{"storage", "security", "regression"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		cfg := `version: 26
+		cfg := `version: 27
 name: specbrain
 timezone: UTC
 concurrency:
@@ -78,8 +78,9 @@ sources:
 views:
   shared:
     notes: [concepts]
-    exclude_attrs:
-      scope: private
+    export:
+      exclude_attrs:
+        scope: private
 loops:
   poller:
     enabled: true
@@ -120,10 +121,10 @@ loops:
 				c.Fatalf("concepts/index.md missing: %+v", idx)
 			}
 		})
-		c.Step("Verify view export drops private section below ../ link", func() {
+		c.Step("Verify bf export drops private section below ../ link", func() {
 			expDir := filepath.Join(c.TempDir(), "shared")
-			if res := runBF(c, "", "", nil, "view", "export", "shared", expDir, "--brain", dir); res.code != 0 {
-				c.Fatalf("view export: %s %s", res.stdout, res.stderr)
+			if res := runBF(c, "", "", nil, "export", "shared", expDir, "--brain", dir); res.code != 0 {
+				c.Fatalf("bf export: %s %s", res.stdout, res.stderr)
 			}
 			leak := mustJSON(c, runBF(c, "", "", nil, "query", "LEAKMARKER", "--brain", expDir, "--json").stdout)
 			if tot, _ := leak["total"].(float64); tot != 0 {

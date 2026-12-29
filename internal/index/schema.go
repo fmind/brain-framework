@@ -16,8 +16,8 @@ import (
 
 	_ "modernc.org/sqlite" // Register pure-Go SQLite driver (CGO_ENABLED=0).
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const (
@@ -41,43 +41,40 @@ var (
 
 	sidecarSuffixes = []string{"-journal", "-wal", "-shm"}
 
-	expectedTableDDL = map[string]string{
-		"meta":       "CREATE TABLE meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )",
-		"sources":    "CREATE TABLE sources ( source TEXT PRIMARY KEY, path TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, ino INTEGER NOT NULL, record_count INTEGER NOT NULL, synced_at TEXT NOT NULL, fts_indexed INTEGER NOT NULL DEFAULT 1 )",
-		"records":    "CREATE TABLE records ( rowid INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, source TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '', eff_ts TEXT NOT NULL DEFAULT '', sort_ts TEXT NOT NULL DEFAULT '', ingested_at TEXT NOT NULL DEFAULT '', stale_after TEXT NOT NULL DEFAULT '', review_aliases INTEGER NOT NULL DEFAULT 0, file_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL )",
-		"tags":       "CREATE TABLE tags ( tag TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (tag, rec_id) ) WITHOUT ROWID",
-		"aliases":    "CREATE TABLE aliases ( alias TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (alias, rec_id) ) WITHOUT ROWID",
-		"links":      "CREATE TABLE links ( src_id INTEGER NOT NULL, to_ref TEXT NOT NULL, kind TEXT NOT NULL, anchor TEXT NOT NULL DEFAULT '', section TEXT NOT NULL DEFAULT '', rel TEXT NOT NULL DEFAULT '' )",
-		"sections":   "CREATE TABLE sections ( rowid INTEGER PRIMARY KEY, rec_id INTEGER NOT NULL, anchor TEXT NOT NULL, title TEXT NOT NULL, level INTEGER NOT NULL, ord INTEGER NOT NULL, start_byte INTEGER NOT NULL, byte_len INTEGER NOT NULL, lines INTEGER NOT NULL )",
-		"note_tasks": "CREATE TABLE note_tasks ( rec_id INTEGER NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due TEXT NOT NULL DEFAULT '' )",
+	schemaV8Tables = []schemaDDL{
+		{"meta", "CREATE TABLE meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )"},
+		{"sources", "CREATE TABLE sources ( source TEXT PRIMARY KEY, path TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, ino INTEGER NOT NULL, record_count INTEGER NOT NULL, synced_at TEXT NOT NULL, fts_indexed INTEGER NOT NULL DEFAULT 1 )"},
+		{"records", "CREATE TABLE records ( rowid INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, source TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '', eff_ts TEXT NOT NULL DEFAULT '', sort_ts TEXT NOT NULL DEFAULT '', ingested_at TEXT NOT NULL DEFAULT '', stale_after TEXT NOT NULL DEFAULT '', review_aliases INTEGER NOT NULL DEFAULT 0, file_offset INTEGER NOT NULL, byte_len INTEGER NOT NULL )"},
+		{"tags", "CREATE TABLE tags ( tag TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (tag, rec_id) ) WITHOUT ROWID"},
+		{"aliases", "CREATE TABLE aliases ( alias TEXT NOT NULL, rec_id INTEGER NOT NULL, PRIMARY KEY (alias, rec_id) ) WITHOUT ROWID"},
+		{"links", "CREATE TABLE links ( src_id INTEGER NOT NULL, to_ref TEXT NOT NULL, kind TEXT NOT NULL, anchor TEXT NOT NULL DEFAULT '', section TEXT NOT NULL DEFAULT '', rel TEXT NOT NULL DEFAULT '' )"},
+		{"sections", "CREATE TABLE sections ( rowid INTEGER PRIMARY KEY, rec_id INTEGER NOT NULL, anchor TEXT NOT NULL, title TEXT NOT NULL, level INTEGER NOT NULL, ord INTEGER NOT NULL, start_byte INTEGER NOT NULL, byte_len INTEGER NOT NULL, lines INTEGER NOT NULL )"},
+		{"note_tasks", "CREATE TABLE note_tasks ( rec_id INTEGER NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due TEXT NOT NULL DEFAULT '' )"},
 	}
 
-	expectedIndexDDL = map[string]string{
-		"idx_records_source": "CREATE INDEX idx_records_source ON records(source)",
-		"idx_records_kind":   "CREATE INDEX idx_records_kind ON records(kind) WHERE kind = 'note'",
-		"idx_records_type":   "CREATE INDEX idx_records_type ON records(type) WHERE type <> ''",
-		"idx_records_status": "CREATE INDEX idx_records_status ON records(status) WHERE status <> ''",
-		"idx_tags_rec":       "CREATE INDEX idx_tags_rec ON tags(rec_id)",
-		"idx_aliases_rec":    "CREATE INDEX idx_aliases_rec ON aliases(rec_id)",
-		"idx_links_src":      "CREATE INDEX idx_links_src ON links(src_id)",
-		"idx_links_to":       "CREATE INDEX idx_links_to ON links(to_ref)",
-		"idx_sections_rec":   "CREATE INDEX idx_sections_rec ON sections(rec_id)",
-		"idx_note_tasks_rec": "CREATE INDEX idx_note_tasks_rec ON note_tasks(rec_id)",
-		"idx_note_tasks_due": "CREATE INDEX idx_note_tasks_due ON note_tasks(due) WHERE due <> ''",
+	schemaV8Indexes = []schemaDDL{
+		{"idx_records_source", "CREATE INDEX idx_records_source ON records(source)"},
+		{"idx_records_kind", "CREATE INDEX idx_records_kind ON records(kind) WHERE kind = 'note'"},
+		{"idx_records_type", "CREATE INDEX idx_records_type ON records(type) WHERE type <> ''"},
+		{"idx_records_status", "CREATE INDEX idx_records_status ON records(status) WHERE status <> ''"},
+		{"idx_tags_rec", "CREATE INDEX idx_tags_rec ON tags(rec_id)"},
+		{"idx_aliases_rec", "CREATE INDEX idx_aliases_rec ON aliases(rec_id)"},
+		{"idx_links_src", "CREATE INDEX idx_links_src ON links(src_id)"},
+		{"idx_links_to", "CREATE INDEX idx_links_to ON links(to_ref)"},
+		{"idx_sections_rec", "CREATE INDEX idx_sections_rec ON sections(rec_id)"},
+		{"idx_note_tasks_rec", "CREATE INDEX idx_note_tasks_rec ON note_tasks(rec_id)"},
+		{"idx_note_tasks_due", "CREATE INDEX idx_note_tasks_due ON note_tasks(due) WHERE due <> ''"},
 	}
 
-	expectedFTSTableDDL = map[string]string{
-		"fts":                  "CREATE VIRTUAL TABLE fts USING fts5(title, description, tags, aliases, ref, text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2')",
-		"fts_config":           "CREATE TABLE 'fts_config'(k PRIMARY KEY, v) WITHOUT ROWID",
-		"fts_data":             "CREATE TABLE 'fts_data'(id INTEGER PRIMARY KEY, block BLOB)",
-		"fts_docsize":          "CREATE TABLE 'fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)",
-		"fts_idx":              "CREATE TABLE 'fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
-		"sections_fts":         "CREATE VIRTUAL TABLE sections_fts USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2')",
-		"sections_fts_config":  "CREATE TABLE 'sections_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID",
-		"sections_fts_data":    "CREATE TABLE 'sections_fts_data'(id INTEGER PRIMARY KEY, block BLOB)",
-		"sections_fts_docsize": "CREATE TABLE 'sections_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)",
-		"sections_fts_idx":     "CREATE TABLE 'sections_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
+	schemaV8FTSTables = []schemaDDL{
+		{"fts", "CREATE VIRTUAL TABLE fts USING fts5(title, description, tags, aliases, ref, text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2')"},
+		{"sections_fts", "CREATE VIRTUAL TABLE sections_fts USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2')"},
 	}
+
+	expectedTableDDL    = ddlMap(schemaV8Tables)
+	expectedIndexDDL    = ddlMap(schemaV8Indexes)
+	expectedFTSTableDDL = buildExpectedFTSMap(schemaV8FTSTables)
+	ddlSchemaV8         = buildSchemaV8DDL()
 
 	corruptCodes = map[int]bool{
 		11: true, // SQLITE_CORRUPT
@@ -86,97 +83,42 @@ var (
 	}
 )
 
-const ddlSchemaV8 = `
-CREATE TABLE meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE sources (
-    source       TEXT PRIMARY KEY,
-    path         TEXT NOT NULL,
-    mtime_ns     INTEGER NOT NULL,
-    size_bytes   INTEGER NOT NULL,
-    ino          INTEGER NOT NULL,
-    record_count INTEGER NOT NULL,
-    synced_at    TEXT NOT NULL,
-    fts_indexed  INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE records (
-    rowid          INTEGER PRIMARY KEY,
-    ref            TEXT NOT NULL UNIQUE,
-    source         TEXT NOT NULL,
-    kind           TEXT NOT NULL,
-    type           TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT '',
-    title          TEXT NOT NULL DEFAULT '',
-    updated        TEXT NOT NULL DEFAULT '',
-    eff_ts         TEXT NOT NULL DEFAULT '',
-    sort_ts        TEXT NOT NULL DEFAULT '',
-    ingested_at    TEXT NOT NULL DEFAULT '',
-    stale_after    TEXT NOT NULL DEFAULT '',
-    review_aliases INTEGER NOT NULL DEFAULT 0,
-    file_offset    INTEGER NOT NULL,
-    byte_len       INTEGER NOT NULL
-);
-CREATE INDEX idx_records_source ON records(source);
-CREATE INDEX idx_records_kind   ON records(kind)   WHERE kind = 'note';
-CREATE INDEX idx_records_type   ON records(type)   WHERE type <> '';
-CREATE INDEX idx_records_status ON records(status) WHERE status <> '';
-CREATE TABLE tags (
-    tag    TEXT NOT NULL,
-    rec_id INTEGER NOT NULL,
-    PRIMARY KEY (tag, rec_id)
-) WITHOUT ROWID;
-CREATE INDEX idx_tags_rec ON tags(rec_id);
-CREATE TABLE aliases (
-    alias  TEXT NOT NULL,
-    rec_id INTEGER NOT NULL,
-    PRIMARY KEY (alias, rec_id)
-) WITHOUT ROWID;
-CREATE INDEX idx_aliases_rec ON aliases(rec_id);
-CREATE TABLE links (
-    src_id  INTEGER NOT NULL,
-    to_ref  TEXT NOT NULL,
-    kind    TEXT NOT NULL,
-    anchor  TEXT NOT NULL DEFAULT '',
-    section TEXT NOT NULL DEFAULT '',
-    rel     TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX idx_links_src ON links(src_id);
-CREATE INDEX idx_links_to  ON links(to_ref);
-CREATE TABLE sections (
-    rowid      INTEGER PRIMARY KEY,
-    rec_id     INTEGER NOT NULL,
-    anchor     TEXT NOT NULL,
-    title      TEXT NOT NULL,
-    level      INTEGER NOT NULL,
-    ord        INTEGER NOT NULL,
-    start_byte INTEGER NOT NULL,
-    byte_len   INTEGER NOT NULL,
-    lines      INTEGER NOT NULL
-);
-CREATE INDEX idx_sections_rec ON sections(rec_id);
-CREATE TABLE note_tasks (
-    rec_id  INTEGER NOT NULL,
-    section TEXT NOT NULL DEFAULT '',
-    text    TEXT NOT NULL,
-    done    INTEGER NOT NULL DEFAULT 0,
-    due     TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX idx_note_tasks_rec ON note_tasks(rec_id);
-CREATE INDEX idx_note_tasks_due ON note_tasks(due) WHERE due <> '';
-CREATE VIRTUAL TABLE fts USING fts5(
-    title, description, tags, aliases, ref, text,
-    content='', contentless_delete=1,
-    tokenize='unicode61 remove_diacritics 2'
-);
-CREATE VIRTUAL TABLE sections_fts USING fts5(
-    title, body,
-    content='', contentless_delete=1,
-    tokenize='unicode61 remove_diacritics 2'
-);
-PRAGMA user_version = 8;
-`
+type schemaDDL struct {
+	name string
+	sql  string
+}
+
+func ddlMap(items []schemaDDL) map[string]string {
+	out := make(map[string]string, len(items))
+	for _, it := range items {
+		out[it.name] = it.sql
+	}
+	return out
+}
+
+func buildExpectedFTSMap(ftsTables []schemaDDL) map[string]string {
+	out := make(map[string]string, len(ftsTables)*5)
+	for _, ft := range ftsTables {
+		out[ft.name] = ft.sql
+		out[ft.name+"_config"] = fmt.Sprintf("CREATE TABLE '%s_config'(k PRIMARY KEY, v) WITHOUT ROWID", ft.name)
+		out[ft.name+"_data"] = fmt.Sprintf("CREATE TABLE '%s_data'(id INTEGER PRIMARY KEY, block BLOB)", ft.name)
+		out[ft.name+"_docsize"] = fmt.Sprintf("CREATE TABLE '%s_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)", ft.name)
+		out[ft.name+"_idx"] = fmt.Sprintf("CREATE TABLE '%s_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID", ft.name)
+	}
+	return out
+}
+
+func buildSchemaV8DDL() string {
+	var b strings.Builder
+	for _, list := range [][]schemaDDL{schemaV8Tables, schemaV8Indexes, schemaV8FTSTables} {
+		for _, it := range list {
+			b.WriteString(it.sql)
+			b.WriteString(";\n")
+		}
+	}
+	fmt.Fprintf(&b, "PRAGMA user_version = %d;\n", model.IndexSchemaVersion)
+	return b.String()
+}
 
 func sqliteURI(absPath string, readOnly bool) string {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}
@@ -363,7 +305,7 @@ func ensurePrivateCacheFile(store *fsx.Store) error {
 	if fsx.IsNotExist(err) {
 		return nil
 	}
-	if !os.IsExist(err) && !errors.Is(err, syscall.ELOOP) {
+	if !errors.Is(err, os.ErrExist) && !errors.Is(err, syscall.ELOOP) {
 		return err
 	}
 	if _, cerr := CheckDBFiles(store, true); cerr == nil {

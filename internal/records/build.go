@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // BuildResult summarizes a bf build execution.
@@ -477,4 +477,34 @@ func NotesNeedBuild(store *fsx.Store) (unbuilt []string, corrupt bool, err error
 func UnbuiltNoteRefs(store *fsx.Store) ([]string, error) {
 	unbuilt, _, err := NotesNeedBuild(store)
 	return unbuilt, err
+}
+
+// KnownMemorySources returns the set of declared and on-disk memory source names
+// (or solely view.Sources when a view restriction is active).
+func KnownMemorySources(store *fsx.Store, cfg *config.Config, view *config.ViewSpec) (map[string]bool, error) {
+	out := map[string]bool{}
+	if view != nil {
+		for _, s := range view.Sources {
+			out[s] = true
+		}
+		return out, nil
+	}
+	for s := range cfg.Sources {
+		out[s] = true
+	}
+	for name, lp := range cfg.Loops {
+		if lp.Ingest != nil {
+			out[name] = true
+		}
+	}
+	buckets, err := index.DiscoverBuckets(store, cfg.SearchExcl)
+	if err != nil {
+		return out, err
+	}
+	for _, b := range buckets {
+		if b.Source != "_notes" {
+			out[b.Source] = true
+		}
+	}
+	return out, nil
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/fmind/brain-framework/v44/internal/cli"
+	"github.com/fmind/brain-framework/v45/internal/cli"
 )
 
 const fallbackVersion = "dev"
@@ -18,8 +18,12 @@ const fallbackVersion = "dev"
 var version string
 
 func effectiveVersion() string {
-	if version != "" {
-		return strings.TrimPrefix(version, "v")
+	return effectiveVersionFrom(version)
+}
+
+func effectiveVersionFrom(injected string) string {
+	if injected != "" {
+		return strings.TrimPrefix(injected, "v")
 	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return strings.TrimPrefix(info.Main.Version, "v")

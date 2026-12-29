@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/yaml12"
 )
 
 var reservedFrontmatter = map[string]bool{
@@ -66,7 +66,7 @@ func SplitFrontmatter(raw []byte, label string, parseYAML bool) (fm map[string]a
 	if !parseYAML {
 		return map[string]any{}, rawFM, body, nil //allow:dynamic-map normalizes schema-less YAML frontmatter fields
 	}
-	fm, err = config.ParseYAML12ObjectStrict([]byte(rest[:endIdx]), label+" frontmatter")
+	fm, err = yaml12.ParseObjectStrict([]byte(rest[:endIdx]), label+" frontmatter")
 	if err != nil {
 		return nil, "", "", err
 	}

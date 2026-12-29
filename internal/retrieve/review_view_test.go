@@ -6,14 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
 )
 
 func TestReviewEdgeAllowed(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.ParseBytes([]byte(`
-version: 26
+version: 27
 name: edgeview
 views:
   pub:
@@ -59,7 +59,7 @@ func TestReviewJSONLIgnoresForgedOutOfViewMemoryRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: forged
 timezone: UTC
 sources:

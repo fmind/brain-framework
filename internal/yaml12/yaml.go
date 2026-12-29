@@ -1,10 +1,13 @@
-package config
+// Package yaml12 provides a strict YAML 1.2 core-schema parser with bounded
+// depth and node limits that rejects anchors, aliases, merge keys, duplicate
+// mapping keys, non-finite floats, and YAML 1.1 boolean coercions.
+package yaml12
 
 import (
 	"bytes"
 	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const (
@@ -12,14 +15,9 @@ const (
 	maxYAMLNodes = 20_000
 )
 
-// ParseYAML12Strict parses a strict YAML 1.2 document (<= MaxSchema bytes) via
-// loadStrictYAML with bounded depth and node counts, returning
-// native Go values (map[string]any, []any, string, int64, float64, bool, nil).
-// Anchors, aliases, merge keys (<<), duplicate mapping keys, non-finite floats,
-// depth > 32, and node counts > 20,000 are rejected. YAML 1.1 booleans ("on",
-// "off", "no", "yes") stay strings under YAML 1.2 core schema, and leading-zero
-// integers stay base 10.
-func ParseYAML12Strict(data []byte, label string) (any, error) {
+// ParseStrict parses a strict YAML 1.2 document (<= MaxSchema bytes) with
+// bounded depth and node counts, returning native Go values.
+func ParseStrict(data []byte, label string) (any, error) {
 	if int64(len(data)) > model.MaxSchema {
 		return nil, model.NewRuntimeError("yaml_too_large", label+" exceeds maximum size (1 MiB)", nil)
 	}
@@ -40,9 +38,9 @@ func ParseYAML12Strict(data []byte, label string) (any, error) {
 	return normalizeYAMLInts(val), nil
 }
 
-// ParseYAML12ObjectStrict parses a strict YAML 1.2 mapping object.
-func ParseYAML12ObjectStrict(data []byte, label string) (map[string]any, error) { //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
-	val, err := ParseYAML12Strict(data, label)
+// ParseObjectStrict parses a strict YAML 1.2 mapping object.
+func ParseObjectStrict(data []byte, label string) (map[string]any, error) { //allow:dynamic-map YAML 1.2 strict decoder produces generic native maps
+	val, err := ParseStrict(data, label)
 	if err != nil {
 		return nil, err
 	}

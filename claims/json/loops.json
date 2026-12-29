@@ -22,7 +22,7 @@
             },
             {
               "status": "passed",
-              "title": "Verify bf state seen, decide, and cooldown subcommands"
+              "title": "Verify bf track seen, decide, and cooldown subcommands"
             }
           ]
         }

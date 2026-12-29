@@ -33,7 +33,7 @@ Exporting a view scrubs private sections below ../ links, table cells stay searc
 Steps:
 
 - [x] Verify concepts/index.md compiled and table cells stay separated in FTS5
-- [x] Verify view export drops private section below ../ link
+- [x] Verify bf export drops private section below ../ link
 - [x] Verify bf logs -n 2 returns at most 2 entries
 
 Status: [implemented] | Source: [`claim_storage_test.go`](../claim_storage_test.go) | Tags: `regression` `security` `storage`

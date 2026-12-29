@@ -1,5 +1,5 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/bf.schema.json
-version: 26
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/bf.schema.json
+version: 27
 name: example
 description: Offline example brain showcasing notes, continuous loops, schemas, and evals.
 timezone: UTC

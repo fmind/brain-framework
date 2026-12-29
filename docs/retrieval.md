@@ -11,11 +11,11 @@ Start a human review or an AI coding session by checking health and freshness:
 ```bash
 bf status
 bf review -n 10
-bf review --ref projects/launch.md
+bf review projects/launch.md
 ```
 
-- **`bf status`** summarizes counts, `watch_running`, unbuilt notes, orphans, and attention loops (omitting healthy loops unless `--loops` is passed; filter with `--failed`, `--group`, or `--pool`). Pass `--watch 2` for a strictly read-only polling view, `-v` for verbose details, or `--check` to exit `1` on attention.
-- **`bf review`** queries SQLite v8 directly when fresh and lists stale notes (newer linked evidence or past `stale_after`, ignoring `rel=related-to`, unmarked inline prose note/URL links, incoming structural edges, and excluded incoming feeds; incoming alias matching is opt-in via `review_aliases: true`) alongside open tasks. Pass `--ref REF` to scope to named notes and `--due [WINDOW]` (bare `--due` defaults to `30d`, or pass a duration or `all`) for due checklist items.
+- **`bf status`** summarizes counts, `watch_running`, unbuilt notes, orphans, and attention loops (omitting healthy loops unless `--loops` is passed, and filterable with `--failed`, `--group`, or `--pool`). Pass `--every 2s` for a strictly read-only polling view, `-v` for verbose details, or run `bf doctor --strict` to exit `1` on health attention or warnings.
+- **`bf review`** queries SQLite v8 directly when fresh and lists stale notes (newer linked evidence or past `stale_after`, ignoring `rel=related-to`, unmarked inline prose note/URL links, incoming structural edges, and excluded incoming feeds, with incoming alias matching opt-in via `review_aliases: true`) alongside open tasks. Pass positional `REF...` arguments to scope to named notes and `--due [WINDOW]` (bare `--due` defaults to `30d`, or pass a duration or `all`) for due checklist items.
 
 ## 2. Search and follow links (`bf query`)
 
@@ -67,8 +67,8 @@ bf read "projects/launch.md#decision" "workspace:brief"
 bf read "team-brain/concepts/policy.md#retention"
 ```
 
-- **Plain text vs `--json` vs `--raw`**: default plain text prints a compact header and sanitized Markdown body; global `--json` deduplicates `meta` extras and omits derived note arrays (`--full` adds the complete compiled `record` object); `--raw` returns raw text (sanitized on TTY).
-- **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call; add `--budget N` for two-pass fair byte allocation across batch items in plain text mode.
+- **Plain text vs `--json` vs `--raw`**: default plain text prints a compact header and sanitized Markdown body. Global `--json` deduplicates `meta` extras and omits derived note arrays (`--full` adds the complete compiled `record` object). `--raw` returns raw text (sanitized on TTY).
+- **Batch reads**: `bf read TARGET [TARGET ...]` fetches up to `100` deduplicated refs in one call. Add `--budget N` for two-pass fair byte allocation across batch items in plain text mode.
 - **Read-only views (`views:`)**: pass global `--view NAME` (or export `BF_VIEW=NAME`) to confine `bf query`, `bf read`, `bf review`, and `bf status` strictly to declared `notes:` and `sources:`.
 
 See [Authoring and retrieval contracts](reference.md#authoring-rules) for exact envelope fields and `--max-bytes` rules.

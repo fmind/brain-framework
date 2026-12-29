@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestDrainStderrRedactsLongJWTStraddlingTruncationBoundary(t *testing.T) {
@@ -21,7 +21,7 @@ func TestDrainStderrRedactsLongJWTStraddlingTruncationBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
 
 	// Build a 200-byte unregistered JWT whose header.payload (>128B) straddles MaxStderrLineBytes.
 	header := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
@@ -77,5 +77,52 @@ func TestDrainStderrRedactsLongJWTStraddlingTruncationBoundary(t *testing.T) {
 	}
 	if strings.Contains(string(slackLog), "xoxe.") || strings.Contains(string(slackLog), "xoxb-") {
 		t.Fatalf("logs/slack-lp.jsonl leaked Slack prefix")
+	}
+}
+
+func TestDrainStderrRedactsOversizedPEMHeaderBeforeMarginTruncation(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	pemHeader := "-----BEGIN " + "PRIVATE KEY-----"
+	pemFooter := "-----END " + "PRIVATE KEY-----"
+	bodyLine := "SYNTHETIC_PEM_BODY_LINE_MUST_NOT_LEAK"
+
+	cases := []struct {
+		name   string
+		offset int
+	}{
+		{"offset-0", 0},
+		{"offset-in-secret-margin", MaxStderrLineBytes - 300},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line1 := strings.Repeat("p", tc.offset) + pemHeader + strings.Repeat("q", MaxStderrLineBytes) + "\n"
+			stream := line1 + bodyLine + "\n" + pemFooter + "\nafter-key-ok\n"
+			loopName := "pem-" + tc.name
+			tail := drainStderr(strings.NewReader(stream), store, loopName, "r-pem", nil)
+			if strings.Contains(tail, bodyLine) {
+				t.Fatalf("%s: stderr tail leaked PEM body: %q", tc.name, tail)
+			}
+			if !strings.Contains(tail, "after-key-ok") {
+				t.Fatalf("%s: expected post-PEM line preserved, got %q", tc.name, tail)
+			}
+			logRaw, err := os.ReadFile(store.Abs(state.LogRel(loopName)))
+			if err != nil {
+				t.Fatalf("read loop log: %v", err)
+			}
+			if strings.Contains(string(logRaw), bodyLine) {
+				t.Fatalf("%s: logs/%s.jsonl leaked PEM body", tc.name, loopName)
+			}
+		})
 	}
 }

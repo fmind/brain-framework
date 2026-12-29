@@ -1,5 +1,5 @@
 // Package tui provides an opt-in, strictly read-only Bubble Tea v2 cockpit
-// for bf watch and bf status --watch.
+// for bf watch and bf status --every.
 package tui
 
 import (

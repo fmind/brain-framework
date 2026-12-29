@@ -24,7 +24,7 @@ func TestClaimRetrievalFTSViewsAndBudget(t *testing.T) {
 		Tags:        []string{"retrieval", "security"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", `version: 26
+		writeBrainFile(c, dir, "bf.yaml", `version: 27
 name: specbrain
 timezone: UTC
 sources:
@@ -37,8 +37,9 @@ views:
   exportable:
     notes: [concepts/pub.md, concepts/priv.md]
     sources: [inbox]
-    exclude_attrs:
-      scope: private
+    export:
+      exclude_attrs:
+        scope: private
 `, 0o600)
 		writeBrainFile(c, dir, "concepts/pub.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\ndescription: Public note.\nlinks:\n  - /concepts/priv.md\n  - inbox:m1\n---\n\n# Sécurité\n\n## Décision {#sec-dec}\n\nMédéric valide la décision. See [private](priv.md) and [ok](inbox:m1).\n\n## Privé {: scope=private}\n\nHidden detail.\n", 0o644)
 		writeBrainFile(c, dir, "concepts/priv.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\nscope: private\n---\n\n# Secret\n\nDo not export.\n", 0o644)
@@ -77,11 +78,11 @@ views:
 			}
 		})
 
-		c.Step("View export scrubs private notes/sections and omits search: exclude", func() {
+		c.Step("bf export scrubs private notes/sections and omits search: exclude", func() {
 			dest := filepath.Join(c.TempDir(), "export")
-			exp := runBF(c, "", "", nil, "view", "export", "exportable", dest, "--brain", dir)
+			exp := runBF(c, "", "", nil, "export", "exportable", dest, "--brain", dir)
 			if exp.code != 0 {
-				c.Fatalf("view export failed: %s %s", exp.stdout, exp.stderr)
+				c.Fatalf("bf export failed: %s %s", exp.stdout, exp.stderr)
 			}
 			if _, err := os.Lstat(filepath.Join(dest, "concepts/priv.md")); !os.IsNotExist(err) {
 				c.Fatal("private note leaked into exported view")
@@ -98,9 +99,9 @@ views:
 			if strings.Contains(string(yamlRaw), "exclude") {
 				c.Fatalf("exported bf.yaml retained search: exclude: %s", yamlRaw)
 			}
-			st := runBF(c, "", "", nil, "status", "--brain", dir, "--check", "--json")
+			st := runBF(c, "", "", nil, "doctor", "--brain", dir, "--strict", "--json")
 			if st.code != 0 {
-				c.Fatalf("status --check failed after view export: code=%d out=%q err=%q", st.code, st.stdout, st.stderr)
+				c.Fatalf("doctor --strict failed after view export: code=%d out=%q err=%q", st.code, st.stdout, st.stderr)
 			}
 		})
 
@@ -113,7 +114,7 @@ views:
     max_rank: 1
   - name: read-section
     engine: read
-    query: concepts/pub.md#sec-dec
+    target: concepts/pub.md#sec-dec
     expect_kind: section
     expect_anchor: sec-dec
     expect_refs: [concepts/pub.md]
@@ -126,7 +127,7 @@ views:
     engine: query
     view: exportable
     query: alpha
-    expect_error: exclude_attrs
+    expect_error: views.exportable.export
 `, 0o644)
 			ev := runBF(c, "", "", nil, "eval", "--brain", dir, "--json")
 			doc := mustJSON(c, ev.stdout)

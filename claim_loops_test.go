@@ -27,7 +27,7 @@ func TestClaimLoopsExecutionStateAndLogs(t *testing.T) {
 		script := "#!/bin/sh\necho \"token=SECRET_LOOP_VALUE_12345\" >&2\nif [ \"$BF_LOOP\" = \"skipper\" ]; then exit 10; fi\nif [ \"$BF_LOOP\" = \"deferrer\" ]; then exit 75; fi\necho '{\"id\":\"l1\",\"title\":\"From loop\"}'\n"
 		writeBrainFile(c, dir, "routines/job.sh", script, 0o700)
 		jobPath := filepath.Join(dir, "routines/job.sh")
-		writeBrainFile(c, dir, "bf.yaml", `version: 26
+		writeBrainFile(c, dir, "bf.yaml", `version: 27
 name: specbrain
 timezone: UTC
 loops:
@@ -84,7 +84,7 @@ loops:
 		c.Step("Verify bf run --due dispatches matching event-triggered loops", func() {
 			writeBrainFile(c, dir, "routines/on-ev.sh", "#!/bin/sh\necho '{\"id\":\"e1\",\"title\":\"Triggered\"}'\n", 0o700)
 			evScript := filepath.Join(dir, "routines/on-ev.sh")
-			writeBrainFile(c, dir, "bf.yaml", "version: 26\nname: specbrain\ntimezone: UTC\nloops:\n  on-ev:\n    enabled: true\n    run: [\""+evScript+"\"]\n    ingest:\n      mode: upsert\n    when:\n      event: custom.ping\n", 0o600)
+			writeBrainFile(c, dir, "bf.yaml", "version: 27\nname: specbrain\ntimezone: UTC\nloops:\n  on-ev:\n    enabled: true\n    run: [\""+evScript+"\"]\n    ingest:\n      mode: upsert\n    when:\n      event: custom.ping\n", 0o600)
 			if r := runBF(c, "", "", nil, "run", "on-ev", "--brain", dir); r.code != 0 {
 				c.Fatalf("initial run failed: %s %s", r.stdout, r.stderr)
 			}
@@ -98,27 +98,36 @@ loops:
 			}
 		})
 
-		c.Step("Verify bf state seen, decide, and cooldown subcommands", func() {
-			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--add", "item:1", "--hash", "abc"); r.code != 0 {
-				c.Fatalf("state seen --add failed: %s", r.stderr)
+		c.Step("Verify bf track seen, decide, and cooldown subcommands", func() {
+			if r := runBF(c, "", "", nil, "track", "seen", "on-ev", "--brain", dir, "--add", "item:1", "--hash", "abc"); r.code != 0 {
+				c.Fatalf("track seen --add failed: %s", r.stderr)
 			}
-			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--check", "item:1", "--hash", "abc"); r.code != 0 {
-				c.Fatalf("state seen --check hit failed: %s %s", r.stdout, r.stderr)
+			if r := runBF(c, "", "", nil, "track", "seen", "on-ev", "--brain", dir, "--check", "item:1", "--hash", "abc"); r.code != 0 {
+				c.Fatalf("track seen --check hit failed: %s %s", r.stdout, r.stderr)
 			}
-			if r := runBF(c, "", "", nil, "state", "seen", "on-ev", "--brain", dir, "--check", "missing"); r.code != 1 {
-				c.Fatalf("state seen --check miss should exit 1, got %d", r.code)
+			if r := runBF(c, "", "", nil, "track", "seen", "on-ev", "--brain", dir, "--check", "missing"); r.code != 3 {
+				c.Fatalf("track seen --check miss should exit 3, got %d", r.code)
 			}
-			if r := runBF(c, "", "", nil, "state", "decide", "on-ev", "--brain", dir, "--action", "ignore", "--key", "alert:1", "--ref", "item:1"); r.code != 0 {
-				c.Fatalf("state decide --action failed: %s", r.stderr)
+			if r := runBF(c, "", "", nil, "track", "decide", "on-ev", "--brain", dir, "--action", "ignore", "--key", "alert:1", "--ref", "item:1"); r.code != 0 {
+				c.Fatalf("track decide --action failed: %s", r.stderr)
 			}
-			if r := runBF(c, "", "", nil, "state", "decide", "on-ev", "--brain", dir, "--check", "item:1"); r.code != 0 {
-				c.Fatalf("state decide --check ref hit failed: %s", r.stderr)
+			if r := runBF(c, "", "", nil, "track", "decide", "on-ev", "--brain", dir, "--check", "item:1"); r.code != 0 {
+				c.Fatalf("track decide --check ref hit failed: %s", r.stderr)
 			}
-			if r := runBF(c, "", "", nil, "state", "cooldown", "on-ev", "--brain", dir, "--set", "cd:1"); r.code != 0 {
-				c.Fatalf("state cooldown --set failed: %s", r.stderr)
+			if r := runBF(c, "", "", nil, "track", "decide", "on-ev", "--brain", dir, "--action", "snooze", "--key", "alert:2", "--until", "24h"); r.code != 0 {
+				c.Fatalf("track decide --until 24h failed: %s", r.stderr)
 			}
-			if r := runBF(c, "", "", nil, "state", "cooldown", "on-ev", "--brain", dir, "--check", "cd:1", "--window", "1h"); r.code != 0 {
-				c.Fatalf("state cooldown --check active failed: %s", r.stderr)
+			if r := runBF(c, "", "", nil, "track", "decide", "on-ev", "--brain", dir, "--check", "alert:2"); r.code != 0 {
+				c.Fatalf("track decide --check snoozed key failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "track", "cooldown", "on-ev", "--brain", dir, "--set", "cd:1"); r.code != 0 {
+				c.Fatalf("track cooldown --set failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "track", "cooldown", "on-ev", "--brain", dir, "--check", "cd:1", "--window", "1h"); r.code != 0 {
+				c.Fatalf("track cooldown --check active failed: %s", r.stderr)
+			}
+			if r := runBF(c, "", "", nil, "track", "cooldown", "on-ev", "--brain", dir, "--check", "cd:missing", "--window", "1h"); r.code != 3 {
+				c.Fatalf("track cooldown --check miss should exit 3, got %d", r.code)
 			}
 		})
 	})

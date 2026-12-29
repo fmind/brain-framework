@@ -7,9 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {
@@ -23,7 +24,7 @@ func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
 	cfg, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +105,7 @@ func TestBuildNotesPreservesBrokenNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
 	cfg, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +128,45 @@ func TestBuildNotesPreservesBrokenNote(t *testing.T) {
 	unbuilt, err := records.UnbuiltNoteRefs(store)
 	if err != nil || len(unbuilt) != 1 || unbuilt[0] != "concepts/good.md" {
 		t.Fatalf("UnbuiltNoteRefs = %v err=%v", unbuilt, err)
+	}
+}
+
+func TestIngestMultilineInvalidEnvelopePreservesSemanticError(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "env-err", "", "44.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		payload  string
+		wantCode string
+	}{
+		{"bad-records", "{\n  \"records\": \"bad\"\n}\n", "invalid_batch"},
+		{"null-incomplete", "{\n  \"incomplete\": null\n}\n", "invalid_incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := records.Ingest(ctx, store, cfg, []byte(tc.payload), records.IngestOptions{
+				Source: "feed",
+				Mode:   "upsert",
+			})
+			if err == nil {
+				t.Fatalf("%s: expected error", tc.name)
+			}
+			if gotCode, _ := model.ErrorCodeOf(err); gotCode != tc.wantCode {
+				t.Fatalf("%s: error_code = %q (err=%v), want %q", tc.name, gotCode, err, tc.wantCode)
+			}
+		})
 	}
 }

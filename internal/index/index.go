@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const (
@@ -660,7 +660,7 @@ func (s *insertStmts) insertSections(ctx context.Context, recID int64, ref strin
 		body = pre.Body
 		spans = pre.Sections
 	} else {
-		if s.store == nil || !markdown.IsAllowedNotePath(ref) {
+		if s.store == nil || !model.IsAllowedNotePath(ref) {
 			return nil
 		}
 		raw, err := fsx.ReadRegular(s.store.Root(), ref, model.MaxNote, false)

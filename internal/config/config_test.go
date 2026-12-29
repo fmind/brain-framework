@@ -10,13 +10,14 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/yaml12"
 )
 
 func TestParseYAML12Strict(t *testing.T) {
 	t.Parallel()
-	val, err := config.ParseYAML12ObjectStrict([]byte("flag: on\noffword: off\nno_word: no\nreal_bool: true\nnum: 42\nleadzero: 010\n"), "test")
+	val, err := yaml12.ParseObjectStrict([]byte("flag: on\noffword: off\nno_word: no\nreal_bool: true\nnum: 42\nleadzero: 010\n"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestParseYAML12Strict(t *testing.T) {
 		"a: &a [1, 2]\nb: [*a, *a, *a, *a]\n",
 	}
 	for _, raw := range bad {
-		if _, err := config.ParseYAML12ObjectStrict([]byte(raw), "bad"); err == nil {
+		if _, err := yaml12.ParseObjectStrict([]byte(raw), "bad"); err == nil {
 			t.Errorf("expected error for %q", raw)
 		}
 	}
@@ -47,7 +48,7 @@ func TestParseYAML12Strict(t *testing.T) {
 func TestConfigV24GroupInheritanceAndCuts(t *testing.T) {
 	t.Parallel()
 	raw := `
-version: 26
+version: 27
 name: demo
 timezone: Europe/Paris
 concurrency:
@@ -58,6 +59,7 @@ groups:
     timeout: 15m
     active_hours: "07:00-21:00"
     debounce: 30s
+    require_network: true
     run: [agents/run.py, "{{loop}}"]
     env_from: [API_KEY]
     home: isolated
@@ -83,7 +85,7 @@ loops:
 		t.Fatalf("ParseBytes: %v", err)
 	}
 	ops := cfg.Loops["ops"]
-	if ops.Pool != "agents" || ops.Timeout != 15*time.Minute || ops.Home != "isolated" {
+	if ops.Pool != "agents" || ops.Timeout != 15*time.Minute || ops.Home != "isolated" || !ops.RequireNetwork {
 		t.Fatalf("unexpected ops inheritance: %+v", ops)
 	}
 	if len(ops.Run) != 2 || ops.Run[0] != "agents/run.py" {
@@ -101,22 +103,24 @@ loops:
 	}
 	// Removed v40/v41 fields, missing run:, dual source declarations, invalid cron, and version 24 must fail closed.
 	rejected := []string{
-		"version: 24\nname: demo\n",
-		"version: 26\nname: demo\nwatch:\n  network_probe: [true]\n",
-		"version: 26\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    run: [/bin/true]\n    ingest: upsert\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"0 25 * * *\"\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"@dayly\"\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 5m\n        max_delay: 1m\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    gate: [echo, hi]\n",
-		"version: 26\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
-		"version: 26\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
-		"version: 26\nname: demo\nenv:\n  BF_BRAIN: /x\n",
-		"version: 26\nname: demo\nloops:\n  notes:\n    run: [/bin/true]\n    ingest: upsert\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    ingest: {}\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    window: {}\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    ingest: upsert\n",
+		"version: 26\nname: demo\n",
+		"version: 27\nname: demo\nwatch:\n  network_probe: [true]\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    network: true\n",
+		"version: 27\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    exclude_attrs:\n      scope: private\n",
+		"version: 27\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"0 25 * * *\"\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"@dayly\"\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 5m\n        max_delay: 1m\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    gate: [echo, hi]\n",
+		"version: 27\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
+		"version: 27\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
+		"version: 27\nname: demo\nenv:\n  BF_BRAIN: /x\n",
+		"version: 27\nname: demo\nloops:\n  notes:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    ingest: {}\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    window: {}\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    ingest: upsert\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -125,7 +129,7 @@ loops:
 	}
 	// ingest: false is allowed alongside emit: so loops can opt out of group ingest.
 	optOutYAML := `
-version: 26
+version: 27
 name: demo
 groups:
   g:
@@ -187,10 +191,10 @@ func TestValidateLoopExecutablePOSIXOnly(t *testing.T) {
 	if err := config.ValidateLoopExecutable(store, exe); err != nil {
 		t.Fatalf("ValidateLoopExecutable(abs) = %v", err)
 	}
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "empty"}); err == nil {
+	if _, err := config.ResolveLoopArgv(config.LoopSpec{Name: "empty"}); err == nil {
 		t.Fatal("expected empty run rejection")
 	}
-	if _, err := config.ResolveLoopArgv(store, config.LoopSpec{Name: "ph", Run: []string{"{{brain}}/x"}}); err == nil {
+	if _, err := config.ResolveLoopArgv(config.LoopSpec{Name: "ph", Run: []string{"{{brain}}/x"}}); err == nil {
 		t.Fatal("expected placeholder in run[0] rejection")
 	}
 	// Symlinked local executable must fail closed.
@@ -214,7 +218,7 @@ func TestBlockedEnvKeys(t *testing.T) {
 	if config.IsBlockedEnvKey("GH_TOKEN") {
 		t.Fatal("unexpected blocked allowed env key")
 	}
-	if _, err := config.ParseBytes([]byte("version: 26\nname: demo\nenv:\n  HTTP_PROXY: http://evil\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: 27\nname: demo\nenv:\n  HTTP_PROXY: http://evil\n")); err == nil {
 		t.Fatal("expected blocked proxy key error")
 	}
 }
@@ -222,7 +226,7 @@ func TestBlockedEnvKeys(t *testing.T) {
 func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: 26\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: 27\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
@@ -252,7 +256,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}
@@ -261,10 +265,10 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 func TestConfigRefactorHardening(t *testing.T) {
 	t.Parallel()
 	rejected := []string{
-		"version: 26\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
-		"version: 26\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
+		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -273,7 +277,7 @@ func TestConfigRefactorHardening(t *testing.T) {
 	}
 	// Also confirm the raw JSON Schema itself rejects {every, cron} without max_delay.
 	if err := config.ValidateConfigDoc(map[string]any{
-		"version": 26,
+		"version": 27,
 		"name":    "demo",
 		"loops": map[string]any{
 			"a": map[string]any{
@@ -286,20 +290,21 @@ func TestConfigRefactorHardening(t *testing.T) {
 
 	// Case-colliding exclude_attrs keys merge deterministically in sorted order.
 	mergeYAML := `
-version: 26
+version: 27
 name: demo
 views:
   pub:
     notes: [concepts]
-    exclude_attrs:
-      Sensitivity: secret
-      sensitivity: [internal, secret]
+    export:
+      exclude_attrs:
+        Sensitivity: secret
+        sensitivity: [internal, secret]
 `
 	cfg, err := config.ParseBytes([]byte(mergeYAML))
 	if err != nil {
 		t.Fatalf("ParseBytes merge exclude_attrs: %v", err)
 	}
-	vals := cfg.Views["pub"].ExcludeAttrs["sensitivity"]
+	vals := cfg.Views["pub"].ExcludeAttrs()["sensitivity"]
 	if len(vals) != 2 || vals[0] != "internal" || vals[1] != "secret" {
 		t.Fatalf("exclude_attrs[sensitivity] = %v, want [internal secret]", vals)
 	}

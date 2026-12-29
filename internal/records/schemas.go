@@ -1,38 +1,23 @@
 // Package records handles Draft 2020-12 record schema validation, streaming
 // JSONL ingestion with .forgotten and snapshot guards, incremental Markdown
 // note compilation (bf build), starter brain scaffolding (bf init), and
-// scrubbed view exports (bf view export).
+// scrubbed view exports (bf export).
 package records
 
 import (
 	"encoding/json/v2"
 	"fmt"
-	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-)
-
-var (
-	coreSchemaOnce sync.Once
-	coreSchemaVal  *jsonschema.Resolved
-	errCoreSchema  error
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // CompileCoreSchema returns the cached compiled Draft 2020-12 core record schema.
 func CompileCoreSchema() (*jsonschema.Resolved, error) {
-	coreSchemaOnce.Do(func() {
-		raw, err := config.BuiltinSchemaBytes("record")
-		if err != nil {
-			errCoreSchema = err
-			return
-		}
-		coreSchemaVal, errCoreSchema = compileSchemaBytes(raw, config.RecordSchemaURL)
-	})
-	return coreSchemaVal, errCoreSchema
+	return config.CompileBuiltinSchema("record")
 }
 
 // LoadOptionalSourceSchema loads schemas/<name>.json if present (rejecting reserved "record").
@@ -54,19 +39,15 @@ func LoadOptionalSourceSchema(store *fsx.Store, name string) (*jsonschema.Resolv
 		}
 		return nil, false, model.NewRuntimeError("schema_error", rel+": "+err.Error(), err)
 	}
-	sch, err := compileSchemaBytes(raw, "https://fmind.local/schemas/"+name+".json")
+	var sch jsonschema.Schema
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		return nil, false, model.NewRuntimeError("schema_error", rel+": "+err.Error(), err)
+	}
+	resolved, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://fmind.local/schemas/" + name + ".json"})
 	if err != nil {
 		return nil, false, model.NewRuntimeError("schema_error", rel+": "+err.Error(), err)
 	}
-	return sch, true, nil
-}
-
-func compileSchemaBytes(raw []byte, url string) (*jsonschema.Resolved, error) {
-	var sch jsonschema.Schema
-	if err := json.Unmarshal(raw, &sch); err != nil {
-		return nil, err
-	}
-	return sch.Resolve(&jsonschema.ResolveOptions{BaseURI: url})
+	return resolved, true, nil
 }
 
 // ValidatePrepared validates a pre-decoded JSON instance against coreSch and optional domainSch.

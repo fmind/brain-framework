@@ -4,11 +4,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -33,20 +33,20 @@ func NewWatchSource(store *fsx.Store, cfg *config.Config, insideBrain bool) Snap
 				now = watchSnap.Time.UTC()
 			}
 		}
-		return loadBrainSnapshot(ctx, store, activeCfg, insideBrain, watchSnap, now)
+		return loadBrainSnapshot(ctx, store, activeCfg, insideBrain, watchSnap, health.StatusOptions{}, now)
 	}
 }
 
-// NewStatusSource builds a strictly read-only polling loader for bf status --watch.
+// NewStatusSource builds a strictly read-only polling loader for bf status --every.
 // Each refresh opens and immediately closes a fresh store handle so external edits are visible.
-func NewStatusSource(openFn func() (*fsx.Store, *config.Config, bool, error)) SnapshotSource {
+func NewStatusSource(openFn func() (*fsx.Store, *config.Config, bool, error), statusOpts health.StatusOptions) SnapshotSource {
 	return func(ctx context.Context, _ *runtime.WatchSnapshot) (CockpitSnapshot, error) {
 		store, cfg, insideBrain, err := openFn()
 		if err != nil {
 			return CockpitSnapshot{}, err
 		}
 		defer func() { _ = store.Close() }()
-		return loadBrainSnapshot(ctx, store, cfg, insideBrain, nil, time.Now().UTC())
+		return loadBrainSnapshot(ctx, store, cfg, insideBrain, nil, statusOpts, time.Now().UTC())
 	}
 }
 
@@ -56,12 +56,15 @@ func loadBrainSnapshot(
 	cfg *config.Config,
 	insideBrain bool,
 	watchSnap *runtime.WatchSnapshot,
+	statusOpts health.StatusOptions,
 	now time.Time,
 ) (CockpitSnapshot, error) {
-	st, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{
-		Loops:       true,
-		InsideBrain: insideBrain,
-		Now:         now,
+	st, err := health.Status(ctx, store, cfg, health.StatusOptions{
+		Loops:        true,
+		InsideBrain:  insideBrain,
+		MinFailures:  statusOpts.MinFailures,
+		FailureGrace: statusOpts.FailureGrace,
+		Now:          now,
 	})
 	if err != nil {
 		return CockpitSnapshot{}, err
@@ -70,9 +73,9 @@ func loadBrainSnapshot(
 	if err != nil {
 		evs = state.ListEventsResult{}
 	}
-	logsRes, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Limit: defaultTailLimit, Now: now})
+	logsRes, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Limit: defaultTailLimit, Now: now})
 	if err != nil {
-		logsRes = retrieve.LogsResult{}
+		logsRes = state.LogsResult{}
 	}
 	return BuildSnapshot(st, evs, logsRes, watchSnap, now), nil
 }

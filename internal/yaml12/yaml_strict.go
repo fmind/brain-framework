@@ -1,4 +1,4 @@
-package config
+package yaml12
 
 import (
 	"bytes"

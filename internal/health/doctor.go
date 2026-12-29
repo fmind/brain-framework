@@ -1,4 +1,4 @@
-package retrieve
+package health
 
 import (
 	"context"
@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/eval"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
 )
 
 // DoctorOptions configures bf doctor.
@@ -46,14 +47,13 @@ type DoctorResult struct {
 	Findings     []DoctorFinding `json:"findings"`
 	Status       *StatusResult   `json:"status"`
 	Check        *CheckResult    `json:"check"`
-	Eval         *EvalResult     `json:"eval,omitempty"`
+	Eval         *eval.Result    `json:"eval,omitempty"`
 }
 
 // Doctor runs unified read-only health auditing across status, check, orphans, and optional evals.
 func Doctor(ctx context.Context, store *fsx.Store, cfg *config.Config, opts DoctorOptions) (DoctorResult, error) {
 	st, err := Status(ctx, store, cfg, StatusOptions{
 		Loops:        true,
-		Check:        true,
 		MinFailures:  opts.MinFailures,
 		FailureGrace: opts.FailureGrace,
 		Now:          opts.Now,
@@ -84,7 +84,7 @@ func Doctor(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Doct
 	appendCheckFindings(&res, chk)
 
 	if opts.RunEval || strings.TrimSpace(opts.BaselinePath) != "" {
-		ev, err := Eval(ctx, store, cfg, EvalOptions{
+		ev, err := eval.Run(ctx, store, cfg, eval.Options{
 			File:                 opts.EvalFile,
 			AllowMissingMemories: opts.AllowMissingMemories,
 			BaselinePath:         opts.BaselinePath,
@@ -183,7 +183,7 @@ func appendCheckFindings(res *DoctorResult, chk CheckResult) {
 	}
 }
 
-func appendEvalFindings(res *DoctorResult, ev EvalResult) {
+func appendEvalFindings(res *DoctorResult, ev eval.Result) {
 	for _, c := range ev.Cases {
 		if c.OK || c.Skipped {
 			continue

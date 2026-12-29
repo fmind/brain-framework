@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 type wireConfig struct {
@@ -33,12 +33,16 @@ type wireSource struct {
 	Search      string `json:"search"`
 }
 
-type wireView struct {
-	Description   string                               `json:"description"`
-	Notes         []string                             `json:"notes"`
-	Sources       []string                             `json:"sources"`
+type wireViewExport struct {
 	ExcludeAttrs  map[string]jsontext.Value            `json:"exclude_attrs"`
 	SourceFilters map[string]map[string]jsontext.Value `json:"source_filters"`
+}
+
+type wireView struct {
+	Description string          `json:"description"`
+	Notes       []string        `json:"notes"`
+	Sources     []string        `json:"sources"`
+	Export      *wireViewExport `json:"export"`
 }
 
 type wireCheck struct {
@@ -66,42 +70,42 @@ type wireIngest struct {
 }
 
 type wireGroup struct {
-	Extends     string            `json:"extends"`
-	Description string            `json:"description"`
-	Pool        string            `json:"pool"`
-	Timeout     string            `json:"timeout"`
-	ActiveHours string            `json:"active_hours"`
-	Debounce    string            `json:"debounce"`
-	Run         []string          `json:"run"`
-	Ingest      jsontext.Value    `json:"ingest"`
-	Window      *wireWindow       `json:"window"`
-	View        string            `json:"view"`
-	Network     *bool             `json:"network"`
-	Home        string            `json:"home"`
-	Env         map[string]string `json:"env"`
-	EnvFrom     []string          `json:"env_from"`
+	Extends        string            `json:"extends"`
+	Description    string            `json:"description"`
+	Pool           string            `json:"pool"`
+	Timeout        string            `json:"timeout"`
+	ActiveHours    string            `json:"active_hours"`
+	Debounce       string            `json:"debounce"`
+	Run            []string          `json:"run"`
+	Ingest         jsontext.Value    `json:"ingest"`
+	Window         *wireWindow       `json:"window"`
+	View           string            `json:"view"`
+	RequireNetwork *bool             `json:"require_network"`
+	Home           string            `json:"home"`
+	Env            map[string]string `json:"env"`
+	EnvFrom        []string          `json:"env_from"`
 }
 
 type wireLoop struct {
-	Description string            `json:"description"`
-	Group       string            `json:"group"`
-	View        string            `json:"view"`
-	Mode        string            `json:"mode"`
-	Enabled     *bool             `json:"enabled"`
-	Run         []string          `json:"run"`
-	Args        []string          `json:"args"`
-	Emit        string            `json:"emit"`
-	Ingest      jsontext.Value    `json:"ingest"`
-	Pool        string            `json:"pool"`
-	Timeout     string            `json:"timeout"`
-	ActiveHours string            `json:"active_hours"`
-	Debounce    string            `json:"debounce"`
-	Window      *wireWindow       `json:"window"`
-	Network     *bool             `json:"network"`
-	Home        string            `json:"home"`
-	Env         map[string]string `json:"env"`
-	EnvFrom     []string          `json:"env_from"`
-	When        jsontext.Value    `json:"when"`
+	Description    string            `json:"description"`
+	Group          string            `json:"group"`
+	View           string            `json:"view"`
+	Mode           string            `json:"mode"`
+	Enabled        *bool             `json:"enabled"`
+	Run            []string          `json:"run"`
+	Args           []string          `json:"args"`
+	Emit           string            `json:"emit"`
+	Ingest         jsontext.Value    `json:"ingest"`
+	Pool           string            `json:"pool"`
+	Timeout        string            `json:"timeout"`
+	ActiveHours    string            `json:"active_hours"`
+	Debounce       string            `json:"debounce"`
+	Window         *wireWindow       `json:"window"`
+	RequireNetwork *bool             `json:"require_network"`
+	Home           string            `json:"home"`
+	Env            map[string]string `json:"env"`
+	EnvFrom        []string          `json:"env_from"`
+	When           jsontext.Value    `json:"when"`
 }
 
 type wireScheduleTrigger struct {
@@ -217,30 +221,42 @@ func convertViews(in map[string]wireView) (map[string]ViewSpec, error) {
 			if err := checkSafeString(pat, label+".notes"); err != nil {
 				return nil, err
 			}
-			if !model.IsCrossBrainNotePath(pat) {
+			if !model.IsAllowedNotePath(pat) {
 				return nil, model.NewRuntimeError("config_error", fmt.Sprintf("%s.notes: invalid note path %q", label, pat), nil)
 			}
 		}
-		spec.Notes = dedupeStrings(wv.Notes)
+		spec.Notes = model.DedupeStrings(wv.Notes)
 		for _, s := range wv.Sources {
 			spec.sourceSet[s] = true
 		}
-		spec.Sources = dedupeStrings(wv.Sources)
-		if len(wv.ExcludeAttrs) > 0 {
-			ea, err := convertExcludeAttrs(wv.ExcludeAttrs, label+".exclude_attrs")
+		spec.Sources = model.DedupeStrings(wv.Sources)
+		if wv.Export != nil {
+			exp, err := convertViewExport(wv.Export, spec.sourceSet, label+".export")
 			if err != nil {
 				return nil, err
 			}
-			spec.ExcludeAttrs = ea
-		}
-		if len(wv.SourceFilters) > 0 {
-			sf, err := convertSourceFilters(wv.SourceFilters, spec.sourceSet, label+".source_filters")
-			if err != nil {
-				return nil, err
-			}
-			spec.SourceFilters = sf
+			spec.Export = exp
 		}
 		out[name] = spec
+	}
+	return out, nil
+}
+
+func convertViewExport(we *wireViewExport, allowed map[string]bool, label string) (*ViewExportSpec, error) {
+	out := &ViewExportSpec{}
+	if len(we.ExcludeAttrs) > 0 {
+		ea, err := convertExcludeAttrs(we.ExcludeAttrs, label+".exclude_attrs")
+		if err != nil {
+			return nil, err
+		}
+		out.ExcludeAttrs = ea
+	}
+	if len(we.SourceFilters) > 0 {
+		sf, err := convertSourceFilters(we.SourceFilters, allowed, label+".source_filters")
+		if err != nil {
+			return nil, err
+		}
+		out.SourceFilters = sf
 	}
 	return out, nil
 }
@@ -292,7 +308,7 @@ func convertExcludeAttrs(in map[string]jsontext.Value, label string) (map[string
 			vals[i] = strings.ToLower(s)
 		}
 		lk := strings.ToLower(k)
-		merged := dedupeStrings(append(out[lk], vals...))
+		merged := model.DedupeStrings(append(out[lk], vals...))
 		slices.Sort(merged)
 		out[lk] = merged
 	}
@@ -313,7 +329,7 @@ func convertCheck(wc *wireCheck) (CheckConfig, error) {
 		if err := json.Unmarshal(wc.Citations, &list); err != nil {
 			return cc, model.NewRuntimeError("config_error", "bf.yaml.check.citations: "+err.Error(), err)
 		}
-		cc.CitationPrefixes = dedupeStrings(list)
+		cc.CitationPrefixes = model.DedupeStrings(list)
 		return cc, nil
 	}
 	if err := json.Unmarshal(wc.Citations, &cc.CitationsAll); err != nil {
@@ -454,7 +470,7 @@ func convertOneGroup(label string, wg wireGroup, parent GroupSpec, hasParent boo
 	}
 	gs := GroupSpec{
 		Extends: wg.Extends, Description: wg.Description, Pool: wg.Pool, View: wg.View,
-		ActiveHours: wg.ActiveHours, Run: slices.Clone(wg.Run), Network: wg.Network,
+		ActiveHours: wg.ActiveHours, Run: slices.Clone(wg.Run), RequireNetwork: wg.RequireNetwork,
 		Home: wg.Home, Env: env, EnvFrom: envFrom,
 	}
 	if hasParent {
@@ -485,9 +501,9 @@ func inheritGroupFields(dst *GroupSpec, parent GroupSpec) {
 	if dst.Debounce == 0 {
 		dst.Debounce = parent.Debounce
 	}
-	if dst.Network == nil && parent.Network != nil {
-		n := *parent.Network
-		dst.Network = &n
+	if dst.RequireNetwork == nil && parent.RequireNetwork != nil {
+		n := *parent.RequireNetwork
+		dst.RequireNetwork = &n
 	}
 	if len(dst.Run) == 0 && len(parent.Run) > 0 {
 		dst.Run = slices.Clone(parent.Run)
@@ -510,7 +526,7 @@ func inheritGroupFields(dst *GroupSpec, parent GroupSpec) {
 		dst.Env = mergedEnv
 	}
 	if len(parent.EnvFrom) > 0 {
-		dst.EnvFrom = dedupeStrings(append(slices.Clone(parent.EnvFrom), dst.EnvFrom...))
+		dst.EnvFrom = model.DedupeStrings(append(slices.Clone(parent.EnvFrom), dst.EnvFrom...))
 	}
 }
 

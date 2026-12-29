@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestStatusSnapshotHealthAndFailureGrace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: healthbrain
 timezone: UTC
 loops:
@@ -73,23 +73,23 @@ loops:
 	}
 	seed("snap-empty", func(st *state.LoopState) {
 		st.Status = "ok"
-		st.LastRun = map[string]any{"mode": "snapshot", "records": 0, "added": 0, "removed": 0}
+		st.LastRun = state.RunSummary{Mode: "snapshot", Records: new(0), Added: new(0), Removed: new(0)}
 	})
 	seed("snap-empty-ok", func(st *state.LoopState) {
 		st.Status = "ok"
-		st.LastRun = map[string]any{"mode": "snapshot", "records": 0, "added": 0, "removed": 0}
+		st.LastRun = state.RunSummary{Mode: "snapshot", Records: new(0), Added: new(0), Removed: new(0)}
 	})
 	seed("snap-shrink", func(st *state.LoopState) {
 		st.Status = "ok"
-		st.LastRun = map[string]any{"mode": "snapshot", "records": 40, "added": 0, "removed": 10}
+		st.LastRun = state.RunSummary{Mode: "snapshot", Records: new(40), Added: new(0), Removed: new(10)}
 	})
 	seed("snap-rolling", func(st *state.LoopState) {
 		st.Status = "ok"
-		st.LastRun = map[string]any{"mode": "snapshot", "records": 50, "added": 10, "removed": 10}
+		st.LastRun = state.RunSummary{Mode: "snapshot", Records: new(50), Added: new(10), Removed: new(10)}
 	})
 	seed("snap-no-shrink", func(st *state.LoopState) {
 		st.Status = "ok"
-		st.LastRun = map[string]any{"mode": "snapshot", "records": 10, "added": 0, "removed": 40}
+		st.LastRun = state.RunSummary{Mode: "snapshot", Records: new(10), Added: new(0), Removed: new(40)}
 	})
 	seed("flaky-cycle", func(st *state.LoopState) {
 		st.Status = "failed"
@@ -103,14 +103,14 @@ loops:
 	})
 
 	// Strict default reports empty_snapshot, shrinking, flaky-cycle, and flaky-daemon.
-	resStrict, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true, Check: true, Now: now})
+	resStrict, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resStrict.OK {
-		t.Fatal("expected strict status check to fail")
+	if len(resStrict.Attention) == 0 {
+		t.Fatal("expected attention items under default status")
 	}
-	byName := map[string]retrieve.LoopStatusRow{}
+	byName := map[string]health.LoopStatusRow{}
 	for _, row := range resStrict.Loops {
 		byName[row.Name] = row
 	}
@@ -134,7 +134,7 @@ loops:
 	}
 
 	// Grace suppresses transient cycle failure, NEVER daemon failure.
-	resGrace, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{
+	resGrace, err := health.Status(ctx, store, cfg, health.StatusOptions{
 		Loops:        true,
 		MinFailures:  2,
 		FailureGrace: 48 * time.Hour,
@@ -143,7 +143,7 @@ loops:
 	if err != nil {
 		t.Fatal(err)
 	}
-	byGrace := map[string]retrieve.LoopStatusRow{}
+	byGrace := map[string]health.LoopStatusRow{}
 	for _, row := range resGrace.Loops {
 		byGrace[row.Name] = row
 	}
@@ -159,7 +159,7 @@ func TestCheckLoopsDetectsLogAndEventsTailCorruption(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: logchk\ntimezone: UTC\nloops:\n  job:\n    run: [/bin/true]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: logchk\ntimezone: UTC\nloops:\n  job:\n    run: [/bin/true]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{"logs", ".bf/state"} {
@@ -182,7 +182,7 @@ func TestCheckLoopsDetectsLogAndEventsTailCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"loops"}})
+	res, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"loops"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestCheckLoopsDetectsLogAndEventsTailCorruption(t *testing.T) {
 	}
 
 	// Default full check (config + loops) must emit log/event tail warnings ONCE, not twice.
-	resFull, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{})
+	resFull, err := health.Check(ctx, store, cfg, health.CheckOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestCheckLoopsDetectsLogAndEventsTailCorruption(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "bf.yaml"), evPath); err != nil {
 		t.Fatal(err)
 	}
-	resSym, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{})
+	resSym, err := health.Check(ctx, store, cfg, health.CheckOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

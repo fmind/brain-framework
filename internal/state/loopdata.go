@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const (
@@ -33,7 +33,7 @@ type SeenEntry struct {
 	SeenAt string `json:"seen_at"`
 }
 
-// SeenOptions configures bf state seen.
+// SeenOptions configures bf track seen.
 type SeenOptions struct {
 	AddRefs  []string
 	Hash     string
@@ -43,7 +43,7 @@ type SeenOptions struct {
 	Now      time.Time
 }
 
-// SeenResult is the structured envelope emitted by bf state seen.
+// SeenResult is the structured envelope emitted by bf track seen.
 type SeenResult struct {
 	OK      bool                 `json:"ok"`
 	Brain   string               `json:"brain"`
@@ -66,7 +66,7 @@ type DecisionEntry struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-// DecideOptions configures bf state decide.
+// DecideOptions configures bf track decide.
 type DecideOptions struct {
 	Action   string
 	Key      string
@@ -78,7 +78,7 @@ type DecideOptions struct {
 	Now      time.Time
 }
 
-// DecideResult is the structured envelope emitted by bf state decide.
+// DecideResult is the structured envelope emitted by bf track decide.
 type DecideResult struct {
 	OK         bool                     `json:"ok"`
 	Brain      string                   `json:"brain"`
@@ -91,7 +91,7 @@ type DecideResult struct {
 	Entries    map[string]DecisionEntry `json:"entries,omitempty"`
 }
 
-// CooldownOptions configures bf state cooldown.
+// CooldownOptions configures bf track cooldown.
 type CooldownOptions struct {
 	SetKeys  []string
 	CheckKey string
@@ -100,7 +100,7 @@ type CooldownOptions struct {
 	Now      time.Time
 }
 
-// CooldownResult is the structured envelope emitted by bf state cooldown.
+// CooldownResult is the structured envelope emitted by bf track cooldown.
 type CooldownResult struct {
 	OK      bool              `json:"ok"`
 	Brain   string            `json:"brain"`
@@ -125,17 +125,7 @@ func nowOrUTC(t time.Time) time.Time {
 }
 
 func parseInstantUTC(raw string) (time.Time, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}, false
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t.UTC(), true
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC(), true
-	}
-	return time.Time{}, false
+	return model.ParseISOUTC(strings.TrimSpace(raw))
 }
 
 func readLoopDataJSON[T any](store *fsx.Store, rel string) (map[string]T, error) {
@@ -356,9 +346,20 @@ func validateDecideSetArgs(action string, opts DecideOptions, now time.Time) (ke
 	if action != "snooze" {
 		return key, "", nil
 	}
-	untilAt, ok := parseInstantUTC(opts.Until)
+	rawUntil := strings.TrimSpace(opts.Until)
+	if rawUntil == "" {
+		return "", "", model.NewUsageError("--until duration (e.g. 24h, 7d) or RFC3339 timestamp is required for --action snooze")
+	}
+	if model.DurationRe.MatchString(rawUntil) {
+		d, err := model.ParseDuration(rawUntil, "--until", false)
+		if err != nil {
+			return "", "", model.NewUsageError(err.Error())
+		}
+		return key, now.Add(d).Truncate(time.Second).Format(time.RFC3339), nil
+	}
+	untilAt, ok := parseInstantUTC(rawUntil)
 	if !ok {
-		return "", "", model.NewUsageError("--until RFC3339 timestamp is required for --action snooze")
+		return "", "", model.NewUsageError("--until requires a duration (e.g. 24h, 7d) or RFC3339 timestamp")
 	}
 	if !untilAt.After(now) {
 		return "", "", model.NewUsageError("--until must be in the future")

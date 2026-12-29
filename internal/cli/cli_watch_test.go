@@ -11,11 +11,11 @@ import (
 
 	urfave "github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
 )
 
 func TestResolveWatchModeAndExitCodeError(t *testing.T) {
@@ -66,7 +66,7 @@ func TestPollStatusReadOnlyStopsOnContextCancel(t *testing.T) {
 			&urfave.BoolFlag{Name: "no-color"},
 		},
 		Action: func(cctx context.Context, cmd *urfave.Command) error {
-			return env.pollStatusReadOnly(cctx, cmd, retrieve.StatusOptions{Loops: true}, 50*time.Millisecond)
+			return env.pollStatusReadOnly(cctx, cmd, health.StatusOptions{Loops: true}, 50*time.Millisecond)
 		},
 	}
 	if err := app.Run(ctx, []string{"bf", "--brain", dir, "--json"}); err != nil {
@@ -174,7 +174,7 @@ func TestRunWatchTUICleanQuitBusyAndStatusTUI(t *testing.T) {
 		t.Fatalf("expected empty stdout on watch_busy, got %q", out.String())
 	}
 
-	// Read-only status --watch TUI exits cleanly on 'q'.
+	// Read-only status --every TUI exits cleanly on 'q'.
 	out.Reset()
 	env.stdin = strings.NewReader("q")
 	statusApp := &urfave.Command{
@@ -185,7 +185,7 @@ func TestRunWatchTUICleanQuitBusyAndStatusTUI(t *testing.T) {
 			&urfave.BoolFlag{Name: "no-color"},
 		},
 		Action: func(cctx context.Context, cmd *urfave.Command) error {
-			return env.runStatusWatchTUI(cctx, cmd, retrieve.StatusOptions{FailedOnly: true}, time.Second)
+			return env.runStatusWatchTUI(cctx, cmd, health.StatusOptions{FailedOnly: true}, time.Second)
 		},
 	}
 	if err := statusApp.Run(t.Context(), []string{"bf", "--brain", dir, "--no-color"}); err != nil {

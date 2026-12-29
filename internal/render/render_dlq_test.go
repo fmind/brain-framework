@@ -4,51 +4,51 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestFormatLogsDeadLetterIndicator(t *testing.T) {
 	t.Parallel()
-	res := retrieve.LogsResult{
+	res := state.LogsResult{
 		Count: 3,
-		Items: []map[string]any{
+		Items: []state.LogEntry{
 			{
-				"time":        "2026-12-28T10:00:00Z",
-				"loop":        "sync",
-				"run":         "r1",
-				"severity":    "ERROR",
-				"exit_code":   int64(1),
-				"duration_ms": int64(120),
-				"message":     "loop.failed",
-				"error":       "boom",
+				Time:       "2026-12-28T10:00:00Z",
+				Loop:       "sync",
+				Run:        "r1",
+				Severity:   "ERROR",
+				ExitCode:   new(1),
+				DurationMs: new(120),
+				Message:    "loop.failed",
+				Error:      "boom",
 			},
 			{
-				"time":              "2026-12-28T10:01:00Z",
-				"loop":              "sync",
-				"run":               "r2",
-				"severity":          "ERROR",
-				"exit_code":         int64(1),
-				"duration_ms":       int64(130),
-				"message":           "loop.failed",
-				"error":             "boom",
-				"dead_lettered":     true,
-				"dead_letter_count": int64(3),
-				"event_seqs":        []any{float64(10), float64(12), float64(15)},
+				Time:            "2026-12-28T10:01:00Z",
+				Loop:            "sync",
+				Run:             "r2",
+				Severity:        "ERROR",
+				ExitCode:        new(1),
+				DurationMs:      new(130),
+				Message:         "loop.failed",
+				Error:           "boom",
+				DeadLettered:    true,
+				DeadLetterCount: new(3),
+				EventSeqs:       []int{10, 12, 15},
 			},
 			{
-				"time":                 "2026-12-28T10:02:00Z",
-				"loop":                 "sync",
-				"run":                  "r3",
-				"severity":             "ERROR",
-				"exit_code":            int64(1),
-				"duration_ms":          int64(140),
-				"message":              "loop.failed",
-				"error":                "boom",
-				"dead_lettered":        true,
-				"dead_letter_count":    float64(70),
-				"event_seqs":           []int{1, 2},
-				"event_seqs_truncated": true,
+				Time:               "2026-12-28T10:02:00Z",
+				Loop:               "sync",
+				Run:                "r3",
+				Severity:           "ERROR",
+				ExitCode:           new(1),
+				DurationMs:         new(140),
+				Message:            "loop.failed",
+				Error:              "boom",
+				DeadLettered:       true,
+				DeadLetterCount:    new(70),
+				EventSeqs:          []int{1, 2},
+				EventSeqsTruncated: true,
 			},
 		},
 	}

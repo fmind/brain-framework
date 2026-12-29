@@ -11,7 +11,7 @@ import (
 
 // ScrubMarkdownByAttrs removes notes, heading sections (including blockquoted heading
 // subtrees), list items, table rows, paragraphs, and full multi-paragraph footnotes
-// matching excludeAttrs for bf view export. Fails closed on malformed heading attrs.
+// matching excludeAttrs for bf export. Fails closed on malformed heading attrs.
 func ScrubMarkdownByAttrs(raw []byte, excludeAttrs map[string][]string) (scrubbed []byte, dropNote bool, err error) {
 	if len(excludeAttrs) == 0 {
 		return raw, false, nil

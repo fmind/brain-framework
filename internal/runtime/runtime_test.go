@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/cronexpr"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/cronexpr"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestCronDSTActiveHoursAndWindow(t *testing.T) {
@@ -108,7 +108,7 @@ echo '{"id":"r1","title":"Loop item","text":"hello"}'
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: rtbrain
 timezone: UTC
 loops:
@@ -146,7 +146,7 @@ loops:
 	if err != nil || !rres.OK || rres.Ran != 1 {
 		t.Fatalf("ing run: %+v err=%v", rres, err)
 	}
-	if ingSt, err := state.ReadLoopState(store, "ing"); err != nil || ingSt == nil || ingSt.LastRun["mode"] != "upsert" {
+	if ingSt, err := state.ReadLoopState(store, "ing"); err != nil || ingSt == nil || ingSt.LastRun.Mode != "upsert" {
 		t.Fatalf("expected last_run.mode=upsert: %+v err=%v", ingSt, err)
 	}
 	logBytes, err := os.ReadFile(store.Abs(state.LogRel("ing")))

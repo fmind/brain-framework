@@ -10,7 +10,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const maxLinkSpecIDs = 10_000
@@ -48,7 +48,7 @@ func ExtractSection(compiled *CompiledNote, anchor string, shallow bool) (string
 		if !shallow {
 			return strings.TrimRight(body, "\n"), nil, nil
 		}
-		return sliceShallow(body, compiled.Sections, -1), skippedMetrics(compiled.Sections, -1), nil
+		return sliceShallowRoot(body, compiled.Sections), skippedMetrics(compiled.Sections, -1), nil
 	}
 	idx := -1
 	for i, s := range compiled.Sections {
@@ -71,16 +71,13 @@ func ExtractSection(compiled *CompiledNote, anchor string, shallow bool) (string
 	return strings.TrimRight(body[sec.StartByte:end], "\n"), skippedMetrics(compiled.Sections, idx), nil
 }
 
-func sliceShallow(body string, sections []SectionSpan, parentIdx int) string {
-	if parentIdx < 0 {
-		for _, s := range sections {
-			if s.Level >= 2 {
-				return strings.TrimRight(body[:s.StartByte], "\n")
-			}
+func sliceShallowRoot(body string, sections []SectionSpan) string {
+	for _, s := range sections {
+		if s.Level >= 2 {
+			return strings.TrimRight(body[:s.StartByte], "\n")
 		}
-		return strings.TrimRight(body, "\n")
 	}
-	return strings.TrimRight(body[sections[parentIdx].StartByte:sections[parentIdx].LeafEnd], "\n")
+	return strings.TrimRight(body, "\n")
 }
 
 func skippedMetrics(sections []SectionSpan, parentIdx int) []SubheadingMetric {
@@ -427,11 +424,11 @@ func resolveRefLink(sc *inlineScan, after int, label string, refDefs map[string]
 	if strings.HasPrefix(label, "^") {
 		return "", 0, false
 	}
-	trimmed := strings.TrimSpace(label)
-	if trimmed == "" || len(trimmed) > sc.maxRefKeyLen {
+	key := normalizeRefLabel(label)
+	if key == "" || len(key) > sc.maxRefKeyLen {
 		return "", 0, false
 	}
-	if dest, ok := refDefs[strings.ToLower(trimmed)]; ok {
+	if dest, ok := refDefs[key]; ok {
 		return dest, after, true
 	}
 	return "", 0, false
@@ -442,15 +439,51 @@ func resolveExplicitRefLink(sc *inlineScan, after int, label string, refDefs map
 	if refEnd < 0 {
 		return "", 0, false
 	}
-	trimmed := strings.TrimSpace(sc.line[after+1 : refEnd])
-	if trimmed == "" {
-		trimmed = strings.TrimSpace(label)
+	key := normalizeRefLabel(sc.line[after+1 : refEnd])
+	if key == "" {
+		key = normalizeRefLabel(label)
 	}
-	if trimmed == "" || len(trimmed) > sc.maxRefKeyLen {
+	if key == "" || len(key) > sc.maxRefKeyLen {
 		return "", 0, false
 	}
-	dest, ok := refDefs[strings.ToLower(trimmed)]
+	dest, ok := refDefs[key]
 	return dest, refEnd + 1, ok
+}
+
+func normalizeRefLabel(raw string) string {
+	// CommonMark link labels are capped at 999 characters; reject oversized spans in O(1).
+	if len(raw) > maxRefLabelLen {
+		return ""
+	}
+	cleaned := stripBlockquoteMarkers(raw)
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToLower(strings.Join(fields, " "))
+}
+
+func stripBlockquoteMarkers(s string) string {
+	if !strings.Contains(s, "\n") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i := 1; i < len(lines); i++ {
+		lines[i] = stripLeadingQuotePrefix(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
+func stripLeadingQuotePrefix(line string) string {
+	s := line
+	for {
+		trimmed := strings.TrimLeft(s, " \t")
+		if after, ok := strings.CutPrefix(trimmed, ">"); ok {
+			s = after
+			continue
+		}
+		return s
+	}
 }
 
 func formatRewrittenLink(label, dest string, isImg bool, hrefToID map[string]int) string {

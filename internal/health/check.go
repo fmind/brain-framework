@@ -1,4 +1,6 @@
-package retrieve
+// Package health implements read-only brain verification (check), health and
+// loop status inspection (status), and unified diagnostics (doctor).
+package health
 
 import (
 	"context"
@@ -10,11 +12,11 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -260,7 +262,7 @@ func checkLoops(store *fsx.Store, cfg *config.Config, validators map[string]*jso
 		if !lp.Enabled {
 			continue
 		}
-		argv, err := config.ResolveLoopArgv(store, lp)
+		argv, err := config.ResolveLoopArgv(lp)
 		if err != nil {
 			issues.err("loop", "loops."+name, err.Error(), "Set run: on the loop or its group.")
 			continue

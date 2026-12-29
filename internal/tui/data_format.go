@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,29 +11,26 @@ import (
 
 	"golang.org/x/text/width"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
-func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogItem, loops []string) { //allow:dynamic-map formats and redacts heterogeneous loop log objects
+func normalizeLogs(raw []state.LogEntry, redactor *model.Redactor) (items []LogItem, loops []string) {
 	items = make([]LogItem, 0, len(raw))
 	loopSet := map[string]bool{}
 	seenKeys := make(map[string]int, len(raw))
 	for _, rawEntry := range slices.Backward(raw) {
-		entry := redactMap(rawEntry, redactor)
-		ts := render.SanitizeLine(model.StringField(entry, "time"))
-		loopName := render.SanitizeLine(model.StringField(entry, "loop"))
+		entry := rawEntry.Redact(redactor)
+		ts := render.SanitizeLine(entry.EffectiveTime())
+		loopName := render.SanitizeLine(entry.Loop)
 		if loopName != "" {
 			loopSet[loopName] = true
 		}
-		runID := render.SanitizeLine(model.StringField(entry, "run"))
-		if runID == "" {
-			runID = render.SanitizeLine(model.StringField(entry, "run_id"))
-		}
-		isErr := retrieve.IsErrorLogEntry(entry)
-		sev := strings.ToUpper(render.SanitizeLine(model.StringField(entry, "severity")))
+		runID := render.SanitizeLine(entry.EffectiveRunID())
+		isErr := entry.IsError()
+		sev := strings.ToUpper(render.SanitizeLine(entry.Severity))
 		if sev == "" {
 			if isErr {
 				sev = "ERROR"
@@ -42,14 +38,20 @@ func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogI
 				sev = "INFO"
 			}
 		}
-		msg := render.SanitizeLine(model.StringField(entry, "message"))
+		msg := render.SanitizeLine(entry.Message)
 		preview := firstNonEmpty(
-			render.SanitizeLine(model.StringField(entry, "error")),
-			render.SanitizeLine(model.StringField(entry, "stderr")),
+			render.SanitizeLine(entry.Error),
+			render.SanitizeLine(entry.Stderr),
 			msg,
 		)
-		exitCode, hasExit := optionalIntField(entry, "exit_code")
-		durMs, hasDur := optionalIntField(entry, "duration_ms")
+		exitCode, hasExit := 0, false
+		if entry.ExitCode != nil {
+			exitCode, hasExit = *entry.ExitCode, true
+		}
+		durMs, hasDur := 0, false
+		if entry.DurationMs != nil {
+			durMs, hasDur = *entry.DurationMs, true
+		}
 		baseKey := fmt.Sprintf("%s:%s:%s:%s", ts, loopName, runID, msg)
 		seenKeys[baseKey]++
 		key := baseKey
@@ -80,7 +82,7 @@ func normalizeLogs(raw []map[string]any, redactor *model.Redactor) (items []LogI
 	return items, sortedKeys(loopSet)
 }
 
-func normalizeSources(raw []retrieve.SourceCount) []SourceItem {
+func normalizeSources(raw []health.SourceCount) []SourceItem {
 	out := make([]SourceItem, 0, len(raw))
 	for _, sc := range raw {
 		out = append(out, SourceItem{
@@ -509,45 +511,55 @@ func padLeft(s string, targetWidth int) string {
 	return strings.Repeat(" ", targetWidth-cur) + s
 }
 
-func formatLastRunSummary(m map[string]any) string { //allow:dynamic-map formats and redacts heterogeneous loop log objects
-	if len(m) == 0 {
+func formatLastRunSummary(s *state.RunSummary) string {
+	if s == nil || s.IsZero() {
 		return ""
 	}
-	keys := []string{"added", "updated", "removed", "unchanged", "records", "emitted", "written", "notes", "ran", "forgotten"}
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		v, ok := m[k]
-		if !ok || v == nil {
-			continue
-		}
-		if n, has := asInt(v); has && n > 0 {
-			parts = append(parts, fmt.Sprintf("%s=%d", k, n))
+	fields := []struct {
+		name string
+		val  *int
+	}{
+		{"added", s.Added},
+		{"updated", s.Updated},
+		{"removed", s.Removed},
+		{"unchanged", s.Unchanged},
+		{"records", s.Records},
+		{"emitted", s.Emitted},
+		{"written", s.Written},
+		{"notes", s.Notes},
+		{"ran", s.Ran},
+		{"forgotten", s.Forgotten},
+	}
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f.val != nil && *f.val > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", f.name, *f.val))
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
+func redactRunSummary(in *state.RunSummary, redactor *model.Redactor) *state.RunSummary {
+	if in == nil || in.IsZero() {
+		return nil
+	}
+	red := in.Redact(redactor)
+	return &red
+}
+
 func formatPrettySafeJSON(v any) string {
-	raw, err := json.Marshal(v, json.Deterministic(true))
+	pretty, err := model.EncodeJSONPretty(v)
 	if err != nil {
 		return ""
-	}
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return render.SanitizeText(string(raw))
-	}
-	pretty, err := model.EncodeJSONPretty(decoded)
-	if err != nil {
-		return render.SanitizeText(string(raw))
 	}
 	return render.SanitizeText(string(pretty))
 }
 
-func redactMap(in map[string]any, redactor *model.Redactor) map[string]any { //allow:dynamic-map formats and redacts heterogeneous loop log objects
+func redactMap(in map[string]any, redactor *model.Redactor) map[string]any { //allow:dynamic-map redacts schema-less event payload maps
 	if len(in) == 0 {
 		return nil
 	}
-	if safe, ok := redactor.RedactValue(in).(map[string]any); ok { //allow:dynamic-map formats and redacts heterogeneous loop log objects
+	if safe, ok := redactor.RedactValue(in).(map[string]any); ok { //allow:dynamic-map redacts schema-less event payload maps
 		return safe
 	}
 	return nil
@@ -618,32 +630,6 @@ func isoEpoch(rawISO string) float64 {
 		return 0
 	}
 	return float64(ts.UnixNano()) / 1e9
-}
-
-func optionalIntField(m map[string]any, key string) (int, bool) { //allow:dynamic-map formats and redacts heterogeneous loop log objects
-	v, ok := m[key]
-	if !ok || v == nil {
-		return 0, false
-	}
-	return asInt(v)
-}
-
-func intFromAny(v any) int {
-	n, _ := asInt(v)
-	return n
-}
-
-func asInt(v any) (int, bool) {
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), true
-	case float64:
-		return int(n), true
-	default:
-		return 0, false
-	}
 }
 
 func firstNonEmpty(vals ...string) string {

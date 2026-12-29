@@ -11,11 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const defaultReviewLimit = 20
@@ -96,7 +95,7 @@ type taskRow struct {
 // Review evaluates note staleness (future_updated, due, newer_evidence) and open/due tasks read-only,
 // querying SQLite v8 directly when fresh and falling back to typed JSONL scans when stale.
 func Review(ctx context.Context, store *fsx.Store, cfg *config.Config, opts ReviewOptions) (ReviewResult, error) {
-	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+	if err := config.CheckLiveView(opts.View); err != nil {
 		return ReviewResult{}, err
 	}
 	if !opts.All {
@@ -641,7 +640,9 @@ func reviewIncomingTargets(n noteReviewRow) []string {
 		return targets
 	}
 	for _, a := range n.aliases {
-		targets = append(targets, markdown.AliasVariants(a)...)
+		if a != "" {
+			targets = append(targets, a)
+		}
 	}
 	return targets
 }

@@ -14,12 +14,12 @@ bf watch
 bf watch --jsonl
 
 # Attach the same read-only live cockpit from another terminal
-bf status --watch 2
+bf status --every 2s
 ```
 
 On an interactive terminal, `bf watch` opens a read-only **Bubble Tea v2** cockpit (`Loops`, `Events`, `Logs`, `Health`) with an adaptive light/dark theme, live pool gauges, wrapped error details, recent-run history indicators, automatic side-by-side layout on wide terminals (`>= 150` cols), and multi-column source counts. Navigate with `1`-`4` or `Tab`/`Shift+Tab`, `j`/`k` (or arrows), `/` to search, `a` to toggle attention loops, `L`/`E` to jump from a loop to its logs or events, `f`/`g`/`m` to filter (`group`/`source`/`loop`), `s`/`o` to sort, `Enter` to zoom the detail card, `d` to toggle details, `[`/`]` (or `PgUp`/`PgDn`) to scroll details, `r` to refresh, `p` to pause refresh, `t` to toggle theme, `?` for help, and `q` to quit. Control mutations stay explicit on the CLI (`bf pause`, `bf resume`, `bf run`, `bf state reset`).
 
-`bf status --watch N` attaches the same strictly read-only cockpit on an interactive TTY (plain text when piped, `TERM=dumb`, or `--json`).
+`bf status --every DURATION` attaches the same strictly read-only cockpit on an interactive TTY (plain text when piped, `TERM=dumb`, or `--json`).
 
 For 24/7 operation, run `bf watch --jsonl --brain /path/to/brain` under `systemd --user` or `launchd`. After sleep or offline drops, `bf watch` detects wall-clock wake jumps, applies `watch.wake_settle`, runs periodic recovery sweeps, and responds to `SIGUSR1` (POSIX) by waking daemon backoffs and retrying backed-off scheduled/event loops immediately.
 
@@ -42,7 +42,7 @@ If an ingested record should stay removed on future syncs, list its ID (one per 
 
 Upgrade the CLI with `brew upgrade fmind/tap/bf` (or install the latest package/archive from [GitHub Releases](https://github.com/fmind/brain-framework/releases)).
 
-Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v43 -> v44`, the deprecated Go SDK packages (`safeio/` and `loopstate/`) are removed because `bf` is a pure CLI; `bf.yaml` stays on `version: 26` and new native commands (`bf doctor`, `bf state seen`, `bf state decide`, `bf state cooldown`) are available. For `v42 -> v43`, bump `bf.yaml` to `version: 26`, rebuild caches cleanly to SQLite v8 via `bf build`, and optionally adopt `groups.<name>.extends`, loop-level `active_hours`/`debounce`, partial `ingest:` overrides (plus `allow_empty`, `rolling`, `max_drop_ratio`), `views.<name>.source_filters`, `eval.schema.json`, and `bf status --min-failures`/`--failure-grace`.
+Before crossing a major version, back up your brain, stop any running `bf watch` daemon, and check `Breaking changes` on GitHub Releases. For `v44 -> v45`, bump `bf.yaml` to `version: 27`, rename `network:` to `require_network:`, nest view `exclude_attrs`/`source_filters` under `views.<name>.export:`, replace `bf view export` with `bf export`, replace `bf state seen|decide|cooldown` with `bf track seen|decide|cooldown` (clean `--check` misses now exit `3`, and `decide --until` accepts durations like `24h` or `7d`), switch `bf status --watch N` to `bf status --every DURATION`, switch `bf status --check` to `bf doctor --strict`, pass positional paths to `bf eval [FILE]` and `bf review [REF...]`, and update `evals/cases.yaml` to use `scopes:` and `target:` for `engine: read`. For `v43 -> v44`, the deprecated Go SDK packages (`safeio/` and `loopstate/`) were removed and `bf doctor` was added.
 
 ## 4. Maintenance runbook
 

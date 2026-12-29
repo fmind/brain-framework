@@ -1,0 +1,8 @@
+# Docs: https://vale.sh/docs/topics/styles/
+# Hard error: split clauses into separate short sentences instead of prose semicolons.
+extends: existence
+message: "Avoid prose semicolons. Split into separate short sentences."
+level: error
+nonword: true
+tokens:
+  - '(?m)(?<!^|&[#\w]+);[\t\p{Zs}]+\S'

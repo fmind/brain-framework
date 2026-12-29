@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
-	"github.com/fmind/brain-framework/v44/internal/tui"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/tui"
 )
 
 func TestDetectInitialDark(t *testing.T) {
@@ -37,14 +37,14 @@ func TestDetectInitialDark(t *testing.T) {
 func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 8, 50, 39, 0, time.UTC)
-	sources := make([]retrieve.SourceCount, 0, 53)
+	sources := make([]health.SourceCount, 0, 53)
 	for i := range 53 {
-		sources = append(sources, retrieve.SourceCount{Source: fmt.Sprintf("src-%02d", i), Records: (i % 7) + 1})
+		sources = append(sources, health.SourceCount{Source: fmt.Sprintf("src-%02d", i), Records: (i % 7) + 1})
 	}
-	sources[12] = retrieve.SourceCount{Source: "mail-archive", Records: 1108}
-	sources[20] = retrieve.SourceCount{Source: "docs-catalog", Records: 963}
+	sources[12] = health.SourceCount{Source: "mail-archive", Records: 1108}
+	sources[20] = health.SourceCount{Source: "docs-catalog", Records: 963}
 
-	st := retrieve.StatusResult{
+	st := health.StatusResult{
 		OK:          true,
 		Brain:       "demo-brain",
 		Description: "Sample brain \x1b[31mspoof\x1b[0m",
@@ -53,7 +53,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 		Records:     420,
 		Sources:     sources,
 		EventsSeq:   120,
-		Loops: []retrieve.LoopStatusRow{
+		Loops: []health.LoopStatusRow{
 			{
 				Name:                "alpha-digest",
 				Group:               "core",
@@ -109,7 +109,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 				Runs:       24,
 				DurationMs: 850,
 				LastEnd:    "2026-12-25T08:49:00Z",
-				LastRun:    map[string]any{"added": float64(3), "updated": float64(1)},
+				LastRun:    &state.RunSummary{Added: new(3), Updated: new(1)},
 				Trigger:    "every 15m",
 			},
 			{
@@ -158,7 +158,7 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 				Enabled: true,
 				Status:  "ok",
 				Reasons: []string{"degraded"},
-				LastRun: map[string]any{"incomplete": true, "incomplete_missed": float64(2)},
+				LastRun: &state.RunSummary{Incomplete: true, IncompleteMissed: new(2)},
 			},
 			{
 				Name:    "deferred-loop",
@@ -178,10 +178,10 @@ func TestBuildSnapshotSanitizesRedactsAndSortsSources(t *testing.T) {
 			{Seq: 2, ID: "e2", Time: "2026-12-25T08:49:00Z", Kind: "records.ingested", Source: "metrics-poll", Data: map[string]any{"count": 4}},
 		},
 	}
-	logsRes := retrieve.LogsResult{
-		Items: []map[string]any{
-			{"time": "2026-12-25T08:40:00Z", "loop": "metrics-poll", "severity": "INFO", "exit_code": int64(0), "duration_ms": int64(850), "message": "ok"},
-			{"time": "2026-12-25T08:45:00Z", "loop": "alpha-digest", "severity": "ERROR", "exit_code": int64(1), "duration_ms": int64(1420), "message": "loop.failed", "error": "snapshot error \x1b[31mred"},
+	logsRes := state.LogsResult{
+		Items: []state.LogEntry{
+			{Time: "2026-12-25T08:40:00Z", Loop: "metrics-poll", Severity: "INFO", ExitCode: new(0), DurationMs: new(850), Message: "ok"},
+			{Time: "2026-12-25T08:45:00Z", Loop: "alpha-digest", Severity: "ERROR", ExitCode: new(1), DurationMs: new(1420), Message: "loop.failed", Error: "snapshot error \x1b[31mred"},
 		},
 	}
 	ws := &runtime.WatchSnapshot{
@@ -341,10 +341,10 @@ func TestFormatHelpersAndUnicodeTruncation(t *testing.T) {
 func TestCompactDurationAndLogKeyStabilityAndTZSort(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	st := retrieve.StatusResult{
+	st := health.StatusResult{
 		OK:    true,
 		Brain: "demo-brain",
-		Loops: []retrieve.LoopStatusRow{
+		Loops: []health.LoopStatusRow{
 			{Name: "t10s", Enabled: true, Mode: "cycle", Trigger: "every 10s"},
 			{Name: "t30s", Enabled: true, Mode: "cycle", Trigger: "every 30s"},
 			{Name: "t1m0s", Enabled: true, Mode: "cycle", Trigger: "every 1m0s"},
@@ -359,10 +359,10 @@ func TestCompactDurationAndLogKeyStabilityAndTZSort(t *testing.T) {
 		"t1m30s":   "every 1m30s",
 		"t24h0m0s": "every 24h",
 	}
-	logs1 := retrieve.LogsResult{
-		Items: []map[string]any{
-			{"time": "2026-12-25T10:00:00+02:00", "loop": "alpha", "run": "r1", "message": "older-utc"},
-			{"time": "2026-12-25T09:00:00Z", "loop": "alpha", "run": "r2", "message": "newer-utc"},
+	logs1 := state.LogsResult{
+		Items: []state.LogEntry{
+			{Time: "2026-12-25T10:00:00+02:00", Loop: "alpha", Run: "r1", Message: "older-utc"},
+			{Time: "2026-12-25T09:00:00Z", Loop: "alpha", Run: "r2", Message: "newer-utc"},
 		},
 	}
 	snap1 := tui.BuildSnapshot(st, state.ListEventsResult{}, logs1, nil, now)
@@ -375,8 +375,8 @@ func TestCompactDurationAndLogKeyStabilityAndTZSort(t *testing.T) {
 		t.Fatalf("logs not sorted by instant: %+v", snap1.LogItems)
 	}
 	oldKey := snap1.LogItems[0].Key
-	logs2 := retrieve.LogsResult{
-		Items: append(logs1.Items, map[string]any{"time": "2026-12-25T09:30:00Z", "loop": "alpha", "run": "r3", "message": "newest"}),
+	logs2 := state.LogsResult{
+		Items: append(logs1.Items, state.LogEntry{Time: "2026-12-25T09:30:00Z", Loop: "alpha", Run: "r3", Message: "newest"}),
 	}
 	snap2 := tui.BuildSnapshot(st, state.ListEventsResult{}, logs2, nil, now)
 	if snap2.LogItems[1].Key != oldKey {
@@ -474,4 +474,68 @@ func hexColor(c color.Color) string {
 	}
 	r, g, b, _ := c.RGBA()
 	return fmt.Sprintf("#%02X%02X%02X", r>>8, g>>8, b>>8)
+}
+
+func TestSnapshotHealthAttentionStatesRenderWarn(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	st := health.StatusResult{
+		OK:    false,
+		Brain: "snap-brain",
+		Loops: []health.LoopStatusRow{
+			{
+				Name:    "shrink-lp",
+				Enabled: true,
+				Mode:    "cycle",
+				Status:  "ok",
+				Reasons: []string{"shrinking"},
+				LastRun: &state.RunSummary{Removed: new(42)},
+			},
+			{
+				Name:    "empty-lp",
+				Enabled: true,
+				Mode:    "cycle",
+				Status:  "ok",
+				Reasons: []string{"empty_snapshot"},
+			},
+		},
+	}
+	snap := tui.BuildSnapshot(st, state.ListEventsResult{}, state.LogsResult{}, nil, now)
+	if snap.AttentionCount != 2 {
+		t.Fatalf("AttentionCount = %d, want 2", snap.AttentionCount)
+	}
+	byName := map[string]tui.LoopItem{}
+	for _, lp := range snap.Loops {
+		byName[lp.Name] = lp
+	}
+	if lp := byName["shrink-lp"]; lp.DisplayState != "shrinking" || lp.Severity != "warn" || !strings.Contains(lp.Detail, "shrinking snapshot") {
+		t.Fatalf("shrink-lp = %+v, want shrinking/warn", lp)
+	}
+	if lp := byName["empty-lp"]; lp.DisplayState != "empty-snap" || lp.Severity != "warn" || !strings.Contains(lp.Detail, "empty snapshot") {
+		t.Fatalf("empty-lp = %+v, want empty-snap/warn", lp)
+	}
+}
+
+func TestSuppressedFailureRespectsGraceInTUI(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	st := health.StatusResult{
+		OK:    true,
+		Brain: "grace-brain",
+		Loops: []health.LoopStatusRow{
+			{
+				Name:                "flaky",
+				Enabled:             true,
+				Mode:                "cycle",
+				Status:              "failed",
+				ConsecutiveFailures: 1,
+				Failures:            1,
+				Reasons:             nil, // suppressed by --min-failures / --failure-grace
+			},
+		},
+	}
+	snap := tui.BuildSnapshot(st, state.ListEventsResult{}, state.LogsResult{}, nil, now)
+	if snap.AttentionCount != 0 || len(snap.Loops) != 1 || snap.Loops[0].PrimaryReason != "" || snap.Loops[0].Severity == "err" {
+		t.Fatalf("suppressed failure must not trigger TUI error attention: %+v", snap.Loops)
+	}
 }

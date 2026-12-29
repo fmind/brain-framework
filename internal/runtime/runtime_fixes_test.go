@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestFreshEventLoopDoesNotStarveAndBusyFailsClosed(t *testing.T) {
@@ -25,7 +25,7 @@ func TestFreshEventLoopDoesNotStarveAndBusyFailsClosed(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: evtest\ntimezone: UTC\nloops:\n  ev:\n    enabled: true\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: item.added\n"
+	bfYAML := "version: 27\nname: evtest\ntimezone: UTC\nloops:\n  ev:\n    enabled: true\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: item.added\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

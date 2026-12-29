@@ -135,10 +135,8 @@ func parseAwareISO(raw string) (time.Time, bool) {
 	if len(norm) == 10 {
 		return time.Time{}, false
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, norm); err == nil {
-			return t.UTC(), true
-		}
+	if t, err := time.Parse(time.RFC3339Nano, norm); err == nil {
+		return t.UTC(), true
 	}
 	return time.Time{}, false
 }

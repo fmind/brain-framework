@@ -1,14 +1,14 @@
-package config_test
+package yaml12_test
 
 import (
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/yaml12"
 )
 
-func TestParseYAML12Strict_BooleansAndTypes(t *testing.T) {
+func TestParseStrict_BooleansAndTypes(t *testing.T) {
 	t.Parallel()
 
 	raw := `
@@ -35,9 +35,9 @@ items:
   - alpha
   - 7
 `
-	got, err := config.ParseYAML12ObjectStrict([]byte(raw), "config.yaml")
+	got, err := yaml12.ParseObjectStrict([]byte(raw), "config.yaml")
 	if err != nil {
-		t.Fatalf("ParseYAML12ObjectStrict unexpected error: %v", err)
+		t.Fatalf("ParseObjectStrict unexpected error: %v", err)
 	}
 	want := map[string]any{
 		"t1":      true,
@@ -62,11 +62,11 @@ items:
 		"items":   []any{"alpha", int64(7)},
 	}
 	if !reflect.DeepEqual(want, got) {
-		t.Errorf("ParseYAML12ObjectStrict = %#v, want %#v", got, want)
+		t.Errorf("ParseObjectStrict = %#v, want %#v", got, want)
 	}
 }
 
-func TestParseYAML12Strict_RejectsUnsafeConstructs(t *testing.T) {
+func TestParseStrict_RejectsUnsafeConstructs(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -99,7 +99,7 @@ func TestParseYAML12Strict_RejectsUnsafeConstructs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := config.ParseYAML12Strict([]byte(tc.raw), "test.yaml")
+			_, err := yaml12.ParseStrict([]byte(tc.raw), "test.yaml")
 			if err == nil {
 				t.Fatalf("expected error matching %q, got nil", tc.wantMatch)
 			}
@@ -110,19 +110,19 @@ func TestParseYAML12Strict_RejectsUnsafeConstructs(t *testing.T) {
 	}
 }
 
-func TestParseYAML12Strict_EmptyAndNonObject(t *testing.T) {
+func TestParseStrict_EmptyAndNonObject(t *testing.T) {
 	t.Parallel()
 
-	if got, err := config.ParseYAML12Strict(nil, ""); err != nil || got != nil {
+	if got, err := yaml12.ParseStrict(nil, ""); err != nil || got != nil {
 		t.Fatalf("empty YAML = (%#v, %v)", got, err)
 	}
-	if got, err := config.ParseYAML12ObjectStrict([]byte(""), "empty.yaml"); err != nil || len(got) != 0 {
+	if got, err := yaml12.ParseObjectStrict([]byte(""), "empty.yaml"); err != nil || len(got) != 0 {
 		t.Fatalf("empty object = (%#v, %v)", got, err)
 	}
-	if _, err := config.ParseYAML12ObjectStrict([]byte("[1, 2]\n"), "list.yaml"); err == nil || !strings.Contains(err.Error(), "expected a YAML mapping") {
+	if _, err := yaml12.ParseObjectStrict([]byte("[1, 2]\n"), "list.yaml"); err == nil || !strings.Contains(err.Error(), "expected a YAML mapping") {
 		t.Fatalf("expected mapping error, got %v", err)
 	}
-	if _, err := config.ParseYAML12Strict([]byte(strings.Repeat(" ", (1<<20)+1)), "huge.yaml"); err == nil || !strings.Contains(err.Error(), "maximum size") {
+	if _, err := yaml12.ParseStrict([]byte(strings.Repeat(" ", (1<<20)+1)), "huge.yaml"); err == nil || !strings.Contains(err.Error(), "maximum size") {
 		t.Fatalf("expected size limit error, got %v", err)
 	}
 }

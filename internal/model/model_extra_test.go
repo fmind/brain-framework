@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 func TestModelHelpersPrettyCodeWrapAndDuration(t *testing.T) {

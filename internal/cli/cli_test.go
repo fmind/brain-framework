@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/cli"
+	"github.com/fmind/brain-framework/v45/internal/cli"
 )
 
 func runBF(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -61,10 +61,11 @@ func TestCLIAllCommandsEndToEndAndErrorEnvelopes(t *testing.T) {
 		t.Fatalf("read outline: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// check, status (-v works!), review (bare --due works!), emit, events, schema.
+	// check, doctor, status (-v works!), review (bare --due works!), emit, events, schema.
 	for _, cmdArgs := range [][]string{
 		{"check", "--brain", dir},
-		{"status", "--brain", dir, "--check", "-v"},
+		{"doctor", "--brain", dir, "--strict"},
+		{"status", "--brain", dir, "-v"},
 		{"review", "--brain", dir, "--due"},
 		{"emit", "note.ping", "--brain", dir, "--data", `{"id":"p1"}`},
 		{"events", "--brain", dir},
@@ -108,7 +109,7 @@ func TestCLIInitExpandsHome(t *testing.T) {
 	}
 }
 
-func TestCLIStatusWatchBareAndViewGuards(t *testing.T) {
+func TestCLIStatusEveryAndViewGuards(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "brain")
 	code, _, errOut := runBF(t, "init", dir, "--name", "watchdemo", "--description", "Watch demo.")
 	if code != 0 || errOut != "" {
@@ -116,7 +117,7 @@ func TestCLIStatusWatchBareAndViewGuards(t *testing.T) {
 	}
 	if err := os.WriteFile(
 		filepath.Join(dir, "bf.yaml"),
-		[]byte("version: 26\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
+		[]byte("version: 27\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
 		0o600,
 	); err != nil {
 		t.Fatal(err)
@@ -125,25 +126,24 @@ func TestCLIStatusWatchBareAndViewGuards(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, args := range [][]string{
-		{"status", "--brain", dir, "--watch"},
-		{"status", "--watch", "--brain", dir},
-		{"status", "--brain", dir, "--watch", "5"},
+		{"status", "--brain", dir, "--every", "2s"},
+		{"status", "--every", "5s", "--brain", dir},
 	} {
 		var out, errBuf bytes.Buffer
-		c := cli.Run(ctx, append([]string{"bf"}, args...), &out, &errBuf, "41.0.1-test")
+		c := cli.Run(ctx, append([]string{"bf"}, args...), &out, &errBuf, "45.0.0-test")
 		if c != 0 || errBuf.String() != "" || !strings.Contains(out.String(), "watchdemo") {
 			t.Fatalf("%v: code=%d out=%q err=%q", args, c, out.String(), errBuf.String())
 		}
 	}
 
-	// --watch --view must fail closed with exit 2.
-	if c, _, _ := runBF(t, "status", "--brain", dir, "--watch", "--view", "pub"); c != 2 {
-		t.Fatalf("expected exit 2 for status --watch --view, got %d", c)
+	// --every --view must fail closed with exit 2.
+	if c, _, _ := runBF(t, "status", "--brain", dir, "--every", "2s", "--view", "pub"); c != 2 {
+		t.Fatalf("expected exit 2 for status --every --view, got %d", c)
 	}
 	// BF_VIEW active must fail closed with exit 2.
 	t.Setenv("BF_VIEW", "pub")
 	t.Setenv("BF_BRAIN", dir)
-	if c, _, _ := runBF(t, "status", "--watch"); c != 2 {
-		t.Fatalf("expected exit 2 for BF_VIEW status --watch, got %d", c)
+	if c, _, _ := runBF(t, "status", "--every", "2s"); c != 2 {
+		t.Fatalf("expected exit 2 for BF_VIEW status --every, got %d", c)
 	}
 }

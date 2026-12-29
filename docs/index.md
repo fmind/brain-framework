@@ -32,7 +32,7 @@ A brain keeps perception, memory, and action together inside one portable direct
 
 ## The 3x3 layout {#the-3x3-layout}
 
-Everything centers on one `bf.yaml` (`version: 26`) file beside three note folders:
+Everything centers on one `bf.yaml` (`version: 27`) file beside three note folders:
 
 ```text
 my-brain/
@@ -50,20 +50,20 @@ Place your loop executables anywhere you prefer (for example `bin/` or on `PATH`
 
 Memory and loops share the same folder and `bf.yaml`, and either side works on its own:
 
-| Pillar               | Goal                                                                                     | Commands                                                                               |
-| :------------------- | :--------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| **Memory**           | Write Markdown notes, verify links, search offline, eval retrieval, and flag stale facts | `init`, `build`, `query`, `read`, `review`, `check`, `eval`, `status`, `schema`        |
-| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7               | `ingest`, `run`, `watch`, `pause`, `resume`, `emit`, `events`, `logs`, `state`, `view` |
+| Pillar               | Goal                                                                                     | Commands                                                                                            |
+| :------------------- | :--------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------- |
+| **Memory**           | Write Markdown notes, verify links, search offline, eval retrieval, and flag stale facts | `init`, `build`, `export`, `query`, `read`, `review`, `check`, `doctor`, `eval`, `status`, `schema` |
+| **Continuous loops** | Pull tool feeds, run live daemons and always-on agents, and supervise 24/7               | `ingest`, `run`, `watch`, `pause`, `resume`, `emit`, `events`, `logs`, `state`, `track`             |
 
 ## How it compares
 
 | Approach                       | Storage and ownership                | Search and agent interface                             | Automation and trust                                            |
 | :----------------------------- | :----------------------------------- | :----------------------------------------------------- | :-------------------------------------------------------------- |
 | **Brain Framework**            | Plain Git Markdown + flat JSONL      | Read-only CLI, ranked offline search, `rg`/`jq`/DuckDB | Continuous `bf watch` loops with per-loop secret allowlists     |
-| **Plain Markdown / Obsidian**  | Local Markdown files                 | Filename or grep search; no staleness checks           | Manual upkeep or UI plugins; no structured feeds                |
-| **Hosted / MCP memory**        | Opaque or remote database            | Always-on MCP schemas and model-mediated recall        | Extra services and API keys; hard to audit in Git               |
-| **Generic vector RAG**         | Chunked embeddings in a vector index | Similarity over opaque chunks                          | Needs embedding pipelines; weak provenance and backlinks        |
-| **Monolithic agent platforms** | App-owned database or plugin state   | Bundled LLM runtime and platform-specific SDKs         | Broad host or token permissions; hard to swap harnesses or edit |
+| **Plain Markdown / Obsidian**  | Local Markdown files                 | Filename or grep search, no staleness checks           | Manual upkeep or UI plugins, no structured feeds                |
+| **Hosted / MCP memory**        | Opaque or remote database            | Always-on MCP schemas and model-mediated recall        | Extra services and API keys, hard to audit in Git               |
+| **Generic vector RAG**         | Chunked embeddings in a vector index | Similarity over opaque chunks                          | Needs embedding pipelines, weak provenance and backlinks        |
+| **Monolithic agent platforms** | App-owned database or plugin state   | Bundled LLM runtime and platform-specific SDKs         | Broad host or token permissions, hard to swap harnesses or edit |
 
 ## When not to use
 

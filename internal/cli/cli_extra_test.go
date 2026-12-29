@@ -17,7 +17,7 @@ func TestCLISubcommandsTextFormatsAndErrors(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: extra\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\ngroups:\n  grp:\n    pool: default\nloops:\n  job-a:\n    enabled: true\n    group: grp\n    run: [\"/bin/sh\", \"-c\", \"exit 0\", \"--\"]\n  job-b:\n    enabled: true\n    run: [\"/bin/sh\", \"" + script + "\"]\n"
+	bfYAML := "version: 27\nname: extra\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\ngroups:\n  grp:\n    pool: default\nloops:\n  job-a:\n    enabled: true\n    group: grp\n    run: [\"/bin/sh\", \"-c\", \"exit 0\", \"--\"]\n  job-b:\n    enabled: true\n    run: [\"/bin/sh\", \"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestCLISubcommandsTextFormatsAndErrors(t *testing.T) {
 		t.Fatalf("run --group -- --extra: %d %q %q", c, o, e)
 	}
 	for _, args := range [][]string{
-		{"review", "--brain", dir, "--ref", "concepts/welcome.md"},
+		{"review", "concepts/welcome.md", "--brain", dir},
 		{"check", "--brain", dir},
 		{"status", "--brain", dir, "--loops", "--pool", "default"},
 		{"status", "--brain", dir, "--failed"},
@@ -70,8 +70,8 @@ func TestCLISubcommandsTextFormatsAndErrors(t *testing.T) {
 		{"state", "--brain", dir, "prune", "--dry-run"},
 		{"state", "prune", "--brain", dir, "--dry-run"},
 		{"state", "prune", "--brain", dir, "--dry-run", "--json"},
-		{"view", "--json", "export", "pub", filepath.Join(t.TempDir(), "exp-dry"), "--brain", dir, "--dry-run"},
-		{"view", "export", "pub", filepath.Join(t.TempDir(), "exp"), "--brain", dir},
+		{"export", "--json", "pub", filepath.Join(t.TempDir(), "exp-dry"), "--brain", dir, "--dry-run"},
+		{"export", "pub", filepath.Join(t.TempDir(), "exp"), "--brain", dir},
 	} {
 		if c, o, e := runBF(t, args...); c != 0 || e != "" || o == "" {
 			t.Fatalf("%v failed: code=%d out=%q err=%q", args, c, o, e)
@@ -102,7 +102,7 @@ func TestCLISubcommandsTextFormatsAndErrors(t *testing.T) {
 		{"pause", "--brain", dir},
 		{"resume", "--brain", dir},
 		{"emit", "--brain", dir},
-		{"view", "export", "onlyone", "--brain", dir},
+		{"export", "onlyone", "--brain", dir},
 	} {
 		if c, _, _ := runBF(t, bad...); c != 2 {
 			t.Fatalf("expected exit 2 for %v, got %d", bad, c)
@@ -115,7 +115,7 @@ func TestCLIBFViewConfinementAndConflictRejection(t *testing.T) {
 	if c, o, e := runBF(t, "init", dir, "--name", "viewguard"); c != 0 {
 		t.Fatalf("init: %d %q %q", c, o, e)
 	}
-	bfYAML := "version: 26\nname: viewguard\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\n  other:\n    notes: [concepts/welcome.md]\nloops:\n  job:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n"
+	bfYAML := "version: 27\nname: viewguard\ntimezone: UTC\nsources:\n  items:\n    description: Items\nviews:\n  pub:\n    notes: [concepts/welcome.md]\n    sources: [items]\n  other:\n    notes: [concepts/welcome.md]\nloops:\n  job:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,8 @@ func TestCLIBFViewConfinementAndConflictRejection(t *testing.T) {
 		{"events"},
 		{"logs"},
 		{"state", "show", "job"},
-		{"view", "export", "pub", dest},
+		{"track", "seen", "job"},
+		{"export", "pub", dest},
 		{"build"},
 		{"ingest", "items"},
 		{"status", "--loops"},
@@ -151,7 +152,7 @@ func TestCLIExportedViewSelfLocksUnderBFView(t *testing.T) {
 		t.Fatalf("init: %d %q %q", c, o, e)
 	}
 	bfYAML := strings.Join([]string{
-		"version: 26",
+		"version: 27",
 		"name: srclock",
 		"timezone: UTC",
 		"sources:",
@@ -160,8 +161,9 @@ func TestCLIExportedViewSelfLocksUnderBFView(t *testing.T) {
 		"views:",
 		"  shared:",
 		"    description: Shared view",
-		"    exclude_attrs:",
-		"      scope: private",
+		"    export:",
+		"      exclude_attrs:",
+		"        scope: private",
 		"    notes:",
 		"      - concepts/public.md",
 		"      - concepts/secret.md",
@@ -192,7 +194,7 @@ func TestCLIExportedViewSelfLocksUnderBFView(t *testing.T) {
 	if c, o, e := runBF(t, "build", "--brain", src); c != 0 {
 		t.Fatalf("build: %d %q %q", c, o, e)
 	}
-	if c, o, e := runBF(t, "view", "export", "shared", dest, "--brain", src); c != 0 {
+	if c, o, e := runBF(t, "export", "shared", dest, "--brain", src); c != 0 {
 		t.Fatalf("export: %d %q %q", c, o, e)
 	}
 

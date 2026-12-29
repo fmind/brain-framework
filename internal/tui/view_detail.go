@@ -325,6 +325,10 @@ func stateLabelWithGlyph(state string) string {
 		return "▲ missed"
 	case "degraded":
 		return "▲ degraded"
+	case "shrinking":
+		return "▲ shrinking"
+	case "empty-snap":
+		return "▲ empty-snap"
 	case "overdue":
 		return "▲ overdue"
 	case "deferred":

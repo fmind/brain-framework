@@ -12,11 +12,12 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
@@ -27,7 +28,7 @@ func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "watchtest", "Watch tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: watchtest
 timezone: UTC
 watch:
@@ -42,7 +43,7 @@ loops:
     run: ["/bin/sh", "-c", "exit 0"]
   net-lp:
     enabled: true
-    network: true
+    require_network: true
     run: ["/bin/sh", "-c", "exit 0"]
     when:
       - every: 1m
@@ -108,24 +109,27 @@ loops:
 		t.Fatal("sigExitCode mismatch")
 	}
 
-	// checkOnline runs async via netProbe hook and caches offline result.
+	// checkOnline fails closed until the first async probe finishes, then caches offline result.
 	base := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	eng.checkOnline(ctx, base)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		eng.mu.Lock()
-		off := !eng.online && !eng.probeInFlight
-		eng.mu.Unlock()
-		if off {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if eng.checkOnline(ctx, base) {
+		t.Fatal("expected initial unverified checkOnline to fail closed")
 	}
+	eng.probeWG.Wait()
 	if eng.checkOnline(ctx, base.Add(time.Second)) {
 		t.Fatal("expected cached offline status")
 	}
-	if !hasCorpusChange(map[string]any{"added": int64(2)}) {
-		t.Fatal("hasCorpusChange missed int64")
+	// Wake jump invalidates cached online status so post-wake loops must re-probe first.
+	eng.mu.Lock()
+	eng.online = true
+	eng.lastNetProbe = base
+	eng.mu.Unlock()
+	eng.recordWakeJump(base, base.Add(time.Minute), 0)
+	if eng.checkOnline(ctx, base.Add(time.Minute)) {
+		t.Fatal("expected post-wake checkOnline to fail closed until re-probed")
+	}
+	eng.probeWG.Wait()
+	if !(state.RunSummary{Added: new(2)}).HasCorpusChange() {
+		t.Fatal("RunSummary.HasCorpusChange missed Added=2")
 	}
 	// Verify stderr truncation redacts secret spanning 16 KiB boundary and PEM split across chunk boundary.
 	secret := "MYLONGSECRET_" + "9876543210ABCDEF"
@@ -260,7 +264,7 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 		}
 	}
 	writeDaemon("v1")
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,7 +324,7 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 	if err := os.WriteFile(daemonScript, []byte(dBody), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
+	bfYAML := "version: 27\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +438,7 @@ func TestNextWakeDelayAndDetectWakeJump(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	bfYAML := "version: 26\nname: waketest\ntimezone: UTC\nloops:\n  idle:\n    run: [/bin/true]\n    when: 1h\n"
+	bfYAML := "version: 27\nname: waketest\ntimezone: UTC\nloops:\n  idle:\n    run: [/bin/true]\n    when: 1h\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -511,5 +515,287 @@ func TestNextWakeDelayAndDetectWakeJump(t *testing.T) {
 	eng.pending["idle"] = &PendingEventState{Events: []state.Event{{Seq: 1}}, DueAt: now.Add(4 * time.Second)}
 	if d := eng.nextWakeDelay(now); d != 4*time.Second {
 		t.Fatalf("expected expired runaway fallthrough nextWakeDelay=4s, got %v", d)
+	}
+}
+
+func TestRunDueRespectsEventDeferredBackoff(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := `version: 27
+name: deferdue
+timezone: UTC
+loops:
+  ev-defer:
+    run: [/bin/sh, -c, "exit 75"]
+    when:
+      event: item.new
+`
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := state.NewEventBus(store)
+	if _, _, err := bus.EmitBatch("feed", []state.EventEntry{{Kind: "item.new", Data: map[string]any{"id": "1"}}}, state.EmitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	res1, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now, Version: "45.0.0"})
+	if err != nil {
+		t.Fatalf("first RunLoops --due: %v", err)
+	}
+	if len(res1.Results) != 1 || res1.Results[0].Status != "deferred" {
+		t.Fatalf("first RunLoops --due = %+v, want deferred", res1)
+	}
+	// Immediate second --due must honor exponential deferred backoff and skip the loop.
+	res2, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now.Add(5 * time.Second), Version: "45.0.0"})
+	if err != nil {
+		t.Fatalf("second RunLoops --due: %v", err)
+	}
+	if len(res2.Results) != 0 {
+		t.Fatalf("expected deferred event loop to back off under --due, got %+v", res2.Results)
+	}
+}
+
+func TestRuntimeEnforcesValidateLoopExecutable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ran.txt")
+	realScript := filepath.Join(binDir, "real.sh")
+	if err := os.WriteFile(realScript, []byte("#!/bin/sh\necho ran >> '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symScript := filepath.Join(binDir, "sym.sh")
+	if err := os.Symlink(realScript, symScript); err != nil {
+		t.Fatal(err)
+	}
+	writableScript := filepath.Join(binDir, "writable.sh")
+	if err := os.WriteFile(writableScript, []byte("#!/bin/sh\necho ran >> '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(writableScript, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// Create symlink dir pointing outside the brain to verify interior ".." bypass fails closed.
+	outsideParent := filepath.Join(t.TempDir(), "evil")
+	outsideSub := filepath.Join(outsideParent, "sub")
+	if err := os.MkdirAll(outsideSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideTarget := filepath.Join(outsideParent, "ok.sh")
+	if err := os.WriteFile(outsideTarget, []byte("#!/bin/sh\necho evil >> '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ok.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSub, filepath.Join(dir, "symdir")); err != nil {
+		t.Fatal(err)
+	}
+	// Create a non-sticky world-writable external dir with a 0755 script inside.
+	worldDir := filepath.Join(t.TempDir(), "worldbin")
+	if err := os.MkdirAll(worldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(worldDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	worldExe := filepath.Join(worldDir, "tool.sh")
+	if err := os.WriteFile(worldExe, []byte("#!/bin/sh\necho world >> '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := `version: 27
+name: exechard
+timezone: UTC
+loops:
+  sym:
+    run: ["./bin/sym.sh"]
+  abs-sym:
+    run: ["` + symScript + `"]
+  escape-sym:
+    run: ["../` + filepath.Base(dir) + `/bin/sym.sh"]
+  dotdot-bypass:
+    run: ["symdir/../ok.sh"]
+  world-dir:
+    run: ["` + worldExe + `"]
+  writable:
+    run: ["./bin/writable.sh"]
+  bad-daemon:
+    mode: daemon
+    run: ["./bin/writable.sh"]
+`
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"sym", "abs-sym", "escape-sym", "dotdot-bypass", "world-dir", "writable"} {
+		res := ExecuteLoop(ctx, store, cfg, cfg.Loops[name], ExecOptions{Trigger: "manual", Version: "45.0.0"})
+		if res.OK || res.Status != "failed" {
+			t.Fatalf("expected loop %q rejection, got %+v", name, res)
+		}
+	}
+
+	dctx, dcancel := context.WithCancel(ctx)
+	sup := NewDaemonSupervisor(store, state.NewEventBus(store), nil)
+	sup.Reconcile(dctx, cfg, time.Now().UTC())
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, _ := state.ReadLoopState(store, "bad-daemon"); st != nil && st.Status == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	dcancel()
+	sup.StopAll()
+	st, err := state.ReadLoopState(store, "bad-daemon")
+	if err != nil || st == nil || st.Status != "failed" || !strings.Contains(st.Error, "writable") {
+		t.Fatalf("expected daemon writable script rejection, got st=%+v err=%v", st, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("rejected scripts must never execute, marker stat err=%v", err)
+	}
+}
+
+func TestRuntimeRejectsWritablePathExecutable(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "brain")
+	pathDir := filepath.Join(t.TempDir(), "pathbin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pathDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "path-ran.txt")
+	exe := filepath.Join(pathDir, "bf-unsafe-tool")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho ran >> '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(exe, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	bfYAML := "version: 27\nname: pathhard\ntimezone: UTC\nloops:\n  tool:\n    run: [bf-unsafe-tool]\n"
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := ExecuteLoop(t.Context(), store, cfg, cfg.Loops["tool"], ExecOptions{Trigger: "manual", Version: "45.0.0"})
+	if res.OK || res.Status != "failed" || !strings.Contains(res.Error, "writable") {
+		t.Fatalf("expected writable PATH executable rejection, got %+v", res)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("rejected PATH executable must never run, marker stat err=%v", err)
+	}
+}
+
+func TestSnapshotCycleLoopHealthReasonsEndToEnd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "brain")
+	if _, err := records.InitBrain(ctx, dir, "snaphealth", "Snapshot health.", "45.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payloadFile := filepath.Join(dir, "payload.jsonl")
+	script := filepath.Join(binDir, "emit.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat '"+payloadFile+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bfYAML := `version: 27
+name: snaphealth
+timezone: UTC
+loops:
+  snap:
+    enabled: true
+    run: ["./bin/emit.sh"]
+    ingest:
+      mode: snapshot
+      max_drop_ratio: 0.1
+`
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := fsx.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg, err := config.Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Empty initial snapshot produces st.Status == "idle" and surfaces empty_snapshot in health.Status.
+	if err := os.WriteFile(payloadFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+		t.Fatalf("empty snapshot ExecuteLoop failed: %+v", res)
+	}
+	st1, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
+	if err != nil || len(st1.Loops) != 1 || !strings.Contains(strings.Join(st1.Loops[0].Reasons, ","), "empty_snapshot") {
+		t.Fatalf("expected empty_snapshot attention reason for cycle loop, got %+v err=%v", st1.Loops, err)
+	}
+
+	// 2. Seed 20 records, then drop 6 (30% > 10% and > 5) to trigger shrinking on real idle cycle loop.
+	var seed strings.Builder
+	for i := range 20 {
+		seed.WriteString(`{"id":"r` + string(rune('a'+i)) + `","title":"Rec"}` + "\n")
+	}
+	if err := os.WriteFile(payloadFile, []byte(seed.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+		t.Fatalf("seed snapshot ExecuteLoop failed: %+v", res)
+	}
+	var shrunk strings.Builder
+	for i := range 14 {
+		shrunk.WriteString(`{"id":"r` + string(rune('a'+i)) + `","title":"Rec"}` + "\n")
+	}
+	if err := os.WriteFile(payloadFile, []byte(shrunk.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+		t.Fatalf("shrunk snapshot ExecuteLoop failed: %+v", res)
+	}
+	st2, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
+	if err != nil || len(st2.Loops) != 1 || !strings.Contains(strings.Join(st2.Loops[0].Reasons, ","), "shrinking") {
+		t.Fatalf("expected shrinking attention reason for cycle loop, got %+v err=%v", st2.Loops, err)
 	}
 }

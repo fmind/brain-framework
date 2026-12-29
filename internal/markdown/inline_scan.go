@@ -18,6 +18,7 @@ type inlineScan struct {
 	nextWS       int
 	refDefs      map[string]string
 	maxRefKeyLen int
+	noCloseTitle map[byte]int
 }
 
 func maxRefDefKeyLen(refDefs map[string]string) int {
@@ -131,7 +132,7 @@ func (sc *inlineScan) closingBracket(openIdx int) int {
 		for i := 0; i < len(sc.line); i++ {
 			switch sc.line[i] {
 			case '\\':
-				if len(stack) > 0 {
+				if i+1 < len(sc.line) {
 					i++
 				}
 			case '`':
@@ -156,8 +157,12 @@ func (sc *inlineScan) closingParen(openIdx int) int {
 	if sc.closeParen == nil {
 		sc.closeParen = map[int]int{}
 		var stack []int
-		for i := range len(sc.line) {
+		for i := 0; i < len(sc.line); i++ {
 			switch sc.line[i] {
+			case '\\':
+				if len(stack) > 0 {
+					i++
+				}
 			case '(':
 				stack = append(stack, i)
 			case ')':

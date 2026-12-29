@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestScheduleDueOverdueActiveHoursAndBackoff(t *testing.T) {
@@ -121,7 +121,7 @@ func TestScheduleDueOverdueActiveHoursAndBackoff(t *testing.T) {
 	}
 }
 
-func TestLegacyV40ScheduleLastKeys(t *testing.T) {
+func TestCanonicalScheduleKeys(t *testing.T) {
 	t.Parallel()
 	paris, err := time.LoadLocation("Europe/Paris")
 	if err != nil {
@@ -132,16 +132,16 @@ func TestLegacyV40ScheduleLastKeys(t *testing.T) {
 		Schedules: []config.ScheduleTrigger{{Raw: "1h", Every: time.Hour}},
 	}
 	now := time.Date(2026, 12, 25, 7, 0, 0, 0, time.UTC)
-	recentSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"every:3600": now.Add(-15 * time.Minute).Format(time.RFC3339)}}
+	recentSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"1h": now.Add(-15 * time.Minute).Format(time.RFC3339)}}
 	if due := schedule.DueSchedules(everyLP, recentSt, now, time.UTC); len(due) != 0 {
-		t.Fatalf("expected legacy every:3600 recent not due: %+v", due)
+		t.Fatalf("expected recent 1h not due: %+v", due)
 	}
 	if schedule.IsScheduleOverdue(everyLP, recentSt, now, time.UTC) {
-		t.Fatal("expected legacy every:3600 recent not overdue")
+		t.Fatal("expected recent 1h not overdue")
 	}
-	staleSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"every:3600": now.Add(-3 * time.Hour).Format(time.RFC3339)}}
+	staleSt := &state.LoopState{Name: "ev", ScheduleLast: map[string]string{"1h": now.Add(-3 * time.Hour).Format(time.RFC3339)}}
 	if !schedule.IsScheduleOverdue(everyLP, staleSt, now, time.UTC) {
-		t.Fatal("expected legacy every:3600 stale overdue")
+		t.Fatal("expected stale 1h overdue")
 	}
 
 	weeklyLP := config.LoopSpec{
@@ -150,13 +150,13 @@ func TestLegacyV40ScheduleLastKeys(t *testing.T) {
 	}
 	weeklySt := &state.LoopState{
 		Name:         "weekly-review",
-		ScheduleLast: map[string]string{"cron:0 8 * * 0": "2026-12-20T07:00:42Z"},
+		ScheduleLast: map[string]string{"0 8 * * 0": "2026-12-20T07:00:42Z"},
 	}
 	if due := schedule.DueSchedules(weeklyLP, weeklySt, now, paris); len(due) != 0 {
-		t.Fatalf("expected legacy cron:0 8 * * 0 not due: %+v", due)
+		t.Fatalf("expected cron 0 8 * * 0 not due: %+v", due)
 	}
 	if schedule.IsScheduleOverdue(weeklyLP, weeklySt, now, paris) {
-		t.Fatal("expected legacy cron:0 8 * * 0 not overdue")
+		t.Fatal("expected cron 0 8 * * 0 not overdue")
 	}
 
 	namedLP := config.LoopSpec{
@@ -165,16 +165,13 @@ func TestLegacyV40ScheduleLastKeys(t *testing.T) {
 	}
 	namedSt := &state.LoopState{
 		Name:         "digest",
-		ScheduleLast: map[string]string{"cron:0 8 * * *": "2026-12-25T07:00:05Z"},
+		ScheduleLast: map[string]string{"morning": "2026-12-25T07:00:05Z"},
 	}
 	if due := schedule.DueSchedules(namedLP, namedSt, now.Add(5*time.Minute), paris); len(due) != 0 {
-		t.Fatalf("expected named cron trigger with legacy key not due: %+v", due)
+		t.Fatalf("expected named cron trigger not due: %+v", due)
 	}
 	if schedule.IsScheduleOverdue(namedLP, namedSt, now.Add(15*time.Minute), paris) {
-		t.Fatal("expected named cron trigger with legacy key not overdue")
-	}
-	if schedule.LegacyScheduleKey(everyLP.Schedules[0]) != "every:3600" || schedule.LegacyScheduleKey(namedLP.Schedules[0]) != "cron:0 8 * * *" {
-		t.Fatal("unexpected LegacyScheduleKey")
+		t.Fatal("expected named cron trigger not overdue")
 	}
 	if schedule.ScheduleKey(namedLP.Schedules[0]) != "morning" || schedule.ScheduleKey(everyLP.Schedules[0]) != "1h" {
 		t.Fatal("unexpected ScheduleKey")

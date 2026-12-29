@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
@@ -21,7 +23,7 @@ func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "loghard", "Log hardening.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: loghard\ntimezone: UTC\nloops:\n  a:\n    run: [echo, a]\n  b:\n    run: [echo, b]\n"
+	bfYAML := "version: 27\nname: loghard\ntimezone: UTC\nloops:\n  a:\n    run: [echo, a]\n  b:\n    run: [echo, b]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,11 +46,11 @@ func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "logs", "b.jsonl"), []byte(`{"time":"2026-12-25T09:00:00Z","run":"r-new","message":"new"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Limit: 10})
+	res, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Limit: 10})
 	if err != nil {
 		t.Fatalf("ReadLogs: %v", err)
 	}
-	if len(res.Items) != 2 || res.Items[0]["run"] != "r-old" || res.Items[1]["run"] != "r-new" {
+	if len(res.Items) != 2 || res.Items[0].Run != "r-old" || res.Items[1].Run != "r-new" {
 		t.Fatalf("ReadLogs did not sort mixed-offset timestamps chronologically: %+v", res.Items)
 	}
 
@@ -61,10 +63,10 @@ func TestReadLogsFailsClosedOnSymlinkAndSortsByInstant(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, "logs", "a.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "a"}); !errors.Is(err, fsx.ErrSymlink) {
+	if _, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Loop: "a"}); !errors.Is(err, fsx.ErrSymlink) {
 		t.Fatalf("expected ReadLogs symlink error, got %v", err)
 	}
-	if _, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{}); !errors.Is(err, fsx.ErrSymlink) {
+	if _, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{}); !errors.Is(err, fsx.ErrSymlink) {
 		t.Fatalf("expected ReadLogs (all) symlink error, got %v", err)
 	}
 }
@@ -76,7 +78,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "entbrain", "Entity alias.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 26\nname: entbrain\ntimezone: UTC\nsources:\n  crm:\n    description: CRM\nloops: {}\n"
+	bfYAML := "version: 27\nname: entbrain\ntimezone: UTC\nsources:\n  crm:\n    description: CRM\nloops: {}\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +108,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if err != nil || qres.Total != 1 {
 		t.Fatalf("stale-index query --links-to entity alias failed: total=%d err=%v", qres.Total, err)
 	}
-	cres, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"notes", "memories"}})
+	cres, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"notes", "memories"}})
 	if err != nil || !cres.OK {
 		t.Fatalf("check failed to recognize memory entity alias: ok=%v err=%v errors=%+v", cres.OK, err, cres.Errors)
 	}
@@ -119,7 +121,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if err := os.MkdirAll(deep, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dres, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"config"}})
+	dres, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"config"}})
 	if err != nil {
 		t.Fatalf("Check deep tree: %v", err)
 	}
@@ -139,7 +141,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if err := os.WriteFile(dotEnvPath, []byte("SECRET=1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dotRes, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"config"}})
+	dotRes, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"config"}})
 	if err != nil {
 		t.Fatalf("Check dotfile: %v", err)
 	}
@@ -177,7 +179,7 @@ func TestEntityAliasParityAndActionIODepthGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	symRes, err := retrieve.Check(ctx, symStore, symCfg, retrieve.CheckOptions{Only: []string{"config"}})
+	symRes, err := health.Check(ctx, symStore, symCfg, health.CheckOptions{Only: []string{"config"}})
 	if err != nil {
 		t.Fatalf("Check symlinked dirs: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestAuditActionIOReportsNonNotExistLstatError(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 	}
 
-	res, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"config"}})
+	res, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"config"}})
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}

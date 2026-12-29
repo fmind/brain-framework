@@ -4,17 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func (e *runtimeEnv) cmdInit() *cli.Command {
@@ -106,15 +105,15 @@ func (e *runtimeEnv) cmdIngest() *cli.Command {
 				return model.NewUsageError("bf ingest requires exactly one SOURCE argument")
 			}
 			src := cmd.Args().First()
-			payload, err := readIngestPayload(cmd.String("file"))
-			if err != nil {
-				return err
-			}
 			store, cfg, _, err := openBrain(cmd)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = store.Close() }()
+			payload, err := readIngestPayload(cmd.String("file"), e.tuiInput())
+			if err != nil {
+				return err
+			}
 			bus := state.NewEventBus(store)
 			res, err := records.Ingest(ctx, store, cfg, payload, records.IngestOptions{
 				Source:       src,
@@ -139,7 +138,7 @@ func (e *runtimeEnv) cmdIngest() *cli.Command {
 	}
 }
 
-func readIngestPayload(filePath string) ([]byte, error) {
+func readIngestPayload(filePath string, stdin io.Reader) ([]byte, error) {
 	if filePath != "" {
 		f, _, err := fsx.OpenRegularAbsNoFollow(filePath, false)
 		if err != nil {
@@ -155,7 +154,7 @@ func readIngestPayload(filePath string) ([]byte, error) {
 		}
 		return data, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, model.MaxBatch+1))
+	data, err := io.ReadAll(io.LimitReader(stdin, model.MaxBatch+1))
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +162,42 @@ func readIngestPayload(filePath string) ([]byte, error) {
 		return nil, model.NewRuntimeError("batch_too_large", "ingest stdin exceeds 16 MiB limit", nil)
 	}
 	return data, nil
+}
+
+func (e *runtimeEnv) cmdExport() *cli.Command {
+	return &cli.Command{
+		Name:      "export",
+		Category:  "Corpus",
+		Usage:     "Materialize a scrubbed standalone brain from VIEW into DEST",
+		ArgsUsage: "VIEW DEST",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "force", Usage: "rebuild even if fingerprint matches"},
+			&cli.BoolFlag{Name: "dry-run", Usage: "count exportable notes and sources without writing"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() != 2 {
+				return model.NewUsageError("bf export requires VIEW and DEST arguments")
+			}
+			store, cfg, _, err := openBrain(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = store.Close() }()
+			res, err := records.ExportView(ctx, store, cfg, e.version, records.ExportViewOptions{
+				ViewName: cmd.Args().Get(0),
+				Dest:     cmd.Args().Get(1),
+				Force:    cmd.Bool("force"),
+				DryRun:   cmd.Bool("dry-run"),
+			})
+			if err != nil {
+				return err
+			}
+			if cmd.Bool("json") {
+				return e.writeJSON(res)
+			}
+			return e.writeText(render.FormatExportView(res))
+		},
+	}
 }
 
 func (e *runtimeEnv) cmdSchema() *cli.Command {

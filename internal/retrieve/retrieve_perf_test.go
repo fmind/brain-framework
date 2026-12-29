@@ -9,11 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/eval"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
@@ -23,7 +25,7 @@ func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "revpar", "Review parity", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: revpar
 timezone: UTC
 sources:
@@ -134,7 +136,7 @@ func TestLogsMtimeEarlyStop(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "logperf", "Log early stop", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 26\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logsDir := filepath.Join(dir, "logs")
@@ -167,18 +169,18 @@ func TestLogsMtimeEarlyStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Limit: 2})
+	res, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Limit: 2})
 	if err != nil {
 		t.Fatalf("ReadLogs: %v", err)
 	}
 	if !res.Truncated || res.Total != nil || res.Count != 2 {
 		t.Fatalf("expected truncated count=2 nil total, got %+v", res)
 	}
-	if res.Items[0]["message"] != "new2" || res.Items[1]["message"] != "new3" {
+	if res.Items[0].Message != "new2" || res.Items[1].Message != "new3" {
 		t.Fatalf("unexpected items: %+v", res.Items)
 	}
 	// --since cutoff skips old.jsonl cleanly.
-	resSince, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Since: "2026-05-01", Limit: 10})
+	resSince, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Since: "2026-05-01", Limit: 10})
 	if err != nil || resSince.Count != 3 || resSince.Truncated || resSince.Total == nil || *resSince.Total != 3 {
 		t.Fatalf("unexpected --since result: %+v err=%v", resSince, err)
 	}
@@ -191,7 +193,7 @@ func TestScanFallbackParallelAndLazyScoring(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "scanperf", "Scan parallel", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: scanperf
 timezone: UTC
 sources:
@@ -283,7 +285,7 @@ func TestEvalWorkerPoolPrimaryAndExportView(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "pooltest", "Eval pool", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: pooltest
 timezone: UTC
 sources:
@@ -293,8 +295,9 @@ views:
   shared:
     notes: [concepts/pub.md]
     sources: [mail]
-    exclude_attrs:
-      scope: private
+    export:
+      exclude_attrs:
+        scope: private
 `
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -322,16 +325,16 @@ views:
 	b.WriteString("cases:\n")
 	for i := range 6 {
 		fmt.Fprintf(&b, "  - name: pri-q-%d\n    engine: query\n    query: PublicMarker\n    expect_refs: [concepts/pub.md]\n    max_rank: 1\n", i)
-		fmt.Fprintf(&b, "  - name: pri-r-%d\n    engine: read\n    query: mail:m1\n    expect_refs: [mail:m1]\n", i)
+		fmt.Fprintf(&b, "  - name: pri-r-%d\n    engine: read\n    target: mail:m1\n    expect_refs: [mail:m1]\n", i)
 		fmt.Fprintf(&b, "  - name: view-q-%d\n    engine: query\n    export_view: shared\n    query: HiddenMarker\n    max_count: 0\n", i)
-		fmt.Fprintf(&b, "  - name: view-r-%d\n    engine: read\n    export_view: shared\n    query: concepts/pub.md\n    expect_refs: [concepts/pub.md]\n", i)
+		fmt.Fprintf(&b, "  - name: view-r-%d\n    engine: read\n    export_view: shared\n    target: concepts/pub.md\n    expect_refs: [concepts/pub.md]\n", i)
 	}
 	if _, err := fsx.WriteAtomic(store.Root(), "evals/cases.yaml", []byte(b.String()), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	res, err := retrieve.Eval(ctx, store, cfg, retrieve.EvalOptions{
+	res, err := eval.Run(ctx, store, cfg, eval.Options{
 		Workers: 4,
-		Version: "42.0.0",
+		Version: "45.0.0",
 	})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)

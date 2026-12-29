@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/config"
 )
 
 func TestConfigV26GroupExtendsPartialIngestAndLoopTiming(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 26
+	yamlDoc := `version: 27
 name: v26demo
 timezone: Europe/Paris
 concurrency:
@@ -132,28 +132,28 @@ func TestConfigV26ValidationErrors(t *testing.T) {
 		want string
 	}{
 		{
-			name: "rejects version 25",
-			yaml: "version: 25\nname: old\n",
-			want: "expected 26",
+			name: "rejects version 26",
+			yaml: "version: 26\nname: old\n",
+			want: "expected 27",
 		},
 		{
 			name: "rejects unknown parent group",
-			yaml: "version: 26\nname: bad\ngroups:\n  a:\n    extends: missing\n",
+			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: missing\n",
 			want: "unknown group",
 		},
 		{
 			name: "rejects self cycle",
-			yaml: "version: 26\nname: bad\ngroups:\n  a:\n    extends: a\n",
+			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: a\n",
 			want: "inheritance cycle",
 		},
 		{
 			name: "rejects two-node cycle",
-			yaml: "version: 26\nname: bad\ngroups:\n  a:\n    extends: b\n  b:\n    extends: a\n",
+			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: b\n  b:\n    extends: a\n",
 			want: "inheritance cycle",
 		},
 		{
 			name: "rejects depth exceeding 8",
-			yaml: `version: 26
+			yaml: `version: 27
 name: deep
 groups:
   g0: { pool: default }
@@ -171,28 +171,28 @@ groups:
 		},
 		{
 			name: "rejects snapshot-only guards on upsert",
-			yaml: "version: 26\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    ingest:\n      mode: upsert\n      allow_empty: true\n",
+			yaml: "version: 27\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    ingest:\n      mode: upsert\n      allow_empty: true\n",
 			want: "only when ingest.mode is snapshot",
 		},
 		{
 			name: "rejects daemon active_hours",
-			yaml: "version: 26\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    active_hours: \"08:00-18:00\"\n",
+			yaml: "version: 27\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    active_hours: \"08:00-18:00\"\n",
 			want: "active_hours",
 		},
 		{
 			name: "rejects daemon debounce",
-			yaml: "version: 26\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    debounce: 10s\n",
+			yaml: "version: 27\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    debounce: 10s\n",
 			want: "debounce",
 		},
 		{
 			name: "rejects source_filters for unlisted source",
-			yaml: "version: 26\nname: bad\nviews:\n  v:\n    sources: [cal]\n    source_filters:\n      other:\n        attributes.public: true\n",
+			yaml: "version: 27\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        other:\n          attributes.public: true\n",
 			want: "must also be listed",
 		},
 		{
-			name: "rejects loop view with source_filters",
-			yaml: "version: 26\nname: bad\nviews:\n  v:\n    sources: [cal]\n    source_filters:\n      cal:\n        attributes.public: true\nloops:\n  a:\n    run: [/bin/true]\n    view: v\n",
-			want: "bf view export",
+			name: "rejects loop view with export rules",
+			yaml: "version: 27\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.public: true\nloops:\n  a:\n    run: [/bin/true]\n    view: v\n",
+			want: "bf export",
 		},
 	}
 	for _, tc := range cases {
@@ -211,15 +211,16 @@ groups:
 
 func TestConfigV26SourceFiltersAndEvalSchema(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 26
+	yamlDoc := `version: 27
 name: vf
 views:
   shared:
     sources: [cal]
-    source_filters:
-      cal:
-        attributes.calendar:
-          in: [family, kids]
+    export:
+      source_filters:
+        cal:
+          attributes.calendar:
+            in: [family, kids]
 loops: {}
 `
 	cfg, err := config.ParseBytes([]byte(yamlDoc))
@@ -228,15 +229,15 @@ loops: {}
 	}
 	v := cfg.Views["shared"]
 	if !v.RequiresExport() {
-		t.Fatal("expected RequiresExport() true for source_filters view")
+		t.Fatal("expected RequiresExport() true for export view")
 	}
-	if _, err := config.ResolveView(cfg, "shared", ""); err == nil || !strings.Contains(err.Error(), "source_filters") {
-		t.Fatalf("ResolveView(source_filters) = %v, want error mentioning source_filters", err)
+	if _, err := config.ResolveView(cfg, "shared", ""); err == nil || !strings.Contains(err.Error(), "views.shared.export") {
+		t.Fatalf("ResolveView(export) = %v, want error mentioning views.shared.export", err)
 	}
-	if !config.MatchesWhere(map[string]any{"attributes": map[string]any{"calendar": "family"}}, v.SourceFilters["cal"]) {
+	if !config.MatchesWhere(map[string]any{"attributes": map[string]any{"calendar": "family"}}, v.SourceFilters()["cal"]) {
 		t.Fatal("expected matching record")
 	}
-	if config.MatchesWhere(map[string]any{"attributes": map[string]any{"calendar": "private"}}, v.SourceFilters["cal"]) {
+	if config.MatchesWhere(map[string]any{"attributes": map[string]any{"calendar": "private"}}, v.SourceFilters()["cal"]) {
 		t.Fatal("expected non-matching record")
 	}
 	if _, err := config.BuiltinSchemaBytes("eval"); err != nil {
@@ -249,7 +250,7 @@ loops: {}
 
 func TestConfigV26SnapshotToUpsertOverrideAndExactPredicateScalars(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 26
+	yamlDoc := `version: 27
 name: ovr
 groups:
   snap:
@@ -279,9 +280,10 @@ loops:
 views:
   tenant:
     sources: [msgs]
-    source_filters:
-      msgs:
-        attributes.tenant_id: 9007199254740992
+    export:
+      source_filters:
+        msgs:
+          attributes.tenant_id: 9007199254740992
 `
 	cfg, err := config.ParseBytes([]byte(yamlDoc))
 	if err != nil {
@@ -294,7 +296,7 @@ views:
 		}
 	}
 	// Exact 64-bit integer comparison must distinguish adjacent Snowflake IDs above 2^53.
-	pred := cfg.Views["tenant"].SourceFilters["msgs"]
+	pred := cfg.Views["tenant"].SourceFilters()["msgs"]
 	if !config.MatchesWhere(map[string]any{"attributes": map[string]any{"tenant_id": int64(9007199254740992)}}, pred) {
 		t.Fatal("expected exact int64 match for 9007199254740992")
 	}

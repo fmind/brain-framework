@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestViewScopesSnippetsSiblingLinksReviewAndStatus(t *testing.T) {
@@ -37,7 +38,7 @@ func TestViewScopesSnippetsSiblingLinksReviewAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	longBody := strings.Repeat("background context word ", 40) + "needlephrase " + strings.Repeat("trailing context word ", 20)
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: mainbrain
 timezone: UTC
 brains:
@@ -137,7 +138,7 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 	}
 
 	// Sibling brain link check catches missing note while accepting existing peer.
-	chk, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"notes"}})
+	chk, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"notes"}})
 	if err != nil || chk.OK {
 		t.Fatalf("expected check failure on broken sibling link: %+v err=%v", chk, err)
 	}
@@ -162,9 +163,8 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 	if err := state.SaveLoopState(store, stLoop, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	statusRes, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{
+	statusRes, err := health.Status(ctx, store, cfg, health.StatusOptions{
 		Loops: true,
-		Check: true,
 		Now:   time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC),
 	})
 	if err != nil || len(statusRes.Loops) != 2 {
@@ -201,7 +201,7 @@ Plain note referencing [t](issues:1) and [t2](issues:2).
 	if err := os.Symlink(filepath.Join(sibDir, "concepts/peer.md"), filepath.Join(dir, "concepts/sym.md")); err != nil {
 		t.Fatal(err)
 	}
-	if chk2, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"notes"}}); err != nil || chk2.OK {
+	if chk2, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"notes"}}); err != nil || chk2.OK {
 		t.Fatalf("expected check failure on symlink note: %+v err=%v", chk2, err)
 	}
 }
@@ -213,7 +213,7 @@ func TestScopedAllSourcesUsesFTS5AndSectionSnippetParity(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "parity", "Parity tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: parity
 timezone: UTC
 sources:

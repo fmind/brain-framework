@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestRetrieveExtraFiltersProjectionsCheckAndStatus(t *testing.T) {
@@ -47,10 +48,10 @@ func TestRetrieveExtraFiltersProjectionsCheckAndStatus(t *testing.T) {
 	}
 
 	// Check strict + citations + section limits + invalid scope.
-	if _, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"bogus"}}); err == nil {
+	if _, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"bogus"}}); err == nil {
 		t.Fatal("expected invalid --only scope error")
 	}
-	if res, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"notes", "memories"}, Citations: true, MaxSectionLines: 2}); err != nil || res.WarningCount == 0 {
+	if res, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"notes", "memories"}, Citations: true, MaxSectionLines: 2}); err != nil || res.WarningCount == 0 {
 		t.Fatalf("check section limits: %+v err=%v", res, err)
 	}
 	// Citation allowlist: ignore unknown prefixes (python:312, status:ok), warn on known-source issues:999.
@@ -74,7 +75,7 @@ func TestRetrieveExtraFiltersProjectionsCheckAndStatus(t *testing.T) {
 	if err != nil || revInline.StaleCount != 0 {
 		t.Fatalf("inline body note link falsely flagged stale on SQLite path: %+v err=%v", revInline, err)
 	}
-	citeRes, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{Only: []string{"notes", "memories"}, Citations: true})
+	citeRes, err := health.Check(ctx, store, cfg, health.CheckOptions{Only: []string{"notes", "memories"}, Citations: true})
 	if err != nil {
 		t.Fatalf("check citations: %v", err)
 	}
@@ -104,13 +105,13 @@ func TestRetrieveExtraFiltersProjectionsCheckAndStatus(t *testing.T) {
 		st.Error = "boom"
 	})
 	_ = state.SaveLoopState(store, state.DefaultLoopState("orphan-loop", 0), nil, false)
-	stRes, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true, Check: true, Now: time.Now().UTC()})
-	if err != nil || stRes.OK || len(stRes.Attention) == 0 || stRes.Orphans.Total() == 0 {
+	stRes, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true, Now: time.Now().UTC()})
+	if err != nil || !stRes.OK || len(stRes.Attention) == 0 || stRes.Orphans.Total() == 0 {
 		t.Fatalf("status attention: %+v err=%v", stRes, err)
 	}
 
 	// Logs --since and merged all loops.
-	if lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Since: "1h"}); err != nil || !lg.OK {
+	if lg, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Since: "1h"}); err != nil || !lg.OK {
 		t.Fatalf("logs since: %+v err=%v", lg, err)
 	}
 	// Export refuses non-empty directory without marker.

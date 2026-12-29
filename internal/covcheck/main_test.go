@@ -46,7 +46,7 @@ func TestCollectCovDirs(t *testing.T) {
 func TestParseCovdataOutputs(t *testing.T) {
 	t.Parallel()
 
-	pctRaw := "github.com/fmind/brain-framework/v44/cmd/bf\tcoverage: 72.7% of statements\n\ngithub.com/fmind/brain-framework/v44/internal/cli\tcoverage: 91.5% of statements\n"
+	pctRaw := "github.com/fmind/brain-framework/v45/cmd/bf\tcoverage: 72.7% of statements\n\ngithub.com/fmind/brain-framework/v45/internal/cli\tcoverage: 91.5% of statements\n"
 	pkgs, err := parseCovdataPercent(pctRaw)
 	if err != nil || len(pkgs) != 2 || pkgs[0].percent != 72.7 || pkgs[1].percent != 91.5 {
 		t.Fatalf("parseCovdataPercent() = (%+v, %v)", pkgs, err)
@@ -72,9 +72,10 @@ func TestParseCovdataOutputs(t *testing.T) {
 func TestCheckFloors(t *testing.T) {
 	t.Parallel()
 
+	const modPrefix = "github.com/fmind/brain-framework/v45/"
 	prod := []string{
-		"github.com/fmind/brain-framework/v44/cmd/bf",
-		"github.com/fmind/brain-framework/v44/internal/cli",
+		modPrefix + "cmd/bf",
+		modPrefix + "internal/cli",
 	}
 
 	t.Run("passes when all floors met", func(t *testing.T) {
@@ -84,7 +85,7 @@ func TestCheckFloors(t *testing.T) {
 			{pkg: prod[0], percent: 72.7},
 			{pkg: prod[1], percent: 91.5},
 		}
-		if err := checkFloors(prod, pkgs, 85.0, &out, &errBuf); err != nil {
+		if err := checkFloors(modPrefix, prod, pkgs, 85.0, &out, &errBuf); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if !strings.Contains(out.String(), "Coverage: 85.0% total") || !strings.Contains(out.String(), "lowest: cmd/bf 72.7%") || errBuf.Len() != 0 {
@@ -96,7 +97,7 @@ func TestCheckFloors(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
 		pkgs := []packageCoverage{{pkg: prod[0], percent: 90.0}}
-		if err := checkFloors(prod, pkgs, 90.0, &out, &errBuf); err == nil {
+		if err := checkFloors(modPrefix, prod, pkgs, 90.0, &out, &errBuf); err == nil {
 			t.Fatal("expected coverage gate failure")
 		}
 		if !strings.Contains(errBuf.String(), "missing for package: internal/cli") {
@@ -111,7 +112,7 @@ func TestCheckFloors(t *testing.T) {
 			{pkg: prod[0], percent: 65.0},
 			{pkg: prod[1], percent: 75.0},
 		}
-		if err := checkFloors(prod, pkgs, 70.0, &out, &errBuf); err == nil {
+		if err := checkFloors(modPrefix, prod, pkgs, 70.0, &out, &errBuf); err == nil {
 			t.Fatal("expected coverage gate failure")
 		}
 		for _, want := range []string{"below floor: cmd/bf is 65.0%", "below floor: total is 70.0%"} {
@@ -124,7 +125,7 @@ func TestCheckFloors(t *testing.T) {
 	t.Run("fails on empty package list", func(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
-		if err := checkFloors(prod, nil, 0, &out, &errBuf); err == nil {
+		if err := checkFloors(modPrefix, prod, nil, 0, &out, &errBuf); err == nil {
 			t.Fatal("expected error for empty package list")
 		}
 	})

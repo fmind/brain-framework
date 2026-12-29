@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // Discovery holds the resolved brain root path and whether cwd is inside it.
@@ -43,7 +43,7 @@ func DiscoverBrain(flagBrain, cwd, envBrain, envView string) (Discovery, error) 
 		if err != nil {
 			return Discovery{}, err
 		}
-		return Discovery{Root: target, Inside: isWithin(absCWD, target)}, nil
+		return Discovery{Root: target, Inside: fsx.IsWithin(target, absCWD)}, nil
 	}
 	if enc := findEnclosingBrain(absCWD); enc != "" {
 		return Discovery{Root: enc, Inside: true}, nil
@@ -53,7 +53,7 @@ func DiscoverBrain(flagBrain, cwd, envBrain, envView string) (Discovery, error) 
 		if err != nil {
 			return Discovery{}, err
 		}
-		return Discovery{Root: target, Inside: isWithin(absCWD, target)}, nil
+		return Discovery{Root: target, Inside: fsx.IsWithin(target, absCWD)}, nil
 	}
 	def, err := ExpandHome("~/brain")
 	if err != nil {
@@ -63,7 +63,7 @@ func DiscoverBrain(flagBrain, cwd, envBrain, envView string) (Discovery, error) 
 	if err != nil {
 		return Discovery{}, err
 	}
-	return Discovery{Root: absDef, Inside: isWithin(absCWD, absDef)}, nil
+	return Discovery{Root: absDef, Inside: fsx.IsWithin(absDef, absCWD)}, nil
 }
 
 func discoverViewLocked(flagBrain, absCWD, envBrain string) (Discovery, error) {
@@ -76,10 +76,12 @@ func discoverViewLocked(flagBrain, absCWD, envBrain string) (Discovery, error) {
 		if err != nil {
 			return Discovery{}, err
 		}
-	case findEnclosingBrain(absCWD) != "":
-		locked = findEnclosingBrain(absCWD)
 	default:
-		return Discovery{}, model.NewUsageError("BF_VIEW requires BF_BRAIN (or running inside a brain)")
+		enc := findEnclosingBrain(absCWD)
+		if enc == "" {
+			return Discovery{}, model.NewUsageError("BF_VIEW requires BF_BRAIN (or running inside a brain)")
+		}
+		locked = enc
 	}
 	if flagBrain != "" {
 		cand, err := resolveBrainPath(flagBrain)
@@ -90,7 +92,7 @@ func discoverViewLocked(flagBrain, absCWD, envBrain string) (Discovery, error) {
 			return Discovery{}, model.NewUsageError("cannot override brain with --brain while BF_VIEW is active")
 		}
 	}
-	return Discovery{Root: locked, Inside: isWithin(absCWD, locked)}, nil
+	return Discovery{Root: locked, Inside: fsx.IsWithin(locked, absCWD)}, nil
 }
 
 func resolveBrainPath(raw string) (string, error) {
@@ -135,16 +137,8 @@ func isOwnedBrain(dir string) bool {
 	return fsx.CheckOwnerInfo(cinfo, cfgPath) == nil
 }
 
-func isWithin(path, base string) bool {
-	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(path))
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
 // ResolveView validates an active --view / BF_VIEW selection against cfg.
-// Refuses conflicting --view overrides of BF_VIEW and refuses live views with exclude_attrs or source_filters.
+// Refuses conflicting --view overrides of BF_VIEW and refuses live views declaring views.<name>.export.
 func ResolveView(cfg *Config, flagView, envView string) (*ViewSpec, error) {
 	flagView = strings.TrimSpace(flagView)
 	envView = strings.TrimSpace(envView)
@@ -162,8 +156,8 @@ func ResolveView(cfg *Config, flagView, envView string) (*ViewSpec, error) {
 	if !ok {
 		return nil, model.NewUsageError(fmt.Sprintf("unknown view %q", name))
 	}
-	if spec.RequiresExport() {
-		return nil, model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs or source_filters and cannot be used live; run bf view export %s <DEST>", name, name))
+	if err := CheckLiveView(&spec); err != nil {
+		return nil, err
 	}
 	return &spec, nil
 }

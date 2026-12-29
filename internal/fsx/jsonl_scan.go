@@ -138,9 +138,6 @@ func ReadLinesReverse(f *os.File, maxBytes int64, limit int, keep func(line []by
 			return out, true, nil
 		}
 	}
-	if line := bytes.TrimSpace(carry); len(line) > 0 && (limit <= 0 || len(out) < limit) && (keep == nil || keep(line)) {
-		out = append(out, line)
-	}
 	return out, false, nil
 }
 

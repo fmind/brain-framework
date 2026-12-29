@@ -22,7 +22,7 @@ Start with a flat file (`projects/launch.md`). When a note needs attachments, dr
 
 ## Frontmatter and freshness
 
-Start every note with a YAML 1.2 frontmatter block (anchors and aliases are rejected; `on`, `off`, and `no` remain strings):
+Start every note with a YAML 1.2 frontmatter block (anchors and aliases are rejected, and `on`, `off`, and `no` remain strings):
 
 ```markdown
 ---
@@ -68,7 +68,7 @@ Authored notes and ingested records share one portable link model:
 
 | Target                     | Example in Markdown prose                       | Notes                                                                                                         |
 | :------------------------- | :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
-| Local note or section      | `[MCP](../concepts/aaif.md#mcp)`                | Strictly file-relative or `#anchor` in prose; frontmatter and CLI also accept `/concepts/aaif.md#mcp`         |
+| Local note or section      | `[MCP](../concepts/aaif.md#mcp)`                | Strictly file-relative or `#anchor` in prose. Frontmatter and CLI also accept `/concepts/aaif.md#mcp`         |
 | Source record              | `[Issue 7](github-issues:7)`                    | Uses `<source>:<id>` from `memories/` (never `bf:///`)                                                        |
 | Tracked file in this brain | `[AGENTS](../AGENTS.md)` or `/bf.yaml` (FM)     | Non-private files outside `logs/`, `memories/`, and private dotfiles                                          |
 | Sibling brain              | `../../team-brain/concepts/policy.md#retention` | Relative path inside a sibling root declared under `brains:` in `bf.yaml` (CLI also accepts `team-brain/...`) |
@@ -76,7 +76,7 @@ Authored notes and ingested records share one portable link model:
 
 - **In Markdown prose**: write pure CommonMark links (`[Label](../concepts/note.md#anchor)`, `[Issue 7](github-issues:7)`). Unmarked prose links to notes and URLs default to lateral `rel=related-to`, while `<source>:<id>` record links act as evidence links. Do not append `{rel=...}` or `?rel=...`, and do not use leading `/` or unprefixed `concepts/...` shortcuts in prose.
 - **In YAML frontmatter `links:`**: reserve `links:` for structural or typed note edges using `{to: /concepts/welcome.md#conventions, rel: follows}` (or `{to, meta}` objects, or bare target strings).
-- **In sensor JSON records**: emit `{to, rel}` or `{to, meta}` objects inside `links`; `bf ingest` auto-infers `kind` and normalizes `{to, rel}` into `meta.rel`.
+- **In sensor JSON records**: emit `{to, rel}` or `{to, meta}` objects inside `links`. `bf ingest` auto-infers `kind` and normalizes `{to, rel}` into `meta.rel`.
 
 Relationship metadata controls `bf review` staleness tracking:
 
@@ -97,8 +97,8 @@ bf build
 bf check --only notes
 ```
 
-- `--only notes`: fast feedback while writing (skips scanning historical memory JSONL files); use `--only config|loops|memories` for other scopes.
+- `--only notes`: fast feedback while writing (skips scanning historical memory JSONL files). Use `--only config|loops|memories` for other scopes.
 - `--citations`, `--max-section-lines`, `--max-section-bytes`: optional inline citation and leaf-section size warnings (or configure under `check:` in `bf.yaml`).
-- `--strict`: fail on warnings as well as errors (advisories stay non-fatal; recommended in CI).
+- `--strict`: fail on warnings as well as errors (advisories stay non-fatal, recommended in CI).
 
 Next, search and read your notes in [Retrieval](retrieval.md), or see [Authoring contracts](reference.md#authoring-rules) for YAML 1.2 details and link confinement rules.

@@ -8,13 +8,14 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/tui"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/eval"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {
@@ -232,7 +233,6 @@ func (e *runtimeEnv) cmdReview() *cli.Command {
 		Usage:     "Report stale notes and open/due tasks",
 		ArgsUsage: "[REF...]",
 		Flags: []cli.Flag{
-			&cli.StringSliceFlag{Name: "ref", Usage: "limit review to specific note refs (repeatable)"},
 			&cli.StringFlag{Name: "due", Usage: "include tasks due within window (default 30d when bare, or all)"},
 			&cli.IntFlag{Name: "limit", Aliases: []string{"n"}, Value: 20, Usage: "maximum stale notes"},
 			&cli.BoolFlag{Name: "all", Usage: "return all stale notes"},
@@ -250,9 +250,8 @@ func (e *runtimeEnv) cmdReview() *cli.Command {
 			if err != nil {
 				return err
 			}
-			refs := append(cmd.StringSlice("ref"), cmd.Args().Slice()...)
 			res, err := retrieve.Review(ctx, store, cfg, retrieve.ReviewOptions{
-				Refs:      refs,
+				Refs:      cmd.Args().Slice(),
 				DueWindow: cmd.String("due"),
 				View:      view,
 				Limit:     cmd.Int("limit"),
@@ -295,7 +294,7 @@ func (e *runtimeEnv) cmdCheck() *cli.Command {
 				return err
 			}
 			defer func() { _ = store.Close() }()
-			res, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{
+			res, err := health.Check(ctx, store, cfg, health.CheckOptions{
 				Only:            cmd.StringSlice("only"),
 				Strict:          cmd.Bool("strict"),
 				Citations:       cmd.Bool("citations"),
@@ -334,7 +333,7 @@ func (e *runtimeEnv) cmdDoctor() *cli.Command {
 			&cli.IntFlag{Name: "max-section-lines", Usage: "warn when sections exceed N lines"},
 			&cli.IntFlag{Name: "max-section-bytes", Usage: "warn when sections exceed N bytes"},
 			&cli.BoolFlag{Name: "eval", Usage: "include retrieval evals in the doctor run"},
-			&cli.StringFlag{Name: "eval-file", Value: retrieve.DefaultEvalFile, Usage: "brain-relative YAML 1.2 eval cases file"},
+			&cli.StringFlag{Name: "eval-file", Value: eval.DefaultFile, Usage: "brain-relative YAML 1.2 eval cases file"},
 			&cli.StringFlag{Name: "baseline", Usage: "compare eval results against baseline JSON file"},
 			&cli.BoolFlag{Name: "allow-missing-memories", Usage: "skip eval cases whose memory file is absent"},
 		},
@@ -359,7 +358,7 @@ func (e *runtimeEnv) cmdDoctor() *cli.Command {
 				return err
 			}
 			defer func() { _ = store.Close() }()
-			res, err := retrieve.Doctor(ctx, store, cfg, retrieve.DoctorOptions{
+			res, err := health.Doctor(ctx, store, cfg, health.DoctorOptions{
 				MinFailures:          minFails,
 				FailureGrace:         failGrace,
 				Strict:               cmd.Bool("strict"),
@@ -398,7 +397,6 @@ func (e *runtimeEnv) cmdEval() *cli.Command {
 		Usage:     "Run deterministic in-process retrieval evaluation cases",
 		ArgsUsage: "[FILE]",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "file", Value: retrieve.DefaultEvalFile, Usage: "brain-relative YAML 1.2 cases file"},
 			&cli.BoolFlag{Name: "allow-missing-memories", Usage: "skip cases whose declared memory source file is absent"},
 			&cli.StringFlag{Name: "baseline", Usage: "compare results against baseline JSON file"},
 			&cli.BoolFlag{Name: "update-baseline", Usage: "write baseline JSON when eval passes without regressions or rank/MRR drops"},
@@ -408,10 +406,7 @@ func (e *runtimeEnv) cmdEval() *cli.Command {
 			if cmd.Args().Len() > 1 {
 				return model.NewUsageError("bf eval accepts at most one FILE argument")
 			}
-			if cmd.Args().Len() == 1 && cmd.IsSet("file") {
-				return model.NewUsageError("positional FILE and --file are mutually exclusive")
-			}
-			evalFile := cmd.String("file")
+			evalFile := eval.DefaultFile
 			if cmd.Args().Len() == 1 {
 				evalFile = cmd.Args().First()
 			}
@@ -420,7 +415,7 @@ func (e *runtimeEnv) cmdEval() *cli.Command {
 				return err
 			}
 			defer func() { _ = store.Close() }()
-			res, err := retrieve.Eval(ctx, store, cfg, retrieve.EvalOptions{
+			res, err := eval.Run(ctx, store, cfg, eval.Options{
 				File:                 evalFile,
 				AllowMissingMemories: cmd.Bool("allow-missing-memories"),
 				Version:              e.version,
@@ -457,10 +452,9 @@ func (e *runtimeEnv) cmdStatus() *cli.Command {
 			&cli.StringFlag{Name: "group", Usage: "filter loops by group"},
 			&cli.StringFlag{Name: "pool", Usage: "filter loops by concurrency pool"},
 			&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "include full details"},
-			&cli.BoolFlag{Name: "check", Usage: "exit 1 when attention, orphans, or stale index exist"},
 			&cli.IntFlag{Name: "min-failures", Value: 1, Usage: "ignore failed cycle loops below N consecutive failures"},
 			&cli.StringFlag{Name: "failure-grace", Usage: "ignore failed cycle loops that succeeded within duration (e.g. 48h)"},
-			&cli.IntFlag{Name: "watch", Usage: "poll read-only status every N seconds (default 2 when bare)"},
+			&cli.StringFlag{Name: "every", Usage: "poll read-only status on interval (e.g. 2s, 5s)"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return e.runStatusCommand(ctx, cmd)
@@ -472,16 +466,17 @@ func (e *runtimeEnv) runStatusCommand(ctx context.Context, cmd *cli.Command) err
 	if cmd.Args().Len() > 0 {
 		return model.NewUsageError("bf status does not accept positional arguments")
 	}
-	watchSet := cmd.IsSet("watch")
-	watchSec := cmd.Int("watch")
-	if watchSet && watchSec <= 0 {
-		return model.NewUsageError("--watch must be a positive integer")
-	}
-	if watchSet && cmd.Bool("check") {
-		return model.NewUsageError("--watch cannot be combined with --check")
-	}
-	if watchSet && cmd.String("view") != "" {
-		return model.NewUsageError("--watch cannot be combined with --view")
+	var every time.Duration
+	everyRaw := strings.TrimSpace(cmd.String("every"))
+	if cmd.IsSet("every") || everyRaw != "" {
+		d, err := model.ParseDuration(everyRaw, "--every", false)
+		if err != nil {
+			return model.NewUsageError(err.Error())
+		}
+		every = d
+		if cmd.String("view") != "" {
+			return model.NewUsageError("--every cannot be combined with --view")
+		}
 	}
 	if err := forbidActiveView(cmd); err != nil {
 		return err
@@ -498,18 +493,16 @@ func (e *runtimeEnv) runStatusCommand(ctx context.Context, cmd *cli.Command) err
 		}
 		failGrace = d
 	}
-	opts := retrieve.StatusOptions{
+	opts := health.StatusOptions{
 		Loops:        cmd.Bool("loops"),
 		FailedOnly:   cmd.Bool("failed"),
 		Group:        cmd.String("group"),
 		Pool:         cmd.String("pool"),
 		Verbose:      cmd.Bool("verbose"),
-		Check:        cmd.Bool("check"),
 		MinFailures:  minFails,
 		FailureGrace: failGrace,
 	}
-	if watchSet {
-		every := time.Duration(watchSec) * time.Second
+	if every > 0 {
 		if !cmd.Bool("json") && e.isInteractiveTTY() {
 			return e.runStatusWatchTUI(ctx, cmd, opts, every)
 		}
@@ -526,25 +519,17 @@ func (e *runtimeEnv) runStatusCommand(ctx context.Context, cmd *cli.Command) err
 	}
 	opts.View = view
 	opts.InsideBrain = inside
-	res, err := retrieve.Status(ctx, store, cfg, opts)
+	res, err := health.Status(ctx, store, cfg, opts)
 	if err != nil {
 		return err
 	}
 	if cmd.Bool("json") {
-		err = e.writeJSON(res)
-	} else {
-		err = e.writeText(render.FormatStatus(res, e.colorProfile(cmd)))
+		return e.writeJSON(res)
 	}
-	if err != nil {
-		return err
-	}
-	if opts.Check && !res.OK {
-		return exitCodeError{code: model.ExitFail}
-	}
-	return nil
+	return e.writeText(render.FormatStatus(res, e.colorProfile(cmd)))
 }
 
-func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, opts retrieve.StatusOptions, every time.Duration) error {
+func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, opts health.StatusOptions, every time.Duration) error {
 	store, cfg, _, err := openBrain(cmd)
 	if err != nil {
 		return err
@@ -561,7 +546,7 @@ func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, op
 	reason, tuiErr := tui.Run(ctx, tui.Options{
 		Title:              "bf status · " + brainName,
 		WatchMode:          false,
-		Source:             tui.NewStatusSource(func() (*fsx.Store, *config.Config, bool, error) { return openBrain(cmd) }),
+		Source:             tui.NewStatusSource(func() (*fsx.Store, *config.Config, bool, error) { return openBrain(cmd) }, opts),
 		RefreshInterval:    every,
 		InitialStateFilter: stateFilter,
 		InitialGroupFilter: opts.Group,
@@ -585,7 +570,7 @@ func (e *runtimeEnv) runStatusWatchTUI(ctx context.Context, cmd *cli.Command, op
 	return nil
 }
 
-func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, opts retrieve.StatusOptions, every time.Duration) error {
+func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, opts health.StatusOptions, every time.Duration) error {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -596,7 +581,7 @@ func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, o
 		o := opts
 		o.InsideBrain = ins
 		o.Now = time.Now().UTC()
-		res, serr := retrieve.Status(ctx, s, c, o)
+		res, serr := health.Status(ctx, s, c, o)
 		_ = s.Close()
 		if serr != nil {
 			return serr
@@ -619,47 +604,5 @@ func (e *runtimeEnv) pollStatusReadOnly(ctx context.Context, cmd *cli.Command, o
 			return mapSignalOrOutcome(ctx, watchOutcome{})
 		case <-ticker.C:
 		}
-	}
-}
-
-func (e *runtimeEnv) cmdView() *cli.Command {
-	return &cli.Command{
-		Name:     "view",
-		Category: "Retrieval",
-		Usage:    "Materialize standalone scrubbed read-only view exports",
-		Commands: []*cli.Command{
-			{
-				Name:      "export",
-				Usage:     "Export VIEW into DEST as a scrubbed standalone brain",
-				ArgsUsage: "VIEW DEST",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "force", Usage: "rebuild even if fingerprint matches"},
-					&cli.BoolFlag{Name: "dry-run", Usage: "count exportable notes and sources without writing"},
-				},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.Args().Len() != 2 {
-						return model.NewUsageError("bf view export requires VIEW and DEST arguments")
-					}
-					store, cfg, _, err := openBrain(cmd)
-					if err != nil {
-						return err
-					}
-					defer func() { _ = store.Close() }()
-					res, err := records.ExportView(ctx, store, cfg, e.version, records.ExportViewOptions{
-						ViewName: cmd.Args().Get(0),
-						Dest:     cmd.Args().Get(1),
-						Force:    cmd.Bool("force"),
-						DryRun:   cmd.Bool("dry-run"),
-					})
-					if err != nil {
-						return err
-					}
-					if cmd.Bool("json") {
-						return e.writeJSON(res)
-					}
-					return e.writeText(render.FormatExportView(res))
-				},
-			},
-		},
 	}
 }

@@ -15,8 +15,8 @@ import (
 	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const (
@@ -67,7 +67,7 @@ type CompiledNote struct {
 
 // NoteRole classifies an authored note path ("flat", "bundle", or "").
 func NoteRole(rel string) string {
-	if !IsAllowedNotePath(rel) || !strings.HasSuffix(rel, ".md") {
+	if !model.IsAllowedNotePath(rel) || !strings.HasSuffix(rel, ".md") {
 		return ""
 	}
 	parts := strings.Split(rel, "/")
@@ -82,7 +82,7 @@ func AuthoredNotes(store *fsx.Store) ([]string, error) {
 	var notes []string
 	count := 0
 	for _, dir := range model.DefaultNoteDirs {
-		if err := scanNoteDir(store, dir, 0, false, &notes, &count); err != nil {
+		if err := scanNoteDir(store, dir, 0, &notes, &count); err != nil {
 			return nil, err
 		}
 	}
@@ -90,7 +90,7 @@ func AuthoredNotes(store *fsx.Store) ([]string, error) {
 	return notes, nil
 }
 
-func scanNoteDir(store *fsx.Store, rel string, depth int, insideBundle bool, notes *[]string, count *int) error {
+func scanNoteDir(store *fsx.Store, rel string, depth int, notes *[]string, count *int) error {
 	if depth > maxNoteDepth {
 		return model.NewRuntimeError("note_depth", "note directory exceeds depth limit 64: "+rel, nil)
 	}
@@ -101,15 +101,15 @@ func scanNoteDir(store *fsx.Store, rel string, depth int, insideBundle bool, not
 	if entries == nil {
 		return nil
 	}
-	hasIndex, flatSlugs, err := classifyNoteEntries(entries, depth, insideBundle, count)
+	hasIndex, flatSlugs, err := classifyNoteEntries(entries, depth, count)
 	if err != nil {
 		return err
 	}
-	if hasIndex && !insideBundle {
+	if hasIndex {
 		return appendBundleIndex(store, rel, notes)
 	}
 	for _, e := range entries {
-		if err := visitNoteEntry(store, rel, e, depth, insideBundle, flatSlugs, notes, count); err != nil {
+		if err := visitNoteEntry(store, rel, e, depth, flatSlugs, notes, count); err != nil {
 			return err
 		}
 	}
@@ -127,7 +127,7 @@ func readDirEntries(store *fsx.Store, rel string) ([]os.DirEntry, error) {
 	return entries, nil
 }
 
-func classifyNoteEntries(entries []os.DirEntry, depth int, insideBundle bool, count *int) (hasIndex bool, flatSlugs map[string]bool, err error) {
+func classifyNoteEntries(entries []os.DirEntry, depth int, count *int) (hasIndex bool, flatSlugs map[string]bool, err error) {
 	flatSlugs = map[string]bool{}
 	for _, e := range entries {
 		name := e.Name()
@@ -138,7 +138,7 @@ func classifyNoteEntries(entries []os.DirEntry, depth int, insideBundle bool, co
 		if *count > model.MaxFiles {
 			return false, nil, model.NewRuntimeError("too_many_files", "note scan exceeds 100,000 entries", nil)
 		}
-		if name == "index.md" && depth >= 1 && !insideBundle {
+		if name == "index.md" && depth >= 1 {
 			hasIndex = true
 		}
 		if strings.HasSuffix(name, ".md") && e.Type().IsRegular() {
@@ -165,7 +165,7 @@ func appendBundleIndex(store *fsx.Store, rel string, notes *[]string) error {
 	return nil
 }
 
-func visitNoteEntry(store *fsx.Store, dir string, e os.DirEntry, depth int, insideBundle bool, flatSlugs map[string]bool, notes *[]string, count *int) error {
+func visitNoteEntry(store *fsx.Store, dir string, e os.DirEntry, depth int, flatSlugs map[string]bool, notes *[]string, count *int) error {
 	name := e.Name()
 	if strings.HasPrefix(name, ".") {
 		return nil
@@ -187,9 +187,9 @@ func visitNoteEntry(store *fsx.Store, dir string, e os.DirEntry, depth int, insi
 				return model.NewRuntimeError("note_collision", fmt.Sprintf("collision between %s.md and %s/index.md", child, child), nil)
 			}
 		}
-		return scanNoteDir(store, child, depth+1, insideBundle, notes, count)
+		return scanNoteDir(store, child, depth+1, notes, count)
 	}
-	if !info.Mode().IsRegular() || !strings.HasSuffix(name, ".md") || insideBundle {
+	if !info.Mode().IsRegular() || !strings.HasSuffix(name, ".md") {
 		return nil
 	}
 	*notes = append(*notes, child)

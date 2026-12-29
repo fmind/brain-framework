@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 // TabID identifies the active cockpit tab.
@@ -85,9 +85,18 @@ type LoopItem struct {
 	Trigger             string
 	Error               string
 	Detail              string
-	LastRun             map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
+	LastRun             *state.RunSummary
 	LastRunSummary      string
 	SearchBlob          string
+}
+
+type eventPrettyDoc struct {
+	Seq    int            `json:"seq"`
+	ID     string         `json:"id"`
+	Time   string         `json:"time"`
+	Kind   string         `json:"kind"`
+	Source string         `json:"source"`
+	Data   map[string]any `json:"data"` //allow:dynamic-map displays redacted event JSON payload
 }
 
 // EventItem is the pre-sanitized, redacted display model for one event bus entry.
@@ -99,7 +108,7 @@ type EventItem struct {
 	Kind       string
 	Source     string
 	Preview    string
-	prettyObj  map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
+	prettyObj  eventPrettyDoc
 	SearchBlob string
 }
 
@@ -123,7 +132,7 @@ type LogItem struct {
 	HasDur     bool
 	Message    string
 	Preview    string
-	prettyObj  map[string]any //allow:dynamic-map displays opaque loop last_run and log JSON objects
+	prettyObj  state.LogEntry
 	SearchBlob string
 }
 
@@ -190,9 +199,9 @@ type CockpitSnapshot struct {
 // BuildSnapshot normalizes, redacts, and terminal-sanitizes status, events, logs,
 // and optional live supervisor telemetry into a CockpitSnapshot.
 func BuildSnapshot(
-	st retrieve.StatusResult,
+	st health.StatusResult,
 	evs state.ListEventsResult,
-	logsRes retrieve.LogsResult,
+	logsRes state.LogsResult,
 	watchSnap *runtime.WatchSnapshot,
 	now time.Time,
 ) CockpitSnapshot {
@@ -279,7 +288,7 @@ type loopSummary struct {
 	attnCount    int
 }
 
-func normalizeLoops(rows []retrieve.LoopStatusRow, redactor *model.Redactor, now time.Time) loopSummary {
+func normalizeLoops(rows []health.LoopStatusRow, redactor *model.Redactor, now time.Time) loopSummary {
 	out := loopSummary{items: make([]LoopItem, 0, len(rows))}
 	groupSet := map[string]bool{}
 	for _, r := range rows {
@@ -322,7 +331,7 @@ func normalizeLoops(rows []retrieve.LoopStatusRow, redactor *model.Redactor, now
 	return out
 }
 
-func buildLoopItem(r retrieve.LoopStatusRow, redactor *model.Redactor, now time.Time) LoopItem {
+func buildLoopItem(r health.LoopStatusRow, redactor *model.Redactor, now time.Time) LoopItem {
 	rawStatus := r.Status
 	if rawStatus == "" {
 		rawStatus = "idle"
@@ -349,7 +358,7 @@ func buildLoopItem(r retrieve.LoopStatusRow, redactor *model.Redactor, now time.
 		trigger = mode
 	}
 	errMsg := safeLine(redactor, r.Error)
-	safeLastRun := redactMap(r.LastRun, redactor)
+	safeLastRun := redactRunSummary(r.LastRun, redactor)
 	lrSummary := formatLastRunSummary(safeLastRun)
 	detail := formatLoopDetail(r, rawStatus, primary, errMsg, desc, lrSummary, now)
 	reasons := make([]string, len(r.Reasons))
@@ -396,7 +405,7 @@ func buildLoopItem(r retrieve.LoopStatusRow, redactor *model.Redactor, now time.
 	}
 }
 
-func primaryReason(r retrieve.LoopStatusRow, rawStatus string) string {
+func primaryReason(r health.LoopStatusRow, rawStatus string) string {
 	if !r.Enabled || rawStatus == "paused" {
 		return ""
 	}
@@ -404,10 +413,7 @@ func primaryReason(r retrieve.LoopStatusRow, rawStatus string) string {
 	for _, rsn := range r.Reasons {
 		set[rsn] = true
 	}
-	if set["failed"] || rawStatus == "failed" || (rawStatus != "deferred" && r.ConsecutiveFailures > 0) {
-		return "failed"
-	}
-	for _, rsn := range retrieve.ReasonOrder[1:] {
+	for _, rsn := range health.ReasonOrder {
 		if set[rsn] {
 			return rsn
 		}
@@ -439,6 +445,10 @@ func loopStateAndSeverity(enabled bool, rawStatus, primary string) (dispState, s
 		return "missed", "warn"
 	case "degraded":
 		return "degraded", "warn"
+	case "shrinking":
+		return "shrinking", "warn"
+	case "empty_snapshot":
+		return "empty-snap", "warn"
 	case "overdue":
 		return "overdue", "warn"
 	}
@@ -455,7 +465,7 @@ func loopStateAndSeverity(enabled bool, rawStatus, primary string) (dispState, s
 }
 
 func formatLoopDetail(
-	r retrieve.LoopStatusRow,
+	r health.LoopStatusRow,
 	rawStatus, primary, errMsg, desc, lrSummary string,
 	now time.Time,
 ) string {
@@ -496,10 +506,17 @@ func formatLoopDetail(
 	case "events_missed":
 		return fmt.Sprintf("missed %d compacted event(s)", r.EventsMissed)
 	case "degraded":
-		if n := intFromAny(r.LastRun["incomplete_missed"]); n > 0 {
-			return fmt.Sprintf("degraded (%d incomplete)", n)
+		if r.LastRun != nil && r.LastRun.IncompleteMissed != nil && *r.LastRun.IncompleteMissed > 0 {
+			return fmt.Sprintf("degraded (%d incomplete)", *r.LastRun.IncompleteMissed)
 		}
 		return "degraded run"
+	case "shrinking":
+		if lrSummary != "" {
+			return "shrinking snapshot (" + lrSummary + ")"
+		}
+		return "shrinking snapshot"
+	case "empty_snapshot":
+		return "empty snapshot (0 records)"
 	case "overdue":
 		if rawStatus == "deferred" && errMsg != "" {
 			return "deferred overdue: " + errMsg
@@ -533,13 +550,13 @@ func normalizeEvents(raw []state.Event, redactor *model.Redactor) (items []Event
 				preview = render.SanitizeLine(string(b))
 			}
 		}
-		prettyObj := map[string]any{ //allow:dynamic-map displays opaque loop last_run and log JSON objects
-			"seq":    ev.Seq,
-			"id":     render.SanitizeLine(ev.ID),
-			"time":   ts,
-			"kind":   kind,
-			"source": source,
-			"data":   safeData,
+		prettyObj := eventPrettyDoc{
+			Seq:    ev.Seq,
+			ID:     render.SanitizeLine(ev.ID),
+			Time:   ts,
+			Kind:   kind,
+			Source: source,
+			Data:   safeData,
 		}
 		key := strconv.Itoa(ev.Seq)
 		if ev.Seq == 0 {

@@ -36,9 +36,9 @@ Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of
 ## Layout
 
 - **`cmd/bf/` and `cmd/bf-bench/`**: Static CLI entrypoint and synthetic scale benchmark command.
-- **`internal/`**: Core Go packages (`model`, `fsx`, `cronexpr`, `config`, `markdown`, `index`, `records`, `retrieve`, `state`, `schedule`, `runtime`, `render`, `tui`, `cli`).
+- **`internal/`**: Core Go packages (`model`, `fsx`, `yaml12`, `cronexpr`, `config`, `markdown`, `index`, `records`, `retrieve`, `eval`, `health`, `state`, `schedule`, `runtime`, `render`, `tui`, `cli`).
 - **`claim_*_test.go` and `claims/`**: Root black-box `go-claims` acceptance specs using synthetic fixtures and committed spec artifacts.
-- **`docs/` and `skills/`**: User guides, JSON Schemas (`docs/{bf,record,eval}.schema.json` pinned for `version: 26`), and the self-contained `/bf` skill (`skills/bf/SKILL.md`).
+- **`docs/` and `skills/`**: User guides, JSON Schemas (`docs/{bf,record,eval}.schema.json` pinned for `version: 27`), and the self-contained `/bf` skill (`skills/bf/SKILL.md`).
 - **`plugin.json` and `examples/brain/`**: Agent Plugins 1.0 manifest and single runnable offline example brain.
 - **`.agents/skills/`**: Repo-local maintainer workflows (`release`).
 - **Shared policies**: Contribution, conduct, and security defaults inherit from `fmind/.github`.

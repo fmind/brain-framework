@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 var blockedEnvExact = map[string]bool{

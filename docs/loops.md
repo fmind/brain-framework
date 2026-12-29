@@ -1,6 +1,6 @@
 # Loops
 
-Declare plain executable programs as **loops** in `bf.yaml` (`version: 26`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop host-env allowlists and zero built-in LLMs or language assumptions.
+Declare plain executable programs as **loops** in `bf.yaml` (`version: 27`) to keep tool feeds fresh and run continuous, always-on agents. Every loop communicates over standard UNIX streams with per-loop host-env allowlists and zero built-in LLMs or language assumptions.
 
 ## 1. Write your first sensor {#ingest-sensor-records}
 
@@ -31,8 +31,8 @@ print(json.dumps({"level": "info", "message": "collected", "count": 1}), file=sy
 Declare the sensor in `bf.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v44.0.0/docs/bf.schema.json
-version: 26
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/bf.schema.json
+version: 27
 name: my-brain
 groups:
   collector:
@@ -57,14 +57,14 @@ bf status
 
 > **Standard UNIX streams**: Matched events arrive on `stdin`, JSONL records (`ingest:`) or events (`emit:`) go to `stdout`, and bounded `stderr` output is redacted and saved to `logs/<loop>.jsonl`.
 
-- **Ingestion modes (`ingest:`)**: `upsert` preserves existing line order with atomic replacement and incremental cache sync; `snapshot` replaces the source set (guarded by `--allow-removal`, `.forgotten`, and optional `allow_empty`, `rolling`, and `max_drop_ratio` settings). Object form `ingest: {mode, schema, search, allow_empty, rolling, max_drop_ratio}` binds a shared schema, tunes snapshot guards, or sets `search: exclude`. For `bf ingest`-only memory sources without a loop, declare them under top-level `sources:` (`{description?, schema?, search?}`).
+- **Ingestion modes (`ingest:`)**: `upsert` preserves existing line order with atomic replacement and incremental cache sync. `snapshot` replaces the source set (guarded by `--allow-removal`, `.forgotten`, and optional `allow_empty`, `rolling`, and `max_drop_ratio` settings). Object form `ingest: {mode, schema, search, allow_empty, rolling, max_drop_ratio}` binds a shared schema, tunes snapshot guards, or sets `search: exclude`. For `bf ingest`-only memory sources without a loop, declare them under top-level `sources:` (`{description?, schema?, search?}`).
 - **Time windows (`window:`)**: `bf` passes `BF_START` and `BF_END` on every cycle. `window.backfill` (default `1d`) sets the first-run lookback, and `window.overlap` (default `0s`) rewinds later runs slightly to catch late-arriving edits.
 
 A complete runnable offline brain lives in [examples/brain/](../examples/brain/README.md).
 
 ## 2. Choose how loops trigger
 
-Every loop runs in either `mode: cycle` (default; manual, scheduled, or event-triggered) or `mode: daemon` (long-running listener supervised continuously by `bf watch`).
+Every loop runs in either `mode: cycle` (default, manual, scheduled, or event-triggered) or `mode: daemon` (long-running listener supervised continuously by `bf watch`).
 
 | Trigger in `when:` (cycle loops)                           | Behavior                                                                  |
 | :--------------------------------------------------------- | :------------------------------------------------------------------------ |
@@ -125,10 +125,10 @@ loops:
 
 ## 4. Coordinate pools, groups, and exit codes
 
-- **Groups (`groups.<name>:`)**: Define reusable loop defaults (`extends`, `run`, `debounce`, `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `network`, `home`) inherited by loops declaring `group: <name>`. Per-loop values override; cycle loops opt out of group `ingest:` with `ingest: false`. Loops can append extra literal arguments to resolved `run:` with `args:`. Daemons inherit `run`, `view`, `env`, `env_from`, and `home` only.
-- **Explicit executables only**: Every loop requires an explicit `run:` (either on the loop or its group). `bf` never scans folders by name, never checks file extensions, and never inspects shebangs. `bf check --only loops` verifies POSIX executable readiness (`PATH` lookup or non-symlink owner-executable file not writable by group/others).
-- **Network grace & wake settle**: Mark loops or groups `network: true` and configure top-level `watch: {wake_settle}` so `bf watch` holds network loops while offline using its built-in TCP dial probe and resumes automatically on reconnect.
-- **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (`BF_SCHEDULE`); event triggers accept optional `cooldown:`. Exit `10` marks a cycle run `skipped` (advancing cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off exponentially without incrementing failures, setting `failed`, or dead-lettering events).
+- **Groups (`groups.<name>:`)**: Define reusable loop defaults (`extends`, `run`, `debounce`, `pool`, `timeout`, `active_hours`, `ingest`, `window`, `view`, `env`, `env_from`, `require_network`, `home`) inherited by loops declaring `group: <name>`. Per-loop values override, and cycle loops opt out of group `ingest:` with `ingest: false`. Loops can append extra literal arguments to resolved `run:` with `args:`. Daemons inherit `run`, `view`, `env`, `env_from`, and `home` only.
+- **Explicit executables only**: Every loop requires an explicit `run:` (either on the loop or its group). `bf` never scans folders by name, never checks file extensions, and never inspects shebangs. Both `bf check --only loops` and runtime execution (`bf run` and `bf watch` daemons) verify POSIX executable readiness (`PATH` lookup or non-symlink owner-executable file not writable by group/others).
+- **Network grace & wake settle**: Mark loops or groups `require_network: true` and configure top-level `watch: {wake_settle}` so `bf watch` holds network loops while offline using its built-in TCP dial probe and resumes automatically on reconnect.
+- **Named schedules, cooldowns & exit codes `10`/`75`**: Schedule triggers accept optional `name:` (`BF_SCHEDULE`). Event triggers accept optional `cooldown:`. Exit `10` marks a cycle run `skipped` (advancing cursors/schedules without updating `last_change`, ingesting stdout, or emitting `loop.failed`). Exit `75` (`EX_TEMPFAIL`) marks a cycle or daemon `deferred` (backing off exponentially without incrementing failures, setting `failed`, or dead-lettering events).
 - **Concurrency pools**: Map `concurrency:` to integer worker caps (`1..32`, e.g. `{default: 4, agents: 2}`) and assign loops with `pool:`. Event triggers always dispatch ahead of schedules (including under `bf run --due`).
 - **Per-loop private state**: Loops receive `BF_STATE` pointing to `.bf/state/<loop>/` (and `home/` when `home: isolated`) to store checkpoints or helper files directly.
 

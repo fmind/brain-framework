@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
@@ -36,7 +36,7 @@ func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, stderrTail, exitCode, err := runSubprocess(ctx, dir, []string{scriptPath}, os.Environ(), nil, 150*time.Millisecond, store, "hang", "r1", nil)
+	_, stderrTail, exitCode, err := runSubprocess(ctx, dir, scriptPath, []string{scriptPath}, os.Environ(), nil, 150*time.Millisecond, store, "hang", "r1", nil)
 	if err == nil {
 		t.Fatalf("expected timeout error from runSubprocess (exit=%d stderr=%q)", exitCode, stderrTail)
 	}

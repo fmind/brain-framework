@@ -14,16 +14,20 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read plugin.json: %v", err)
 	}
-	var doc map[string]any
+	var doc struct {
+		Schema  string `json:"$schema"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("decode plugin.json: %v", err)
 	}
-	ver, _ := doc["version"].(string)
-	if doc["name"] != "brain-framework" || ver != "44.0.0" {
+	ver := doc.Version
+	if doc.Name != "brain-framework" || ver != "45.0.0" {
 		t.Fatalf("unexpected plugin identity: %+v", doc)
 	}
-	if schema, _ := doc["$schema"].(string); !strings.Contains(schema, "agent-plugins.org") {
-		t.Fatalf("unexpected plugin $schema: %q", schema)
+	if !strings.Contains(doc.Schema, "agent-plugins.org") {
+		t.Fatalf("unexpected plugin $schema: %q", doc.Schema)
 	}
 
 	skillRaw, err := os.ReadFile("skills/bf/SKILL.md")

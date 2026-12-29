@@ -1,4 +1,4 @@
-package retrieve_test
+package eval_test
 
 import (
 	"os"
@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/eval"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -24,7 +24,7 @@ func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 26
+	write("bf.yaml", `version: 27
 name: evalbrain
 timezone: UTC
 sources:
@@ -36,8 +36,9 @@ views:
   pub:
     notes: [concepts/pub.md]
     sources: [inbox]
-    exclude_attrs:
-      scope: private
+    export:
+      exclude_attrs:
+        scope: private
 `, 0o600)
 	write("concepts/pub.md", "---\ntype: concept\nstatus: stable\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Security\n\n## Decision {#dec}\n\nAlpha launch policy confirmed.\n\n## Hidden {: scope=private}\n\nSecretOnlyToken.\n", 0o644)
 	write("concepts/priv.md", "---\nscope: private\n---\n\n# Private Note\n\nDoNotExport.\n", 0o644)
@@ -76,7 +77,7 @@ func TestEvalPassingCasesAndMRR(t *testing.T) {
     max_rank: 1
   - name: read-section
     engine: read
-    query: concepts/pub.md#dec
+    target: concepts/pub.md#dec
     expect_kind: section
     expect_anchor: dec
     expect_refs: [concepts/pub.md]
@@ -92,19 +93,19 @@ func TestEvalPassingCasesAndMRR(t *testing.T) {
     query: Urgent alpha
     expect_refs: [inbox:m1]
     expect_sources: [inbox]
-  - name: expect-error-live-exclude-attrs
+  - name: expect-error-live-export-view
     engine: query
     view: pub
     query: alpha
-    expect_error: exclude_attrs
+    expect_error: views.pub.export
   - name: skip-absent-source
     engine: query
-    scope: absent
+    scopes: [absent]
     query: anything
     min_count: 1
   - name: skip-absent-read
     engine: read
-    query: absent:x1
+    target: absent:x1
     expect_refs: [absent:x1]
   - name: zero-hit-query
     engine: query
@@ -115,9 +116,9 @@ func TestEvalPassingCasesAndMRR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
+	res, err := eval.Run(t.Context(), store, cfg, eval.Options{
 		AllowMissingMemories: true,
-		Version:              "42.0.0",
+		Version:              "45.0.0",
 	})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)
@@ -143,13 +144,13 @@ func TestEvalFailuresAndMRRCountsMissedLexical(t *testing.T) {
     max_rank: 1
   - name: unexpected-success-when-error-expected
     engine: read
-    query: concepts/pub.md
+    target: concepts/pub.md
     expect_error: not found
 `
 	if _, err := fsx.WriteAtomic(store.Root(), "evals/cases.yaml", []byte(casesYAML), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	res, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{Version: "42.0.0"})
+	res, err := eval.Run(t.Context(), store, cfg, eval.Options{Version: "45.0.0"})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)
 	}
@@ -170,18 +171,21 @@ func TestLoadEvalCasesValidationErrors(t *testing.T) {
 		{"unknown_case_key", "cases:\n  - name: a\n    engine: query\n    bogus: 1\n"},
 		{"duplicate_name", "cases:\n  - name: a\n    engine: query\n  - name: a\n    engine: query\n"},
 		{"bad_engine", "cases:\n  - name: a\n    engine: grep\n"},
-		{"read_empty_query", "cases:\n  - name: a\n    engine: read\n    query: \"\"\n"},
+		{"read_empty_target", "cases:\n  - name: a\n    engine: read\n    target: \"\"\n"},
+		{"read_legacy_query_key", "cases:\n  - name: a\n    engine: read\n    query: concepts/pub.md\n"},
+		{"query_target_forbidden", "cases:\n  - name: a\n    engine: query\n    target: concepts/pub.md\n"},
+		{"legacy_scope_key", "cases:\n  - name: a\n    engine: query\n    scope: inbox\n"},
 		{"both_view_and_export", "cases:\n  - name: a\n    engine: query\n    view: pub\n    export_view: pub\n"},
 	}
 	for _, tc := range bad {
 		if _, err := fsx.WriteAtomic(store.Root(), "evals/bad.yaml", []byte(tc.body), 0o644, false); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := retrieve.LoadEvalCases(store, "evals/bad.yaml"); err == nil {
+		if _, err := eval.LoadCases(store, "evals/bad.yaml"); err == nil {
 			t.Errorf("%s: expected validation error, got nil", tc.name)
 		}
 	}
-	if _, err := retrieve.LoadEvalCases(store, "../outside.yaml"); err == nil || !strings.Contains(err.Error(), "invalid eval file path") {
+	if _, err := eval.LoadCases(store, "../outside.yaml"); err == nil || !strings.Contains(err.Error(), "invalid eval file path") {
 		t.Errorf("expected path escape error, got %v", err)
 	}
 }
@@ -189,7 +193,7 @@ func TestLoadEvalCasesValidationErrors(t *testing.T) {
 func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	t.Parallel()
 	store, cfg := setupEvalBrain(t)
-	if _, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{UpdateBaseline: true}); err == nil || !strings.Contains(err.Error(), "--baseline") {
+	if _, err := eval.Run(t.Context(), store, cfg, eval.Options{UpdateBaseline: true}); err == nil || !strings.Contains(err.Error(), "--baseline") {
 		t.Fatalf("expected --update-baseline without --baseline error, got %v", err)
 	}
 
@@ -201,15 +205,15 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
     max_rank: 2
   - name: read-sec
     engine: read
-    query: concepts/pub.md#dec
+    target: concepts/pub.md#dec
     expect_refs: [concepts/pub.md]
 `
 	if _, err := fsx.WriteAtomic(store.Root(), "evals/cases.yaml", []byte(casesV1), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
 	baseRel := ".bf/state/eval-baseline.json"
-	res1, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
-		Version:        "42.0.0",
+	res1, err := eval.Run(t.Context(), store, cfg, eval.Options{
+		Version:        "45.0.0",
 		BaselinePath:   baseRel,
 		UpdateBaseline: true,
 	})
@@ -228,8 +232,8 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	if _, err := fsx.WriteAtomic(store.Root(), "evals/cases.yaml", []byte(casesFail), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	resFail, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
-		Version:        "42.0.0",
+	resFail, err := eval.Run(t.Context(), store, cfg, eval.Options{
+		Version:        "45.0.0",
 		BaselinePath:   baseRel,
 		UpdateBaseline: true,
 	})
@@ -260,10 +264,8 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	if err := os.WriteFile(absBase, []byte(fakeBase), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Inject a higher-ranked note match for hit-alpha? Instead test fake baseline rank=0 vs cur rank=1,
-	// or set fake baseline rank=1 and check equal clean update succeeds.
-	resClean, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
-		Version:        "42.0.0",
+	resClean, err := eval.Run(t.Context(), store, cfg, eval.Options{
+		Version:        "45.0.0",
 		BaselinePath:   absBase,
 		UpdateBaseline: true,
 	})
@@ -271,7 +273,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 		t.Fatalf("expected clean ratchet update on abs baseline: %+v err=%v", resClean, err)
 	}
 
-	// Test rank drop explicitly via baseline claiming rank=0? No, ranks are >=1: add a competing note to demote hit-alpha to rank #2.
+	// Test rank drop explicitly by adding a competing note to demote hit-alpha to rank #2.
 	if err := os.WriteFile(absBase, []byte(`{"ok":true,"mrr":1.0,"cases":[{"name":"hit-alpha","engine":"query","ok":true,"scored":true,"rank":{"concepts/pub.md":1}},{"name":"removed-case","engine":"query","ok":true,"scored":true,"rank":{"concepts/pub.md":1}}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -279,11 +281,11 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	if _, err := fsx.WriteAtomic(store.Root(), "concepts/aaa-alpha.md", []byte(competing), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := records.BuildNotes(t.Context(), store, cfg, "42.0.0", false, nil); err != nil {
+	if _, err := records.BuildNotes(t.Context(), store, cfg, "45.0.0", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	resDrop, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
-		Version:        "42.0.0",
+	resDrop, err := eval.Run(t.Context(), store, cfg, eval.Options{
+		Version:        "45.0.0",
 		BaselinePath:   absBase,
 		UpdateBaseline: true,
 	})
@@ -296,7 +298,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	if err := os.Symlink(absBase, symBase); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{BaselinePath: symBase}); err == nil {
+	if _, err := eval.Run(t.Context(), store, cfg, eval.Options{BaselinePath: symBase}); err == nil {
 		t.Fatal("expected symlink baseline rejection")
 	}
 
@@ -311,8 +313,8 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 `), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	resMissing, err := retrieve.Eval(t.Context(), store, cfg, retrieve.EvalOptions{
-		Version:      "42.0.0",
+	resMissing, err := eval.Run(t.Context(), store, cfg, eval.Options{
+		Version:      "45.0.0",
 		BaselinePath: missingBase,
 	})
 	if err != nil || resMissing.OK || resMissing.Baseline == nil || resMissing.Baseline.Exists {

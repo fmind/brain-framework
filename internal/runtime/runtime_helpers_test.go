@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/runtime"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRuntimeEmitOversizedStderrEnvAndRunSelectors(t *testing.T) {
 	if err := os.WriteFile(emitter, []byte(emitterSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: rtx
 timezone: UTC
 groups:
@@ -80,7 +80,7 @@ loops:
 		Events:  []state.Event{{Seq: 1, Kind: "seed", Source: "cli", Data: map[string]any{"added_refs": []any{"concepts/welcome.md"}}}},
 		Version: "41.0.0",
 	})
-	if !res.OK || res.Summary["emitted"] != 1 {
+	if !res.OK || res.Summary == nil || res.Summary.Emitted == nil || *res.Summary.Emitted != 1 {
 		t.Fatalf("emit loop: %+v", res)
 	}
 	_, _ = state.UpdateLoopState(store, "ev", nil, func(st *state.LoopState) { st.Status = "failed"; st.ConsecutiveFailures = 1 })
@@ -154,7 +154,7 @@ func TestRuntimeEnvFromScopeIsolatedHomePlaceholdersAndNumericWhere(t *testing.T
 	if err := os.WriteFile(script, []byte(scriptSrc), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: rtsec
 timezone: UTC
 loops:
@@ -221,13 +221,13 @@ loops:
 	if !res.OK {
 		t.Fatalf("ExecuteLoop failed: %+v", res)
 	}
-	if res.Summary["arg1"] != store.RootPath() || res.Summary["arg2"] != "sec" {
+	if res.Summary == nil || res.Summary.Extra["arg1"] != store.RootPath() || res.Summary.Extra["arg2"] != "sec" {
 		t.Fatalf("placeholder expansion mismatch: %+v", res.Summary)
 	}
-	if res.Summary["bf_events"] != "" {
+	if res.Summary.Extra["bf_events"] != "" {
 		t.Fatalf("BF_EVENTS must not be set: %+v", res.Summary)
 	}
-	if stdinVal, _ := res.Summary["stdin"].(string); !strings.Contains(stdinVal, `"ev.test"`) {
+	if stdinVal, _ := res.Summary.Extra["stdin"].(string); !strings.Contains(stdinVal, `"ev.test"`) {
 		t.Fatalf("event JSONL not piped on stdin: %+v", res.Summary)
 	}
 

@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -50,17 +50,17 @@ type ExecOptions struct {
 
 // ExecResult reports the outcome of one loop run.
 type ExecResult struct {
-	OK         bool           `json:"ok"`
-	Loop       string         `json:"loop"`
-	RunID      string         `json:"run_id,omitempty"`
-	Status     string         `json:"status"` // "ok", "skipped", "deferred", "failed", "busy", "stopped", "dry_run"
-	ExitCode   int            `json:"exit_code"`
-	DurationMs int            `json:"duration_ms"`
-	Summary    map[string]any `json:"summary,omitempty"` //allow:dynamic-map handles opaque loop summary and event data maps
-	Error      string         `json:"error,omitempty"`
-	Skipped    bool           `json:"skipped,omitzero"`
-	Deferred   bool           `json:"deferred,omitzero"`
-	DeadLetter bool           `json:"dead_lettered,omitzero"`
+	OK         bool              `json:"ok"`
+	Loop       string            `json:"loop"`
+	RunID      string            `json:"run_id,omitempty"`
+	Status     string            `json:"status"` // "ok", "skipped", "deferred", "failed", "busy", "stopped", "dry_run"
+	ExitCode   int               `json:"exit_code"`
+	DurationMs int               `json:"duration_ms"`
+	Summary    *state.RunSummary `json:"summary,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Skipped    bool              `json:"skipped,omitzero"`
+	Deferred   bool              `json:"deferred,omitzero"`
+	DeadLetter bool              `json:"dead_lettered,omitzero"`
 }
 
 func encodeEventsJSONL(events []state.Event) []byte {
@@ -117,14 +117,15 @@ func ExecuteLoop(ctx context.Context, store *fsx.Store, cfg *config.Config, loop
 	}
 	defer func() { _ = lk.Release() }()
 
-	argv, err := config.ResolveLoopArgv(store, loop)
+	argv, err := config.ResolveLoopArgv(loop)
 	if err != nil {
-		return recordExecFailure(store, cfg, loop, opts, "", 0, 1, err.Error(), nil)
+		return recordExecFailure(store, loop, opts, "", 0, 1, err.Error(), nil)
 	}
-	argv, err = ResolveExecutableArgv(argv)
+	execPath, argv0, err := config.ResolveValidatedExecutable(store, argv[0])
 	if err != nil {
-		return recordExecFailure(store, cfg, loop, opts, "", 0, 1, err.Error(), nil)
+		return recordExecFailure(store, loop, opts, "", 0, 1, err.Error(), nil)
 	}
+	argv[0] = argv0
 
 	runID := newRunID(loop.Name)
 	curSt, _ := state.LoadLoopState(store, loop.Name, 0, true)
@@ -133,7 +134,7 @@ func ExecuteLoop(ctx context.Context, store *fsx.Store, cfg *config.Config, loop
 	argv = append(argv, opts.ExtraArgs...)
 	env, secrets, err := BuildLoopEnv(store, cfg, loop, runID, opts.Trigger, startISO, endISO, opts.Schedule, opts.Events)
 	if err != nil {
-		return recordExecFailure(store, cfg, loop, opts, runID, 0, 1, err.Error(), nil)
+		return recordExecFailure(store, loop, opts, runID, 0, 1, err.Error(), nil)
 	}
 	if curSt != nil && curSt.PendingEventsMissed > 0 {
 		env = append(env, fmt.Sprintf("BF_EVENTS_MISSED=%d", curSt.PendingEventsMissed))
@@ -143,17 +144,17 @@ func ExecuteLoop(ctx context.Context, store *fsx.Store, cfg *config.Config, loop
 	markRunning(store, loop.Name, opts.OnStatus)
 	started := time.Now()
 	stdinBytes := encodeEventsJSONL(opts.Events)
-	stdout, stderrTail, exitCode, runErr := runSubprocess(ctx, store.RootPath(), argv, env, stdinBytes, loop.Timeout, store, loop.Name, runID, secrets)
+	stdout, stderrTail, exitCode, runErr := runSubprocess(ctx, store.RootPath(), execPath, argv, env, stdinBytes, loop.Timeout, store, loop.Name, runID, secrets)
 	durMs := int(time.Since(started).Milliseconds())
 
 	if ctx.Err() != nil {
 		return recordExecStopped(store, loop, opts, runID, durMs, exitCode, secrets)
 	}
 	if exitCode == model.ExitSkipped {
-		return recordExecOutcome(store, cfg, loop, opts, runID, durMs, exitCode, "skipped", nil, "", secrets)
+		return recordExecOutcome(store, cfg, loop, opts, runID, durMs, exitCode, "skipped", state.RunSummary{}, "", secrets)
 	}
 	if exitCode == model.ExitDeferred {
-		return recordExecOutcome(store, cfg, loop, opts, runID, durMs, exitCode, "deferred", nil, stderrTail, secrets)
+		return recordExecOutcome(store, cfg, loop, opts, runID, durMs, exitCode, "deferred", state.RunSummary{}, stderrTail, secrets)
 	}
 	if runErr != nil || exitCode != 0 {
 		msg := stderrTail
@@ -163,11 +164,11 @@ func ExecuteLoop(ctx context.Context, store *fsx.Store, cfg *config.Config, loop
 		if msg == "" {
 			msg = fmt.Sprintf("exit code %d", exitCode)
 		}
-		return recordExecFailure(store, cfg, loop, opts, runID, durMs, exitCode, msg, secrets)
+		return recordExecFailure(store, loop, opts, runID, durMs, exitCode, msg, secrets)
 	}
 	summary, procErr := processLoopStdout(ctx, store, cfg, loop, opts, stdout, secrets)
 	if procErr != nil {
-		return recordExecFailure(store, cfg, loop, opts, runID, durMs, 1, procErr.Error(), secrets)
+		return recordExecFailure(store, loop, opts, runID, durMs, 1, procErr.Error(), secrets)
 	}
 	return recordExecOutcome(store, cfg, loop, opts, runID, durMs, 0, "ok", summary, "", secrets)
 }
@@ -190,14 +191,14 @@ func recordExecStopped(store *fsx.Store, loop config.LoopSpec, opts ExecOptions,
 		st.LastEnd = nowISO
 		st.DurationMs = durMs
 	})
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
-		"time":        nowISO,
-		"severity":    "INFO",
-		"message":     "loop.stopped",
-		"run":         runID,
-		"trigger":     opts.Trigger,
-		"exit_code":   exitCode,
-		"duration_ms": durMs,
+	_ = state.AppendLoopRecord(store, loop.Name, state.LogEntry{
+		Time:       nowISO,
+		Severity:   "INFO",
+		Message:    "loop.stopped",
+		Run:        runID,
+		Trigger:    opts.Trigger,
+		ExitCode:   new(exitCode),
+		DurationMs: new(durMs),
 	}, secrets)
 	if opts.OnStatus != nil {
 		opts.OnStatus(loop.Name, "stopped")
@@ -220,10 +221,10 @@ func processLoopStdout(
 	opts ExecOptions,
 	stdout []byte,
 	secrets []string,
-) (map[string]any, error) { //allow:dynamic-map handles opaque loop summary and event data maps
+) (state.RunSummary, error) {
 	trimmed := bytes.TrimSpace(stdout)
 	if len(trimmed) == 0 && (loop.Ingest == nil || loop.Ingest.Mode != "snapshot") {
-		return map[string]any{"ok": true}, nil //allow:dynamic-map handles opaque loop summary and event data maps
+		return state.RunSummary{OK: new(true)}, nil
 	}
 	if loop.Ingest != nil {
 		bus := opts.Bus
@@ -235,26 +236,26 @@ func processLoopStdout(
 			Mode:       loop.Ingest.Mode,
 			SchemaName: loop.Ingest.Schema,
 			BuildSig:   records.BuildSignature(store, cfg, opts.Version),
-			EmitEvent: func(kind, source string, data map[string]any) error { //allow:dynamic-map handles opaque loop summary and event data maps
+			EmitEvent: func(kind, source string, data map[string]any) error { //allow:dynamic-map records event callback carries schema-less event payloads
 				_, _, eerr := bus.EmitBatch(source, []state.EventEntry{{Kind: kind, Data: data}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 				return eerr
 			},
 		})
 		if err != nil {
-			return nil, err
+			return state.RunSummary{}, err
 		}
-		sum := map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
-			"ok":        true,
-			"mode":      loop.Ingest.Mode,
-			"added":     res.Added,
-			"updated":   res.Updated,
-			"removed":   res.Removed,
-			"unchanged": res.Unchanged,
-			"records":   res.Total,
+		sum := state.RunSummary{
+			OK:        new(true),
+			Mode:      loop.Ingest.Mode,
+			Added:     new(res.Added),
+			Updated:   new(res.Updated),
+			Removed:   new(res.Removed),
+			Unchanged: new(res.Unchanged),
+			Records:   new(res.Total),
 		}
 		if res.Incomplete {
-			sum["incomplete"] = true
-			sum["incomplete_missed"] = res.Missed
+			sum.Incomplete = true
+			sum.IncompleteMissed = new(res.Missed)
 		}
 		return sum, nil
 	}
@@ -265,16 +266,16 @@ func processLoopStdout(
 		}
 		n, err := bus.EmitOutputEvents(loop.Name, loop.Emit, trimmed, secrets)
 		if err != nil {
-			return nil, err
+			return state.RunSummary{}, err
 		}
-		return map[string]any{"ok": true, "emitted": n}, nil //allow:dynamic-map handles opaque loop summary and event data maps
+		return state.RunSummary{OK: new(true), Emitted: new(n)}, nil
 	}
 	if trimmed[0] == '{' && !bytes.Contains(trimmed, []byte{'\n'}) {
-		if obj, err := model.DecodeJSONObjectStrict(trimmed, loop.Name, false); err == nil {
-			return state.CompactSummary(obj, secrets), nil
+		if sum, err := state.ParseRunSummary(trimmed, loop.Name, secrets); err == nil {
+			return sum, nil
 		}
 	}
-	return map[string]any{"ok": true}, nil //allow:dynamic-map handles opaque loop summary and event data maps
+	return state.RunSummary{OK: new(true)}, nil
 }
 
 func recordExecOutcome(
@@ -285,7 +286,7 @@ func recordExecOutcome(
 	runID string,
 	durMs, exitCode int,
 	status string,
-	summary map[string]any, //allow:dynamic-map handles opaque loop summary and event data maps
+	summary state.RunSummary,
 	errMsg string,
 	secrets []string,
 ) ExecResult {
@@ -323,12 +324,12 @@ func recordExecOutcome(
 			st.ConsecutiveFailures = 0
 			st.PendingEventsMissed = 0
 			st.LastSuccess = nowISO
-			if len(summary) > 0 {
+			if !summary.IsZero() {
 				st.LastRun = summary
-				if inc, _ := summary["incomplete"].(bool); inc {
+				if summary.Incomplete {
 					st.IncompleteRuns++
 				}
-				if hasCorpusChange(summary) {
+				if summary.HasCorpusChange() {
 					st.LastChange = nowISO
 				}
 			}
@@ -343,15 +344,20 @@ func recordExecOutcome(
 		logMsg = "loop.deferred"
 		sev = "WARN"
 	}
-	_ = state.AppendLoopRecord(store, loop.Name, map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
-		"time":        nowISO,
-		"severity":    sev,
-		"message":     logMsg,
-		"run":         runID,
-		"trigger":     opts.Trigger,
-		"exit_code":   exitCode,
-		"duration_ms": durMs,
-		"summary":     summary,
+	var sumPtr *state.RunSummary
+	if !summary.IsZero() {
+		sumCopy := summary
+		sumPtr = &sumCopy
+	}
+	_ = state.AppendLoopRecord(store, loop.Name, state.LogEntry{
+		Time:       nowISO,
+		Severity:   sev,
+		Message:    logMsg,
+		Run:        runID,
+		Trigger:    opts.Trigger,
+		ExitCode:   new(exitCode),
+		DurationMs: new(durMs),
+		Summary:    sumPtr,
 	}, secrets)
 	if opts.OnStatus != nil {
 		opts.OnStatus(loop.Name, status)
@@ -363,7 +369,7 @@ func recordExecOutcome(
 		}
 		_, _, _ = bus.EmitBatch(loop.Name, []state.EventEntry{{
 			Kind: "loop.succeeded",
-			Data: map[string]any{"loop": loop.Name, "run": runID, "duration_ms": durMs}, //allow:dynamic-map handles opaque loop summary and event data maps
+			Data: map[string]any{"loop": loop.Name, "run": runID, "duration_ms": durMs}, //allow:dynamic-map event envelope carries schema-less event data
 		}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 	}
 	return ExecResult{
@@ -373,7 +379,7 @@ func recordExecOutcome(
 		Status:     status,
 		ExitCode:   exitCode,
 		DurationMs: durMs,
-		Summary:    summary,
+		Summary:    sumPtr,
 		Skipped:    status == "skipped",
 		Deferred:   status == "deferred",
 	}
@@ -381,7 +387,6 @@ func recordExecOutcome(
 
 func recordExecFailure(
 	store *fsx.Store,
-	_ *config.Config,
 	loop config.LoopSpec,
 	opts ExecOptions,
 	runID string,
@@ -413,15 +418,15 @@ func recordExecFailure(
 			deadLettered = recordEventFailure(st, opts.Events, nowISO)
 		}
 	})
-	logEntry := map[string]any{ //allow:dynamic-map handles opaque loop summary and event data maps
-		"time":        nowISO,
-		"severity":    "ERROR",
-		"message":     "loop.failed",
-		"run":         runID,
-		"trigger":     opts.Trigger,
-		"exit_code":   exitCode,
-		"duration_ms": durMs,
-		"error":       safeErr,
+	logEntry := state.LogEntry{
+		Time:       nowISO,
+		Severity:   "ERROR",
+		Message:    "loop.failed",
+		Run:        runID,
+		Trigger:    opts.Trigger,
+		ExitCode:   new(exitCode),
+		DurationMs: new(durMs),
+		Error:      safeErr,
 	}
 	if deadLettered {
 		n := min(len(opts.Events), maxDeadLetterLogSeqs)
@@ -429,12 +434,10 @@ func recordExecFailure(
 		for i := range n {
 			seqs[i] = opts.Events[i].Seq
 		}
-		logEntry["dead_lettered"] = true
-		logEntry["dead_letter_count"] = len(opts.Events)
-		logEntry["event_seqs"] = seqs
-		if len(opts.Events) > maxDeadLetterLogSeqs {
-			logEntry["event_seqs_truncated"] = true
-		}
+		logEntry.DeadLettered = true
+		logEntry.DeadLetterCount = new(len(opts.Events))
+		logEntry.EventSeqs = seqs
+		logEntry.EventSeqsTruncated = len(opts.Events) > maxDeadLetterLogSeqs
 	}
 	_ = state.AppendLoopRecord(store, loop.Name, logEntry, secrets)
 	if opts.OnStatus != nil {
@@ -446,7 +449,7 @@ func recordExecFailure(
 	}
 	_, _, _ = bus.EmitBatch(loop.Name, []state.EventEntry{{ //nolint:dogsled // best-effort notification event
 		Kind: "loop.failed",
-		Data: map[string]any{"loop": loop.Name, "run": runID, "exit_code": exitCode, "error": safeErr}, //allow:dynamic-map handles opaque loop summary and event data maps
+		Data: map[string]any{"loop": loop.Name, "run": runID, "exit_code": exitCode, "error": safeErr}, //allow:dynamic-map event envelope carries schema-less event data
 	}}, state.EmitOptions{Dedupe: false, Secrets: secrets})
 	return ExecResult{
 		OK:         false,
@@ -506,37 +509,13 @@ func recordScheduleOutcome(st *state.LoopState, sc config.ScheduleTrigger, nowIS
 	if st.ScheduleLast == nil {
 		st.ScheduleLast = map[string]string{}
 	}
-	key := schedule.ScheduleKey(sc)
-	st.ScheduleLast[key] = nowISO
-	if legacy := schedule.LegacyScheduleKey(sc); legacy != "" && legacy != key {
-		delete(st.ScheduleLast, legacy)
-	}
+	st.ScheduleLast[schedule.ScheduleKey(sc)] = nowISO
 	st.LastScheduled = nowISO
-}
-
-func hasCorpusChange(summary map[string]any) bool { //allow:dynamic-map handles opaque loop summary and event data maps
-	for _, k := range []string{"added", "updated", "removed", "emitted"} {
-		switch v := summary[k].(type) {
-		case int:
-			if v > 0 {
-				return true
-			}
-		case int64:
-			if v > 0 {
-				return true
-			}
-		case float64:
-			if v > 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func runSubprocess(
 	parentCtx context.Context,
-	dir string,
+	dir, execPath string,
 	argv, env []string,
 	stdinBytes []byte,
 	timeout time.Duration,
@@ -550,7 +529,10 @@ func runSubprocess(
 		ctx, cancel = context.WithTimeout(parentCtx, timeout)
 		defer cancel()
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
+	cmd := exec.Command(execPath, argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
+	if len(argv) > 0 && argv[0] != "" {
+		cmd.Args[0] = argv[0]
+	}
 	cmd.Dir = dir
 	cmd.Env = env
 	if len(stdinBytes) > 0 {

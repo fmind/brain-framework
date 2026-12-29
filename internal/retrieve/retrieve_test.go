@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/records"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -22,7 +23,7 @@ func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
 	if _, err := records.InitBrain(ctx, dir, "testbrain", "Retrieve tests.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 26
+	bfYAML := `version: 27
 name: testbrain
 timezone: UTC
 sources:
@@ -38,8 +39,9 @@ views:
   shared:
     notes: [concepts/pub.md, concepts/priv.md]
     sources: [inbox]
-    exclude_attrs:
-      scope: private
+    export:
+      exclude_attrs:
+        scope: private
 loops:
   sync:
     enabled: true
@@ -201,21 +203,21 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 	}
 
 	// Check passes clean brain.
-	chk, err := retrieve.Check(ctx, store, cfg, retrieve.CheckOptions{})
+	chk, err := health.Check(ctx, store, cfg, health.CheckOptions{})
 	if err != nil || !chk.OK {
 		t.Fatalf("check failed: %+v err=%v", chk, err)
 	}
 
 	// Logs exclude exit 10 and 75 from --errors.
-	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "loop.skipped", "exit_code": 10, "severity": "INFO"}, nil)
-	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "loop.deferred", "exit_code": 75, "severity": "WARN"}, nil)
-	_ = state.AppendLoopRecord(store, "sync", map[string]any{"message": "loop.failed", "exit_code": 1, "severity": "ERROR", "error": "boom"}, nil)
-	lg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", ErrorsOnly: true})
-	if err != nil || lg.Total == nil || *lg.Total != 1 || lg.Items[0]["error"] != "boom" {
+	_ = state.AppendLoopRecord(store, "sync", state.LogEntry{Message: "loop.skipped", ExitCode: new(10), Severity: "INFO"}, nil)
+	_ = state.AppendLoopRecord(store, "sync", state.LogEntry{Message: "loop.deferred", ExitCode: new(75), Severity: "WARN"}, nil)
+	_ = state.AppendLoopRecord(store, "sync", state.LogEntry{Message: "loop.failed", ExitCode: new(1), Severity: "ERROR", Error: "boom"}, nil)
+	lg, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Loop: "sync", ErrorsOnly: true})
+	if err != nil || lg.Total == nil || *lg.Total != 1 || lg.Items[0].Error != "boom" {
 		t.Fatalf("logs --errors: %+v err=%v", lg, err)
 	}
 	// Truncated logs omit total; untruncated empty logs keep "total":0.
-	truncLg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", Limit: 2})
+	truncLg, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Loop: "sync", Limit: 2})
 	if err != nil || !truncLg.Truncated || truncLg.Total != nil || truncLg.Count != 2 {
 		t.Fatalf("truncated ReadLogs: %+v err=%v", truncLg, err)
 	}
@@ -223,7 +225,7 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 	if err != nil || strings.Contains(string(truncLgRaw), `"total"`) {
 		t.Fatalf("truncated ReadLogs JSON must omit total: %s err=%v", truncLgRaw, err)
 	}
-	emptyLg, err := retrieve.ReadLogs(store, cfg, retrieve.LogsOptions{Loop: "sync", RunID: "missing-run", Limit: 2})
+	emptyLg, err := state.ReadLogs(store, cfg.Name, state.LogsOptions{Loop: "sync", RunID: "missing-run", Limit: 2})
 	if err != nil || emptyLg.Truncated || emptyLg.Total == nil || *emptyLg.Total != 0 {
 		t.Fatalf("empty ReadLogs: %+v err=%v", emptyLg, err)
 	}
@@ -233,7 +235,7 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 	}
 
 	// Status reports corpus counts and loop row including ingest_mode.
-	st, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true, Check: true})
+	st, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
 	if err != nil || !st.OK || st.Records != 2 || len(st.Loops) != 1 {
 		t.Fatalf("status: %+v err=%v", st, err)
 	}
@@ -241,7 +243,7 @@ func TestReadReviewCheckStatusAndLogs(t *testing.T) {
 		t.Fatalf("expected ingest_mode=upsert on sync loop, got %q", st.Loops[0].IngestMode)
 	}
 	cfg.Loops["plain"] = config.LoopSpec{Name: "plain", Mode: "cycle", Enabled: true, Run: []string{"/bin/true"}}
-	st2, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{Loops: true})
+	st2, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
 	if err != nil {
 		t.Fatalf("status with plain loop: %v", err)
 	}
@@ -322,7 +324,7 @@ func TestViewScopingReviewStatusAndExportMemoryFiltering(t *testing.T) {
 	if _, _, err := bus.EmitBatch("sync", []state.EventEntry{{Kind: "sync.done", Data: map[string]any{"id": "ev1"}}}, state.EmitOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := retrieve.Status(ctx, store, cfg, retrieve.StatusOptions{View: &pubView})
+	st, err := health.Status(ctx, store, cfg, health.StatusOptions{View: &pubView})
 	if err != nil || st.EventsSeq != 0 || st.FirstSeq != 0 {
 		t.Fatalf("status --view leaked event seq: %+v err=%v", st, err)
 	}

@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 // RunOptions configures bf run.
@@ -227,7 +227,7 @@ func matchRunTarget(store *fsx.Store, cfg *config.Config, name string, opts RunO
 		return runTarget{}, false
 	}
 	if opts.Due {
-		if lp.HasEvents() && schedule.BackoffRemaining(st.LastEventEnd, st.EventFailures, schedule.BackoffCap(lp), now) == 0 {
+		if lp.HasEvents() && schedule.EventBackoffRemaining(lp, st, now) == 0 {
 			if matched := matchDueEvents(store, lp, st, allEvs, firstSeq, now, cfg.Location, opts.DryRun); len(matched) > 0 {
 				return runTarget{loop: lp, events: matched}, true
 			}

@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // ParsedBatch holds validated incoming records and optional incomplete metadata.
@@ -55,8 +55,8 @@ func ParseBatch(data []byte) (ParsedBatch, error) {
 
 func parseObjectOrJSONL(trimmed []byte) (ParsedBatch, error) {
 	b, ok, singleErr := parseSingleObjectOrEnvelope(trimmed)
-	if ok && singleErr == nil {
-		return b, nil
+	if ok {
+		return b, singleErr
 	}
 	if !bytes.Contains(trimmed, []byte{'\n'}) {
 		return ParsedBatch{}, singleErr

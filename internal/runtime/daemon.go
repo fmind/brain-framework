@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -218,21 +218,25 @@ func (s *DaemonSupervisor) runOnce(ctx context.Context, cfg *config.Config, lp c
 		return false, 1, "", nil, err
 	}
 	defer func() { _ = lk.Release() }()
-	argv, err := config.ResolveLoopArgv(s.store, lp)
+	argv, err := config.ResolveLoopArgv(lp)
 	if err != nil {
 		return false, 1, "", nil, err
 	}
-	argv, err = ResolveExecutableArgv(argv)
+	execPath, argv0, err := config.ResolveValidatedExecutable(s.store, argv[0])
 	if err != nil {
 		return false, 1, "", nil, err
 	}
+	argv[0] = argv0
 	argv = expandArgvPlaceholders(argv, s.store.RootPath(), lp.Name, s.store.Abs(state.LoopDirRel(lp.Name)), "", "")
 	runID := newRunID(lp.Name)
 	env, secrets, err := BuildLoopEnv(s.store, cfg, lp, runID, "daemon", "", "", nil, nil)
 	if err != nil {
 		return false, 1, "", nil, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
+	cmd := exec.Command(execPath, argv[1:]...) //nolint:gosec,noctx // operator-configured argv; waitCmdAndPipes handles graceful SIGTERM->SIGKILL on process group
+	if len(argv) > 0 && argv[0] != "" {
+		cmd.Args[0] = argv[0]
+	}
 	cmd.Dir = s.store.RootPath()
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -293,20 +297,20 @@ func drainDaemonStdout(r io.Reader, store *fsx.Store, bus *state.EventBus, loopN
 			dropping = true
 		}
 		if dropping {
-			_ = state.AppendLoopRecord(store, loopName, map[string]any{ //allow:dynamic-map appends structured loop JSONL record via AppendLoopRecord
-				"time":     model.NowUTC(time.Time{}),
-				"severity": "WARN",
-				"message":  "emit.oversized",
-				"run":      runID,
+			_ = state.AppendLoopRecord(store, loopName, state.LogEntry{
+				Time:     model.NowUTC(time.Time{}),
+				Severity: "WARN",
+				Message:  "emit.oversized",
+				Run:      runID,
 			}, secrets)
 		} else if len(line) > 0 && emitKind != "" {
 			if _, eerr := bus.EmitOutputEvents(loopName, emitKind, line, secrets); eerr != nil {
-				_ = state.AppendLoopRecord(store, loopName, map[string]any{ //allow:dynamic-map appends structured loop JSONL record via AppendLoopRecord
-					"time":     model.NowUTC(time.Time{}),
-					"severity": "WARN",
-					"message":  "emit.failed",
-					"run":      runID,
-					"error":    model.NewRedactor(secrets).Redact(eerr.Error()),
+				_ = state.AppendLoopRecord(store, loopName, state.LogEntry{
+					Time:     model.NowUTC(time.Time{}),
+					Severity: "WARN",
+					Message:  "emit.failed",
+					Run:      runID,
+					Error:    model.NewRedactor(secrets).Redact(eerr.Error()),
 				}, secrets)
 			}
 		}
@@ -328,13 +332,13 @@ func daemonSpecHash(store *fsx.Store, lp config.LoopSpec) string {
 	h := sha256.New()
 	raw, _ := model.EncodeJSON(lp)
 	_, _ = h.Write(raw)
-	argv, err := config.ResolveLoopArgv(store, lp)
+	argv, err := config.ResolveLoopArgv(lp)
 	if err != nil {
 		return hex.EncodeToString(h.Sum(nil))
 	}
 	root := store.RootPath()
 	for _, arg := range argv {
-		if strings.Contains(arg, "{{") {
+		if strings.Contains(arg, "{{") || strings.Contains(arg, "..") {
 			continue
 		}
 		cand := arg
@@ -342,11 +346,12 @@ func daemonSpecHash(store *fsx.Store, lp config.LoopSpec) string {
 			cand = filepath.Join(root, cand)
 		}
 		rel, rerr := filepath.Rel(root, cand)
-		if rerr != nil || strings.HasPrefix(rel, "..") {
+		if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
 			continue
 		}
-		if f, info, oerr := fsx.OpenRegularAbsNoFollow(cand, false); oerr == nil {
-			_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00", rel, info.ModTime().UTC().Format(time.RFC3339Nano), info.Size())
+		relSlash := filepath.ToSlash(rel)
+		if f, info, oerr := fsx.OpenRegularNoFollow(store.Root(), relSlash, false); oerr == nil {
+			_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00", relSlash, info.ModTime().UTC().Format(time.RFC3339Nano), info.Size())
 			if info.Size() <= 1<<20 {
 				_, _ = io.Copy(h, io.LimitReader(f, 1<<20))
 			}

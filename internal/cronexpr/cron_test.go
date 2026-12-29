@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/cronexpr"
+	"github.com/fmind/brain-framework/v45/internal/cronexpr"
 )
 
 func TestCronParseAndValidation(t *testing.T) {
@@ -157,5 +157,35 @@ func TestCronNextMatchDSTAndLeapYear(t *testing.T) {
 	wantPrevCh := time.Date(2026, 9, 26, 13, 55, 0, 0, time.UTC) // 2026-09-27 02:40 CHAST (UTC+12:45)
 	if !ok || !prevCh.Equal(wantPrevCh) {
 		t.Fatalf("Chatham PrevMatch = %s ok=%v, want %s", prevCh, ok, wantPrevCh)
+	}
+
+	// Half-hour spring-forward DST (Australia/Lord_Howe skips 02:00..02:29 on 2026-10-04).
+	lordHowe, err := time.LoadLocation("Australia/Lord_Howe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eLH, err := cronexpr.Parse("15,45 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeLH := time.Date(2026, 10, 4, 1, 50, 0, 0, lordHowe).UTC()
+	nextLH, ok := eLH.NextMatch(beforeLH, lordHowe)
+	wantLH := time.Date(2026, 10, 4, 2, 45, 0, 0, lordHowe).UTC()
+	if !ok || !nextLH.Equal(wantLH) {
+		t.Fatalf("Lord_Howe NextMatch = %s ok=%v, want %s", nextLH, ok, wantLH)
+	}
+
+	// Half-hour fall-back DST (Australia/Lord_Howe shifts 02:00+11:00 -> 01:30+10:30 at 2026-04-04T15:00:00Z).
+	afterFall := time.Date(2026, 4, 4, 15, 5, 0, 0, time.UTC) // 01:35+10:30
+	wantFall := time.Date(2026, 4, 4, 14, 55, 0, 0, time.UTC) // 01:55+11:00
+	for _, spec := range []string{"15,20,45,55 1 * * *", "15,45,55 1 * * *"} {
+		expr, err := cronexpr.Parse(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev, ok := expr.PrevMatch(afterFall, lordHowe)
+		if !ok || !prev.Equal(wantFall) {
+			t.Fatalf("Lord_Howe fall-back PrevMatch(%q) = %s ok=%v, want %s", spec, prev, ok, wantFall)
+		}
 	}
 }

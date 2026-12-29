@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // QueryClause represents one parsed FTS search clause.
@@ -90,11 +90,6 @@ type ReviewLink struct {
 	Anchor  string
 	Section string
 	Rel     string
-}
-
-// ReviewGraph holds all records, aliases, links, and tasks for bf review.
-type ReviewGraph struct {
-	Nodes map[string]*ReviewNode
 }
 
 // Reader wraps a strictly read-only SQLite cache connection with per-bucket freshness checks.

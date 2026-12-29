@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/cronexpr"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/cronexpr"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -189,17 +189,6 @@ func ScheduleKey(sc config.ScheduleTrigger) string {
 	return sc.Raw
 }
 
-// LegacyScheduleKey returns the pre-v41 schedule_last persistence key for migration cleanup.
-func LegacyScheduleKey(sc config.ScheduleTrigger) string {
-	if sc.Every > 0 {
-		return "every:" + strconv.FormatInt(int64(sc.Every/time.Second), 10)
-	}
-	if sc.Cron != "" {
-		return "cron:" + sc.Cron
-	}
-	return ""
-}
-
 func cronForTrigger(sc config.ScheduleTrigger) (*cronexpr.Expr, error) {
 	if sc.Parsed != nil {
 		return sc.Parsed, nil
@@ -319,11 +308,6 @@ func scheduleLastISO(sc config.ScheduleTrigger, st *state.LoopState) string {
 	if st.ScheduleLast != nil {
 		if v := st.ScheduleLast[ScheduleKey(sc)]; v != "" {
 			return v
-		}
-		if legacy := LegacyScheduleKey(sc); legacy != "" {
-			if v := st.ScheduleLast[legacy]; v != "" {
-				return v
-			}
 		}
 	}
 	if len(st.ScheduleLast) == 0 {

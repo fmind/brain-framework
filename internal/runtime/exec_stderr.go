@@ -5,9 +5,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 const (
@@ -66,17 +66,19 @@ func (d *stderrDrainer) flushLine(raw []byte, truncated bool) {
 		return
 	}
 	txt := string(bytes.ToValidUTF8(raw, []byte("?")))
-	if truncated {
-		keep := max(d.red.MaxSecretLen(), minSecretMargin)
-		txt = d.red.RedactTruncatedPrefix(txt, keep)
-		raw = []byte(txt)
-	}
+	// Run PEM state machine on the unredacted line before truncating the trailing secret margin,
+	// so BEGIN headers inside the line cannot be masked or dropped before toggling inPEM.
 	switch d.pem.FilterLine(txt, len(raw), truncated) {
 	case model.PemDrop:
 		return
 	case model.PemRedact:
 		d.enqueueLine([]byte("[REDACTED]"))
 	default:
+		if truncated {
+			keep := max(d.red.MaxSecretLen(), minSecretMargin)
+			txt = d.red.RedactTruncatedPrefix(txt, keep)
+			raw = []byte(txt)
+		}
 		d.enqueueLine(raw)
 	}
 }

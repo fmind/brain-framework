@@ -2,14 +2,15 @@ package records
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 // InitResult summarizes bf init output.
@@ -91,7 +92,7 @@ cases:
     max_rank: 1
 `
 
-// InitBrain scaffolds a new version 26 brain directory with starter folders,
+// InitBrain scaffolds a new version 27 brain directory with starter folders,
 // schemas, welcome note, starter eval cases, and initial cache build.
 func InitBrain(ctx context.Context, rawPath, name, description, version string) (InitResult, error) {
 	exp, err := config.ExpandHome(rawPath)
@@ -144,7 +145,7 @@ func InitBrain(ctx context.Context, rawPath, name, description, version string) 
 func ensureEmptyDir(abs string) error {
 	info, err := os.Lstat(abs)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return os.MkdirAll(abs, fsx.DirModeDefault) //nolint:gosec // user-requested brain directory honors standard visibility
 		}
 		return err

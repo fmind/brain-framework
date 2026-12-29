@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/cronexpr"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/cronexpr"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const maxLoopArgv = 64
@@ -107,7 +107,7 @@ func applyLoopCommon(ls *LoopSpec, wl *wireLoop, grp GroupSpec, hasGrp bool, lab
 	if err != nil {
 		return err
 	}
-	ls.EnvFrom = dedupeStrings(append(ls.EnvFrom, loopFrom...))
+	ls.EnvFrom = model.DedupeStrings(append(ls.EnvFrom, loopFrom...))
 	return nil
 }
 
@@ -123,8 +123,8 @@ func applyLoopCycle(ls *LoopSpec, wl *wireLoop, grp GroupSpec, hasGrp bool, labe
 		}
 		ls.Timeout = d
 	}
-	if wl.Network != nil {
-		ls.Network = *wl.Network
+	if wl.RequireNetwork != nil {
+		ls.RequireNetwork = *wl.RequireNetwork
 	}
 	if wl.ActiveHours != "" {
 		ls.ActiveHours = wl.ActiveHours
@@ -184,8 +184,8 @@ func applyGroupCycleDefaults(ls *LoopSpec, grp GroupSpec, hasGrp bool) {
 	if grp.HasOverlap {
 		ls.Window.Overlap = grp.Window.Overlap
 	}
-	if grp.Network != nil {
-		ls.Network = *grp.Network
+	if grp.RequireNetwork != nil {
+		ls.RequireNetwork = *grp.RequireNetwork
 	}
 }
 
@@ -589,7 +589,7 @@ func convertEnvFrom(in []string, label string) ([]string, error) {
 			return nil, err
 		}
 	}
-	return dedupeStrings(in), nil
+	return model.DedupeStrings(in), nil
 }
 
 func decodeDurationValue(raw jsontext.Value, label string, allowZero bool) (time.Duration, error) {
@@ -636,20 +636,4 @@ func validateSourceName(name, label string) error {
 
 func isJSONEmpty(raw jsontext.Value) bool {
 	return len(raw) == 0 || string(raw) == "null"
-}
-
-func dedupeStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
 }

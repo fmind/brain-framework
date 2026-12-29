@@ -1,5 +1,5 @@
-// Package retrieve implements strictly read-only retrieval, review, verification,
-// status, and logs inspection.
+// Package retrieve implements strictly read-only search (query), note and
+// record reading (read), and staleness/task review (review).
 package retrieve
 
 import (
@@ -11,12 +11,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 const defaultQueryLimit = 20
@@ -78,11 +78,31 @@ type QueryResult struct {
 	Items         []QueryItem `json:"items"`
 }
 
-func rejectLiveExcludeAttrs(view *config.ViewSpec) error {
-	if view != nil && view.RequiresExport() {
-		return model.NewUsageError(fmt.Sprintf("view %q declares exclude_attrs or source_filters and cannot be queried live; run bf view export", view.Name))
+// Session caches read-only index freshness and corpus metadata across a batch
+// of Query and ReadOne calls (used by internal/eval).
+type Session struct {
+	store *fsx.Store
+	cfg   *config.Config
+	meta  *sharedQueryMeta
+}
+
+// NewSession constructs a read-only Session initialized with rdr.
+func NewSession(store *fsx.Store, cfg *config.Config, rdr *index.Reader) *Session {
+	return &Session{
+		store: store,
+		cfg:   cfg,
+		meta:  newSharedQueryMeta(store, cfg, rdr),
 	}
-	return nil
+}
+
+// Query executes QueryOptions using s's cached corpus metadata and rdr.
+func (s *Session) Query(ctx context.Context, rdr *index.Reader, opts QueryOptions) (QueryResult, error) {
+	return queryWithShared(ctx, s.store, s.cfg, opts, &sharedQueryContext{rdr: rdr, meta: s.meta})
+}
+
+// ReadOne reads target using rdr without reopening SQLite.
+func (s *Session) ReadOne(ctx context.Context, rdr *index.Reader, opts ReadOptions, target string) (ReadEnvelope, error) {
+	return readOneWithReader(ctx, s.store, s.cfg, opts, target, rdr)
 }
 
 type sharedQueryMeta struct {
@@ -99,10 +119,11 @@ type sharedQueryContext struct {
 func newSharedQueryMeta(store *fsx.Store, cfg *config.Config, rdr *index.Reader) *sharedQueryMeta {
 	fresh, _ := rdr.IsFresh(cfg.SearchExcl, nil)
 	unbuilt, _ := records.UnbuiltNoteRefs(store)
+	knownMem, _ := records.KnownMemorySources(store, cfg, nil)
 	return &sharedQueryMeta{
 		allFresh:        fresh,
 		unbuiltNotes:    unbuilt,
-		knownMemSources: knownMemorySources(store, cfg, nil),
+		knownMemSources: knownMem,
 	}
 }
 
@@ -124,7 +145,7 @@ func Query(ctx context.Context, store *fsx.Store, cfg *config.Config, opts Query
 }
 
 func queryWithShared(ctx context.Context, store *fsx.Store, cfg *config.Config, opts QueryOptions, shared *sharedQueryContext) (QueryResult, error) {
-	if err := rejectLiveExcludeAttrs(opts.View); err != nil {
+	if err := config.CheckLiveView(opts.View); err != nil {
 		return QueryResult{}, err
 	}
 	if err := validateQueryOpts(&opts); err != nil {
@@ -206,10 +227,7 @@ func filterUnbuiltForPlan(unbuilt []string, plan scopePlan, view *config.ViewSpe
 	if memoryOnly || len(unbuilt) == 0 {
 		return nil
 	}
-	if view != nil {
-		return filterUnbuiltForView(unbuilt, view)
-	}
-	return unbuilt
+	return config.FilterViewNotes(view, unbuilt)
 }
 
 func queryUnbuiltNotes(store *fsx.Store, plan scopePlan, view *config.ViewSpec) []string {
@@ -218,10 +236,7 @@ func queryUnbuiltNotes(store *fsx.Store, plan scopePlan, view *config.ViewSpec) 
 		return nil
 	}
 	unbuilt, _ := records.UnbuiltNoteRefs(store)
-	if view != nil {
-		return filterUnbuiltForView(unbuilt, view)
-	}
-	return unbuilt
+	return config.FilterViewNotes(view, unbuilt)
 }
 
 func finalizeEmptyQuery(res *QueryResult, canFTS bool, cfg *config.Config, opts QueryOptions, plan scopePlan) {
@@ -357,32 +372,6 @@ type scopePlan struct {
 	emptyView            bool
 }
 
-func knownMemorySources(store *fsx.Store, cfg *config.Config, view *config.ViewSpec) map[string]bool {
-	out := map[string]bool{}
-	if view != nil {
-		for _, s := range view.Sources {
-			out[s] = true
-		}
-		return out
-	}
-	for s := range cfg.Sources {
-		out[s] = true
-	}
-	for name, lp := range cfg.Loops {
-		if lp.Ingest != nil {
-			out[name] = true
-		}
-	}
-	if buckets, err := index.DiscoverBuckets(store, cfg.SearchExcl); err == nil {
-		for _, b := range buckets {
-			if b.Source != "_notes" {
-				out[b.Source] = true
-			}
-		}
-	}
-	return out
-}
-
 func resolveScopePlanWithMem(store *fsx.Store, cfg *config.Config, opts QueryOptions, cachedMem map[string]bool) (scopePlan, error) {
 	plan := scopePlan{
 		kind:           opts.Kind,
@@ -393,7 +382,7 @@ func resolveScopePlanWithMem(store *fsx.Store, cfg *config.Config, opts QueryOpt
 	if opts.View == nil && cachedMem != nil {
 		memSet = cachedMem
 	} else {
-		memSet = knownMemorySources(store, cfg, opts.View)
+		memSet, _ = records.KnownMemorySources(store, cfg, opts.View)
 	}
 	for _, raw := range opts.Scopes {
 		if err := addOneScope(&plan, opts.Kind, raw, memSet, opts.View); err != nil {
@@ -606,9 +595,7 @@ func expandLinkTargets(ctx context.Context, store *fsx.Store, cfg *config.Config
 			out = append(out, v)
 		}
 	}
-	for _, v := range markdown.AliasVariants(raw) {
-		add(v)
-	}
+	add(raw)
 	sibRoots := config.SiblingRelRoots(store.RootPath(), cfg)
 	if pl, err := markdown.ParseLink(raw, markdown.ParseLinkOptions{
 		RelativeBase: false, AllowRootSlash: true, AllowBrainRootUnprefix: true, SiblingRoots: sibRoots,
@@ -777,16 +764,6 @@ func buildFTSQueryItems(store *fsx.Store, hits []index.SearchHit, clauses []inde
 		items = append(items, item)
 	}
 	return items
-}
-
-func filterUnbuiltForView(unbuilt []string, view *config.ViewSpec) []string {
-	var out []string
-	for _, ref := range unbuilt {
-		if view.AllowsNote(ref) {
-			out = append(out, ref)
-		}
-	}
-	return out
 }
 
 func filterItemsForView(items []QueryItem, view *config.ViewSpec) []QueryItem {

@@ -326,23 +326,37 @@ func stepForwardAfter(cur, boundary time.Time) time.Time {
 }
 
 func (c *Expr) nextMatchingMinute(cur, local time.Time, loc *time.Location) (time.Time, bool) {
+	_, o1 := local.Zone()
 	for m := local.Minute() + 1; m < 60; m++ {
 		if !c.mins[m] {
 			continue
 		}
 		cand := cur.Add(time.Duration(m-local.Minute()) * time.Minute)
-		return cand, c.Matches(cand.In(loc))
+		candLocal := cand.In(loc)
+		if _, o2 := candLocal.Zone(); o1 != o2 {
+			return time.Time{}, false
+		}
+		if c.Matches(candLocal) {
+			return cand, true
+		}
 	}
 	return time.Time{}, false
 }
 
 func (c *Expr) prevMatchingMinute(cur, local time.Time, loc *time.Location) (time.Time, bool) {
+	_, o1 := local.Zone()
 	for m := local.Minute() - 1; m >= 0; m-- {
 		if !c.mins[m] {
 			continue
 		}
 		cand := cur.Add(-time.Duration(local.Minute()-m) * time.Minute)
-		return cand, c.Matches(cand.In(loc))
+		candLocal := cand.In(loc)
+		if _, o2 := candLocal.Zone(); o1 != o2 {
+			return time.Time{}, false
+		}
+		if c.Matches(candLocal) {
+			return cand, true
+		}
 	}
 	return time.Time{}, false
 }

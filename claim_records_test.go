@@ -23,7 +23,7 @@ func TestClaimRecordsIngestSnapshotAndForgotten(t *testing.T) {
 		Tags:        []string{"records"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", "version: 26\nname: specbrain\ntimezone: UTC\nsources:\n  items:\n    description: Items\n", 0o600)
+		writeBrainFile(c, dir, "bf.yaml", "version: 27\nname: specbrain\ntimezone: UTC\nsources:\n  items:\n    description: Items\n", 0o600)
 
 		lines := make([]string, 0, 12)
 		for i := range 12 {

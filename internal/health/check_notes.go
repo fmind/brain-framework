@@ -1,4 +1,4 @@
-package retrieve
+package health
 
 import (
 	"bytes"
@@ -9,12 +9,12 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/index"
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/records"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/index"
+	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/records"
 )
 
 type siblingCacheEntry struct {
@@ -99,7 +99,8 @@ func activeCitationPrefixes(store *fsx.Store, cfg *config.Config, opts CheckOpti
 	if !opts.Citations && !cfg.Check.CitationsAll {
 		return out
 	}
-	for src := range knownMemorySources(store, cfg, nil) {
+	knownMem, _ := records.KnownMemorySources(store, cfg, nil)
+	for src := range knownMem {
 		out[src] = true
 	}
 	for a := range knownAliases {
@@ -169,7 +170,7 @@ func loadBuiltNoteSHAs(store *fsx.Store, authoredSet map[string]bool, issues *is
 	}
 	defer func() { _ = f.Close() }()
 	warnModeInfo(info, model.NotesFile, "0600", "note", issues)
-	_ = fsx.ScanJSONLLines(f, model.MaxFile, func(_ int64, line []byte) error {
+	if err := fsx.ScanJSONLLines(f, model.MaxFile, func(_ int64, line []byte) error {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			return nil
@@ -192,7 +193,9 @@ func loadBuiltNoteSHAs(store *fsx.Store, authoredSet map[string]bool, issues *is
 		}
 		out[hdr.Ref] = hdr.SHA256
 		return nil
-	})
+	}); err != nil {
+		issues.err("note", model.NotesFile, model.NotesFile+": "+err.Error(), "Run bf build.")
+	}
 	return out
 }
 

@@ -6,11 +6,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fmind/brain-framework/v44/internal/config"
-	"github.com/fmind/brain-framework/v44/internal/fsx"
-	"github.com/fmind/brain-framework/v44/internal/model"
-	"github.com/fmind/brain-framework/v44/internal/schedule"
-	"github.com/fmind/brain-framework/v44/internal/state"
+	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/schedule"
+	"github.com/fmind/brain-framework/v45/internal/state"
 )
 
 func initialEventCursor(store *fsx.Store, cfg *config.Config) (int, error) {
@@ -192,7 +192,7 @@ func (e *watcherEngine) dispatchOneLoop(ctx context.Context, wg *sync.WaitGroup,
 	e.mu.Unlock()
 
 	st := e.cachedLoopState(name)
-	if st.IsPaused(now) || (lp.Network && !forceRetry && !e.checkOnline(ctx, now)) {
+	if st.IsPaused(now) || (lp.RequireNetwork && !forceRetry && !e.checkOnline(ctx, now)) {
 		return
 	}
 	if e.tryLaunchPending(ctx, wg, cfg, lp, st, ps, now, forceRetry) {
@@ -521,24 +521,28 @@ func (e *watcherEngine) checkOnline(ctx context.Context, now time.Time) bool {
 	if !e.online {
 		cacheTTL = netProbeRetryDelay
 	}
-	cached := e.online
-	stale := e.lastNetProbe.IsZero() || now.Sub(e.lastNetProbe) >= cacheTTL
+	verified := !e.lastNetProbe.IsZero()
+	cached := verified && e.online
+	stale := !verified || now.Sub(e.lastNetProbe) >= cacheTTL
 	if !stale || e.probeInFlight {
 		e.mu.Unlock()
 		return cached
 	}
 	e.probeInFlight = true
+	gen := e.probeGen
 	probeFn := e.netProbe
 	e.mu.Unlock()
 
-	go func() {
+	e.probeWG.Go(func() {
 		online := probeFn(ctx)
 		e.mu.Lock()
-		e.online = online
-		e.lastNetProbe = time.Now().UTC()
+		if e.probeGen == gen {
+			e.online = online
+			e.lastNetProbe = time.Now().UTC()
+		}
 		e.probeInFlight = false
 		e.mu.Unlock()
 		e.triggerWake()
-	}()
+	})
 	return cached
 }

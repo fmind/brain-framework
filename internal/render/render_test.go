@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v44/internal/render"
-	"github.com/fmind/brain-framework/v44/internal/retrieve"
+	"github.com/fmind/brain-framework/v45/internal/health"
+	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/v45/internal/retrieve"
 )
 
 func TestResolveColorProfilePrecedence(t *testing.T) {
@@ -70,12 +71,12 @@ func TestFormatQueryAndReviewColorizeAfterSanitize(t *testing.T) {
 		t.Fatalf("expected untrusted title ANSI escaped, got %q", qout)
 	}
 
-	dout := render.FormatDoctor(retrieve.DoctorResult{
+	dout := render.FormatDoctor(health.DoctorResult{
 		OK:           false,
 		Brain:        "b",
 		ErrorCount:   1,
 		WarningCount: 1,
-		Findings: []retrieve.DoctorFinding{
+		Findings: []health.DoctorFinding{
 			{Severity: "error", Category: "loop", Ref: "job", Message: "failed", Hint: "check logs"},
 			{Severity: "warning", Category: "orphans", Message: "1 orphan"},
 		},

@@ -4,8 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/fmind/brain-framework/v44/internal/markdown"
-	"github.com/fmind/brain-framework/v44/internal/model"
+	"github.com/fmind/brain-framework/v45/internal/model"
 )
 
 const reviewQueryBatch = 400
@@ -349,9 +348,7 @@ func collectReviewIncomingTargets(notes []*ReviewNode) []string {
 			continue
 		}
 		for _, a := range n.Aliases {
-			for _, v := range markdown.AliasVariants(a) {
-				add(v)
-			}
+			add(a)
 		}
 	}
 	return targets
@@ -399,7 +396,7 @@ func reviewRecordAllowed(kind, source, ref string, view *ViewScope, viewSrcs, ex
 }
 
 func viewAllowsNotePrefix(prefixes []string, ref string) bool {
-	if !model.IsCrossBrainNotePath(ref) {
+	if !model.IsAllowedNotePath(ref) {
 		return false
 	}
 	for _, pat := range prefixes {
