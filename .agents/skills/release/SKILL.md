@@ -25,7 +25,7 @@ Never move a published tag or publish manually.
 - Confirm `version` in [plugin.json](../../../plugin.json) matches target release `X.Y.Z`.
 - Confirm `compatibility:` in [skills/bf/SKILL.md](../../../skills/bf/SKILL.md) matches major `X`.
 - Confirm `docs/bf.schema.json` matches any breaking `bf.yaml` version bump.
-- Confirm `HOMEBREW_TAP_TOKEN` exists in the `release` environment (`gh secret list --env release`).
+- Confirm `WORKFLOW_DISPATCH_TOKEN` exists in the `release` environment (`dot tool github baseline --owner fmind --secret WORKFLOW_DISPATCH_TOKEN`).
 
 ### 2. Verify locally
 
