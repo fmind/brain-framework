@@ -88,9 +88,8 @@ func TestPackageImportDAG(t *testing.T) {
 	t.Parallel()
 	var violations []string
 	walkBFProdGo(t, parser.ImportsOnly, func(relPath, relDir string, file *ast.File) {
-		isStandaloneTool := relDir == "internal/covcheck"
 		srcLayer, ok := classifyBFLayer(relDir)
-		if !isStandaloneTool && !ok {
+		if !ok {
 			violations = append(violations, relPath+": unclassified package "+relDir)
 			return
 		}
@@ -107,14 +106,6 @@ func TestPackageImportDAG(t *testing.T) {
 			case strings.HasPrefix(raw, archModulePath+"/"):
 				dstRel = strings.TrimPrefix(raw, archModulePath+"/")
 			default:
-				continue
-			}
-			if isStandaloneTool {
-				violations = append(violations, relPath+": standalone tool must not import module package "+dstRel)
-				continue
-			}
-			if dstRel == "internal/covcheck" {
-				violations = append(violations, relPath+": production package must not import internal/covcheck")
 				continue
 			}
 			dstLayer, ok := classifyBFLayer(dstRel)
@@ -141,7 +132,7 @@ func TestNoOSExitOrInitInInternal(t *testing.T) {
 				violations = append(violations, relPath+": forbidden func init()")
 			}
 		}
-		if strings.HasPrefix(relDir, "cmd/") || relDir == "internal/covcheck" {
+		if strings.HasPrefix(relDir, "cmd/") {
 			return
 		}
 		osAliases := map[string]bool{}

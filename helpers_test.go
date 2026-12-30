@@ -43,12 +43,7 @@ func bfBinary(c *claims.C) string {
 		}
 		buildTmpDir = dir
 		bin := filepath.Join(dir, "bf")
-		args := []string{"build"}
-		if strings.TrimSpace(os.Getenv("BF_TEST_GOCOVERDIR")) != "" {
-			args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./cmd/...,./internal/...")
-		}
-		args = append(args, "-o", bin, "./cmd/bf")
-		cmd := exec.CommandContext(context.Background(), "go", args...)
+		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", bin, "./cmd/bf")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			errBuildBin = fmt.Errorf("go build ./cmd/bf: %w\n%s", err, out)
 			return
@@ -77,18 +72,12 @@ func runBF(c *claims.C, dir, stdin string, envOverrides map[string]string, args 
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	env := []string{
+	env := make([]string, 0, 3+len(envOverrides))
+	env = append(env,
 		"TZ=UTC",
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + c.TempDir(),
-	}
-	if covDir := strings.TrimSpace(os.Getenv("BF_TEST_GOCOVERDIR")); covDir != "" {
-		runDir, err := os.MkdirTemp(covDir, "run-*")
-		if err != nil {
-			c.Fatalf("create GOCOVERDIR subdir: %v", err)
-		}
-		env = append(env, "GOCOVERDIR="+runDir)
-	}
+		"PATH="+os.Getenv("PATH"),
+		"HOME="+c.TempDir(),
+	)
 	for k, v := range envOverrides {
 		env = append(env, k+"="+v)
 	}

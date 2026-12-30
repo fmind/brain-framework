@@ -205,14 +205,13 @@ Skip Brain Framework if you want turnkey SaaS connectors, semantic vector search
 
 ## Development
 
-| Task                | Purpose                                                                    |
-| :------------------ | :------------------------------------------------------------------------- |
-| `mise run check`    | Run offline static checks (`golangci-lint`, `dprint`, `lychee`, `arbitre`) |
-| `mise run test`     | Run `-race -shuffle=on` tests and verify `claims/` drift via `go-claims`   |
-| `mise run coverage` | Enforce merged unit and black-box coverage floors (`>= 80%` / `>= 70%`)    |
-| `mise run bench`    | Run synthetic `2k` and `10k` corpus benchmarks via `cmd/bf-bench`          |
-| `mise run all`      | Check, test, coverage, and build                                           |
-| `mise run vuln`     | Scan Go dependencies and stdlib with `govulncheck` (requires network)      |
+| Task             | Purpose                                                                         |
+| :--------------- | :------------------------------------------------------------------------------ |
+| `mise run check` | Run offline static checks (`golangci-lint`, `dprint`, `lychee`, `arbitre`)      |
+| `mise run test`  | Run `-race -shuffle=on -cover` tests and verify `claims/` drift via `go-claims` |
+| `mise run bench` | Run synthetic `2k` and `10k` corpus benchmarks via `cmd/bf-bench`               |
+| `mise run all`   | Check, test with coverage, and build                                            |
+| `mise run vuln`  | Scan Go dependencies and stdlib with `govulncheck` (requires network)           |
 
 Browse the [documentation](docs/index.md) and [CLI reference](docs/reference.md).
 

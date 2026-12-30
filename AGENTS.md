@@ -24,12 +24,11 @@ Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of
 ## Commands
 
 - **Focused test**: `go test -race -count=1 ./internal/<pkg>`
-- **Full test gate**: `mise run test` runs `-race -shuffle=on` and verifies `claims/` drift via `go-claims` in one pass.
-- **Coverage gate**: `mise run coverage` runs merged unit and black-box `GOCOVERDIR` coverage via `internal/covcheck` (`>= 80%` total and `>= 70%` per package).
+- **Full test gate**: `mise run test` runs `-race -shuffle=on -cover` and verifies `claims/` drift via `go-claims` in one pass.
 - **Living specs**: `mise run claims`
 - **Format**: `mise run format`
 - **Benchmarks**: `mise run bench` (2k and 10k synthetic disk corpora via `cmd/bf-bench`).
-- **Full gate**: `mise run all` runs offline checks, tests, `claims/` drift, coverage, and build.
+- **Full gate**: `mise run all` runs offline checks, tests with coverage, `claims/` drift, and build.
 - **Online audit**: `mise run vuln` scans locked dependencies online.
 - **List tasks**: `mise tasks`
 

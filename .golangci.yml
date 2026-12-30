@@ -116,6 +116,8 @@ linters:
               desc: "Use os and io instead of deprecated io/ioutil."
             - pkg: github.com/google/uuid$
               desc: "Use Go 1.27 stdlib uuid instead of github.com/google/uuid."
+            - pkg: github.com/pkg/errors$
+              desc: "Use stdlib errors and fmt.Errorf(%w) instead of archived github.com/pkg/errors."
             - pkg: log$
               desc: "Use log/slog (and slog.NewLogLogger if a *log.Logger bridge is required) instead of legacy log."
     errcheck:
@@ -136,6 +138,9 @@ linters:
         - pattern: ^sort\.(Strings|Ints|Float64s|Slice|SliceStable|SliceIsSorted|StringsAreSorted|IntsAreSorted|Float64sAreSorted|SearchStrings|SearchInts|SearchFloat64s)$
           pkg: ^sort$
           msg: "Use generic slices helpers (slices.Sort, slices.SortFunc, slices.BinarySearch) instead of legacy sort slice functions."
+        - pattern: ^signal\.Ignore$
+          pkg: ^os/signal$
+          msg: "Use signal.Notify instead of signal.Ignore so SIG_IGN never leaks to child processes."
     gocognit:
       min-complexity: 25
     gocritic:
@@ -189,7 +194,9 @@ linters:
     recvcheck:
       # Align with revive marshal-receiver, which requires value receivers on Marshal* methods.
       exclusions:
+        - "*.AppendText"
         - "*.MarshalJSON"
+        - "*.MarshalJSONTo"
         - "*.MarshalText"
         - "*.MarshalYAML"
     revive:
