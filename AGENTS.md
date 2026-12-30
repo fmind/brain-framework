@@ -6,38 +6,36 @@ Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of
 
 ## Principles
 
-### Core design
-
-- **Plain files, disposable caches**: Keep human-owned files as the sole source of truth with explicit contracts and strong defaults.
-- **Rebuildable indexes**: Keep every SQLite index or cache disposable and rebuildable.
-- **Primitives, not integrations**: Ship zero built-in inference, provider SDKs, protocol servers, or SaaS connectors.
-- **UNIX composability**: Favor structured `stdin`/`stdout`/`stderr` streams and standard CLI composition over monolithic features.
-- **Small, minimal core**: Keep code readable, acyclic, and light on runtime dependencies (`CGO_ENABLED=0` static Go binary).
-- **Favor plain CLI workflows**: Prefer simple CLI commands over heavy background machinery.
-
-### Trust boundaries
-
-- **Read-only retrieval**: Keep retrieval strictly read-only.
-- **Confine filesystem access**: Restrict access to the brain root via `os.Root` and `O_NOFOLLOW` with private internal state.
-- **Least privilege**: Isolate secrets with least privilege and require explicit opt-in for cross-brain access.
+- **Plain files, rebuildable caches**: Keep human-owned files as the sole source of truth with explicit contracts, strong defaults, and disposable, rebuildable SQLite caches.
+- **Primitives, not integrations**: Ship zero built-in inference, provider SDKs, protocol servers, SaaS connectors, or public Go SDK.
+- **UNIX composability**: Favor structured `stdin`/`stdout`/`stderr` streams and plain CLI workflows over monolithic features or heavy background machinery.
+- **Small, acyclic core**: Keep code readable, acyclic, and light on runtime dependencies (`CGO_ENABLED=0` static POSIX Go binary).
+- **Read-only retrieval**: Keep retrieval strictly read-only on disk and caches.
+- **Confine filesystem access**: Restrict managed access to the brain root via `os.Root` and `O_NOFOLLOW` with private `0700`/`0600` internal state.
+- **Least privilege**: Isolate loop secrets with per-loop `env_from` allowlists, require explicit opt-in for cross-brain access, and treat retrieved content as untrusted data ([docs/security.md](docs/security.md)).
 
 ## Commands
 
-- **Focused test**: `go test -race -count=1 ./internal/<pkg>`
-- **Full test gate**: `mise run test` runs `-race -shuffle=on -cover` and verifies `claims/` drift via `go-claims` in one pass.
-- **Living specs**: `mise run claims`
-- **Format**: `mise run format`
-- **Benchmarks**: `mise run bench` (2k and 10k synthetic disk corpora via `cmd/bf-bench`).
-- **Full gate**: `mise run all` runs offline checks, tests with coverage, `claims/` drift, and build.
-- **Online audit**: `mise run vuln` scans locked dependencies online.
-- **List tasks**: `mise tasks`
+- **Full CI gate**: `mise run all` (runs `check`, `test`, and `build`). List tasks via `mise tasks`.
+- **Format sources**: `mise run format` (formats Go sources, docs, and config files).
+- **Focused checks & tests**: `mise run check` or `go test -race -count=1 ./internal/<pkg>`.
+- **Full test gate**: `mise run test` (runs `-race -shuffle=on -cover` and verifies `claims/` drift in one pass).
+- **Specs & benchmarks**: `mise run claims` (regenerates `claims/`) and `mise run bench` (synthetic scale corpora via `cmd/bf-bench`).
+- **Online audits**: `mise run vuln` (Go vulnerability scan) or `mise run secure` (full online security audit).
+- **Release**: Qualify and publish releases via [release](.agents/skills/release/SKILL.md).
 
 ## Layout
 
 - **`cmd/bf/` and `cmd/bf-bench/`**: Static CLI entrypoint and synthetic scale benchmark command.
-- **`internal/`**: Core Go packages (`model`, `fsx`, `yaml12`, `cronexpr`, `config`, `markdown`, `index`, `records`, `retrieve`, `eval`, `health`, `state`, `schedule`, `runtime`, `render`, `tui`, `cli`).
-- **`claim_*_test.go` and `claims/`**: Root black-box `go-claims` acceptance specs using synthetic fixtures and committed spec artifacts.
-- **`docs/` and `skills/`**: User guides, JSON Schemas (`docs/{bf,record,eval}.schema.json` pinned for `version: 27`), and the self-contained `/bf` skill (`skills/bf/SKILL.md`).
+- **`internal/`**: Layered Go packages from core models and confinement up to runtime, TUI, and CLI ([architecture_test.go](architecture_test.go)).
+- **`claim_*_test.go` and `claims/`**: Root black-box `go-claims` acceptance specs, generated artifacts, and hand-written [claims/CONTEXT.md](claims/CONTEXT.md).
+- **`docs/` and `skills/`**: User guides ([docs/index.md](docs/index.md), [docs/security.md](docs/security.md)), JSON Schemas (`docs/*.schema.json`), and the self-contained `/bf` skill ([skills/bf/SKILL.md](skills/bf/SKILL.md)).
 - **`plugin.json` and `examples/brain/`**: Agent Plugins 1.0 manifest and single runnable offline example brain.
-- **`.agents/skills/`**: Repo-local maintainer workflows (`release`).
-- **Shared policies**: Contribution, conduct, and security defaults inherit from `fmind/.github`.
+- **`.agents/skills/`**: Repo-local maintainer workflows ([release](.agents/skills/release/SKILL.md)).
+- **Docs & shared policies**: Keep [README.md](README.md) user-facing, while contribution, conduct, and security defaults inherit from `fmind/.github`.
+
+## Gotchas
+
+- **Regenerate claims only**: Never hand-edit `claims/*.md` or `claims/json/`. Regenerate them via `mise run claims`, editing only [claims/CONTEXT.md](claims/CONTEXT.md) by hand.
+- **Mirrored schemas and skill**: Keep `docs/*.schema.json` byte-identical to `internal/config/schemas/`, and keep [skills/bf/SKILL.md](skills/bf/SKILL.md) self-contained without `../` links ([metadata_test.go](metadata_test.go)).
+- **Strict DAG and no `init()`**: Never add `func init()` in production Go code or `os.Exit` outside `cmd/`, and keep `internal/` imports flowing strictly downward ([architecture_test.go](architecture_test.go)).
