@@ -30,7 +30,6 @@ dprint = "0.67.2"
 go = "1.27.5"
 golangci-lint = "2.16.0"
 goreleaser = "2.20.7"
-gotestsum = "1.13.0"
 lefthook = "2.3.3"
 lychee = "0.24.2"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
@@ -108,7 +107,7 @@ run = [
 [tasks.test]
 description = "Run offline tests with coverage and verify claims/ drift in one pass"
 env.TZ = "UTC"
-run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on -cover"
+run = "go tool go-claims check -race ./... -- -shuffle=on -cover"
 
 [tasks.upgrade]
 description = "Upgrade Go deps, Go tools, GitHub Actions SHAs, and dprint plugins"
@@ -124,8 +123,3 @@ run = [
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
 run = "go tool -modfile=tools/govulncheck.mod govulncheck ./..."
-
-[tasks.watch]
-description = "Re-run the test suite on file changes"
-env.TZ = "UTC"
-run = "gotestsum --watch --format pkgname --format-hide-empty-pkg -- -race ./..."
