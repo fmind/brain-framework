@@ -6,6 +6,7 @@
 .cache/
 .env*
 !.env.example
+fnox.local.toml
 /bin/
 coverage.out
 dist/

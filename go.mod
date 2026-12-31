@@ -49,7 +49,7 @@ require (
 	github.com/ncruces/go-strftime v1.3.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
-	github.com/xo/terminfo v1.4.0 // indirect
+	github.com/xo/terminfo v1.7.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/tools v0.54.0 // indirect
 	modernc.org/libc v1.83.6 // indirect

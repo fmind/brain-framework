@@ -5,7 +5,7 @@ lockfile_version = 5
 [[tools.arbitre]]
 version = "3.2.0"
 backend = "packslip:github.com/jdx/arbitre"
-specifiers = ["3.2.0"]
+specifiers = ["latest"]
 
 [tools.arbitre."platforms.linux-arm64"]
 checksum = "sha256:3e2674a588bcec47047b0a722b144e0712b04f93f629ad6ee4b0234356c37894"
@@ -25,7 +25,7 @@ signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release
 [[tools.betterleaks]]
 version = "2.0.3"
 backend = "aqua:betterleaks/betterleaks"
-specifiers = ["2.0.3"]
+specifiers = ["latest"]
 
 [tools.betterleaks."platforms.linux-arm64"]
 checksum = "sha256:8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927"
@@ -48,7 +48,7 @@ provenance = "cosign"
 [[tools.dprint]]
 version = "0.67.2"
 backend = "aqua:dprint/dprint"
-specifiers = ["0.67.2"]
+specifiers = ["latest"]
 
 [tools.dprint."platforms.linux-arm64"]
 checksum = "sha256:8044ecff93d4e2f1f4c1bc54eef59d2b2a6dbf04d2f7a1c363b7bc13726eaee6"
@@ -71,7 +71,7 @@ provenance = "github-attestations"
 [[tools.go]]
 version = "1.27.5"
 backend = "core:go"
-specifiers = ["1.27.5"]
+specifiers = ["1.27"]
 
 [tools.go."platforms.linux-arm64"]
 checksum = "sha256:6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
@@ -88,7 +88,7 @@ url = "https://dl.google.com/go/go1.27.5.darwin-arm64.tar.gz"
 [[tools.golangci-lint]]
 version = "2.16.0"
 backend = "aqua:golangci/golangci-lint"
-specifiers = ["2.16.0"]
+specifiers = ["latest"]
 
 [tools.golangci-lint."platforms.linux-arm64"]
 checksum = "sha256:528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066"
@@ -111,7 +111,7 @@ provenance = "github-attestations"
 [[tools.goreleaser]]
 version = "2.20.7"
 backend = "aqua:goreleaser/goreleaser"
-specifiers = ["2.20.7"]
+specifiers = ["latest"]
 
 [tools.goreleaser."platforms.linux-arm64"]
 checksum = "sha256:afd3adc9721a82a754d79bb0f5e9c985dd763e76b08fa055fcca4e3630585672"
@@ -134,7 +134,7 @@ provenance = "github-attestations"
 [[tools.lefthook]]
 version = "2.3.3"
 backend = "aqua:evilmartians/lefthook"
-specifiers = ["2.3.3"]
+specifiers = ["latest"]
 
 [tools.lefthook."platforms.linux-arm64"]
 checksum = "sha256:fe05b520e4f56b548d11c628d3b6d10728d2f685e9f14456ee0d0e5e2de2b967"
@@ -157,7 +157,7 @@ provenance = "github-attestations"
 [[tools.lychee]]
 version = "0.24.2"
 backend = "aqua:lycheeverse/lychee"
-specifiers = ["0.24.2"]
+specifiers = ["0.24"]
 
 [tools.lychee."platforms.linux-arm64"]
 checksum = "sha256:91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c"
@@ -180,7 +180,7 @@ url_api = "https://api.github.com/repos/lycheeverse/lychee/releases/assets/40995
 [[tools.shellcheck]]
 version = "0.12.0"
 backend = "aqua:koalaman/shellcheck"
-specifiers = ["0.12.0"]
+specifiers = ["latest"]
 
 [tools.shellcheck."platforms.linux-arm64"]
 checksum = "sha256:ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
@@ -203,7 +203,7 @@ url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/8255
 [[tools.typos]]
 version = "1.53.0"
 backend = "aqua:crate-ci/typos"
-specifiers = ["1.53.0"]
+specifiers = ["latest"]
 
 [tools.typos."platforms.linux-arm64"]
 checksum = "sha256:836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6"
@@ -224,24 +224,24 @@ url = "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0
 url_api = "https://api.github.com/repos/crate-ci/typos/releases/assets/815617361"
 
 [[tools.vale]]
-version = "3.33.1"
+version = "3.33.2"
 backend = "aqua:vale-cli/vale"
-specifiers = ["3.33.1"]
+specifiers = ["latest"]
 
 [tools.vale."platforms.linux-arm64"]
-checksum = "sha256:5b1f5264c0062dbeda43b1e8ed05d7217089082c1789117652f5804775eb0e7b"
+checksum = "sha256:d2f15f127f6d495267775ca8ae86911adedff5f55792d53711470132ed933e69"
 checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924166055"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049225"
 
 [tools.vale."platforms.linux-x64"]
-checksum = "sha256:72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1"
+checksum = "sha256:ef04b950da574cc8eda6bc51293e49efae84026a6a8df7928a7f8ca0333af706"
 checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_Linux_64-bit.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924165903"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_Linux_64-bit.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049215"
 
 [tools.vale."platforms.macos-arm64"]
-checksum = "sha256:1fb26df729afdce1c932b22bcbaea08bedbec8d81d45dbf7760ffe371f8366c8"
+checksum = "sha256:a233d15282f7853ec3ffe6803ba6343e9c1278446e899a755cc4b01fe44b017e"
 checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_macOS_arm64.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/924166132"
+url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_macOS_arm64.tar.gz"
+url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049227"

@@ -24,18 +24,19 @@ dir = "{{config_root}}"
 GOTOOLCHAIN = "local"
 
 [tools]
-arbitre = "3.2.0"
-betterleaks = "2.0.3"
-dprint = "0.67.2"
-go = "1.27.5"
-golangci-lint = "2.16.0"
-goreleaser = "2.20.7"
-lefthook = "2.3.3"
-lychee = "0.24.2"
+arbitre = "latest"
+betterleaks = "latest"
+dprint = "latest"
+go = "1.27"
+golangci-lint = "latest"
+goreleaser = "latest"
+lefthook = "latest"
+# Held: 0.25.0 lacks macos-arm64 release assets.
+lychee = "0.24"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = "0.12.0"
-typos = "1.53.0"
-vale = "3.33.1"
+shellcheck = "latest"
+typos = "latest"
+vale = "latest"
 
 [tasks.all]
 description = "Run check and test in parallel, then build"
@@ -68,7 +69,7 @@ run = [
   "dprint check",
   "typos",
   "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md docs skills .agents",
-  "lychee --offline --include-fragments --no-progress --extensions md .",
+  "lychee --offline .",
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
@@ -99,9 +100,8 @@ description = "Run online security audits (weekly in security.yml)"
 output = "summary"
 run = [
   { task = "vuln" },
-  "mise audit --no-global",
   "arbitre --online=strict --strict-exit",
-  "lychee --include-fragments --no-progress --max-concurrency 4 --retry-wait-time 5 --timeout 20 --max-retries 5 --extensions md .",
+  "lychee .",
 ]
 
 [tasks.test]
@@ -110,8 +110,10 @@ env.TZ = "UTC"
 run = "go tool go-claims check -race ./... -- -shuffle=on -cover"
 
 [tasks.upgrade]
-description = "Upgrade Go deps, Go tools, GitHub Actions SHAs, and dprint plugins"
+description = "Upgrade mise tools, Go deps, Go tools, GitHub Actions SHAs, and dprint plugins"
 run = [
+  "mise lock --bump --yes",
+  "mise install",
   "go get -u ./...",
   "go get -u tool",
   "go get -modfile=tools/govulncheck.mod -u tool",

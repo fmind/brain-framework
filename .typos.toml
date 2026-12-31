@@ -6,6 +6,11 @@ extend-exclude = [".git/**"]
 
 [default]
 locale = "en-us"
+# Inline pragmas for intentional-typo or non-English lines and Markdown blocks.
+extend-ignore-re = [
+  '(?Rm)^.*(?:#|//)\s*typos:\s*ignore-line$',
+  '(?s)<!--\s*typos:off\s*-->.*?<!--\s*typos:on\s*-->',
+]
 
 [default.extend-words]
 Anc = "Anc" # CamelCase segment in test fixture name BadAnc

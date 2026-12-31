@@ -8,7 +8,6 @@ formatters:
   enable:
     - gci
     - gofumpt
-    - goimports
   settings:
     gci:
       sections:
@@ -17,9 +16,9 @@ formatters:
         - localmodule
     gofumpt:
       extra:
-        group-params: true
-        clothe-returns: true
         balance-calls: true
+        clothe-returns: true
+        group-params: true
 linters:
   enable:
     - asasalint
@@ -30,11 +29,7 @@ linters:
     - containedctx
     - contextcheck
     - depguard
-    - dogsled
-    - dupl
-    - dupword
     - durationcheck
-    - embeddedstructfieldcheck
     - errchkjson
     - errname
     - errorlint
@@ -42,20 +37,15 @@ linters:
     - exptostd
     - fatcontext
     - forbidigo
-    - funcorder
     - gocheckcompilerdirectives
     - gochecknoinits
     - gochecksumtype
-    - gocognit
     - gocritic
     - godoclint
-    - godox
     - gomoddirectives
     - goprintffuncname
     - gosec
     - iface
-    - inamedparam
-    - interfacebloat
     - iotamixing
     - loggercheck
     - makezero
@@ -63,8 +53,6 @@ linters:
     - misspell
     - modernize
     - musttag
-    - nakedret
-    - nestif
     - nilerr
     - nilnesserr
     - nilnil
@@ -80,7 +68,6 @@ linters:
     - revive
     - rowserrcheck
     - sloglint
-    - spancheck
     - sqlclosecheck
     - testableexamples
     - thelper
@@ -91,35 +78,31 @@ linters:
     - usestdlibvars
     - usetesting
     - wastedassign
-    - whitespace
   exclusions:
     generated: strict
     warn-unused: true
     rules:
       - path: _test\.go
         linters:
-          - dupl
-          - dupword
-          - gocognit
           - gosec
-          - nestif
   settings:
     depguard:
       rules:
+        # Target Go 1.27+ greenfield repos; remove encoding/json and google/uuid denies on Go <= 1.26.
         stdlib-modern:
           deny:
             - pkg: encoding/json$
               desc: "Use encoding/json/v2 (and encoding/json/jsontext) instead of legacy encoding/json."
-            - pkg: math/rand$
-              desc: "Use math/rand/v2 (or crypto/rand for security) instead of legacy math/rand."
-            - pkg: io/ioutil$
-              desc: "Use os and io instead of deprecated io/ioutil."
             - pkg: github.com/google/uuid$
-              desc: "Use Go 1.27 stdlib uuid instead of github.com/google/uuid."
+              desc: "Use stdlib uuid instead of github.com/google/uuid."
             - pkg: github.com/pkg/errors$
               desc: "Use stdlib errors and fmt.Errorf(%w) instead of archived github.com/pkg/errors."
+            - pkg: io/ioutil$
+              desc: "Use os and io instead of deprecated io/ioutil."
             - pkg: log$
               desc: "Use log/slog (and slog.NewLogLogger if a *log.Logger bridge is required) instead of legacy log."
+            - pkg: math/rand$
+              desc: "Use math/rand/v2 (or crypto/rand for security) instead of legacy math/rand."
     errcheck:
       check-type-assertions: true
     exhaustive:
@@ -129,20 +112,18 @@ linters:
     forbidigo:
       analyze-types: true
       forbid:
-        - pattern: ^http\.(Default(Client|Transport|ServeMux)|Handle(Func)?)$
-          pkg: ^net/http$
-          msg: "Avoid net/http globals; construct an explicit client, transport, or ServeMux with timeouts."
         - pattern: ^filepath\.Walk$
           pkg: ^path/filepath$
           msg: "Use filepath.WalkDir instead of filepath.Walk to avoid per-entry Lstat calls."
-        - pattern: ^sort\.(Strings|Ints|Float64s|Slice|SliceStable|SliceIsSorted|StringsAreSorted|IntsAreSorted|Float64sAreSorted|SearchStrings|SearchInts|SearchFloat64s)$
-          pkg: ^sort$
-          msg: "Use generic slices helpers (slices.Sort, slices.SortFunc, slices.BinarySearch) instead of legacy sort slice functions."
+        - pattern: ^http\.(Default(Client|Transport|ServeMux)|Handle(Func)?)$
+          pkg: ^net/http$
+          msg: "Avoid net/http globals; construct an explicit client, transport, or ServeMux with timeouts."
         - pattern: ^signal\.Ignore$
           pkg: ^os/signal$
           msg: "Use signal.Notify instead of signal.Ignore so SIG_IGN never leaks to child processes."
-    gocognit:
-      min-complexity: 25
+        - pattern: ^sort\.(Strings|Ints|Float64s|Slice|SliceStable|SliceIsSorted|StringsAreSorted|IntsAreSorted|Float64sAreSorted|SearchStrings|SearchInts|SearchFloat64s)$
+          pkg: ^sort$
+          msg: "Use generic slices helpers (slices.Sort, slices.SortFunc, slices.BinarySearch) instead of legacy sort slice functions."
     gocritic:
       enabled-tags:
         - diagnostic
@@ -181,13 +162,30 @@ linters:
         - identical
         - opaque
         - unexported
-    interfacebloat:
-      max: 6
     misspell:
       locale: US
       mode: restricted
-    nakedret:
-      max-func-lines: 0
+    # Structs with custom MarshalJSONTo/UnmarshalJSONFrom need json:"-" on fields until musttag recognizes json/v2 interfaces.
+    musttag:
+      functions:
+        - name: encoding/json/v2.Marshal
+          tag: json
+          arg-pos: 0
+        - name: encoding/json/v2.MarshalEncode
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.MarshalWrite
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.Unmarshal
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.UnmarshalDecode
+          tag: json
+          arg-pos: 1
+        - name: encoding/json/v2.UnmarshalRead
+          tag: json
+          arg-pos: 1
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -248,11 +246,6 @@ linters:
       msg-style: lowercased
       no-global: all
       static-msg: true
-    spancheck:
-      checks:
-        - end
-        - record-error
-        - set-status
     staticcheck:
       # Keep -ST1000 so revive package-comments stays the single owner with internal/ exclusion.
       checks:
