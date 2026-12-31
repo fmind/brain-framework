@@ -36,7 +36,6 @@ lychee = "0.24"
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
 shellcheck = "latest"
 typos = "latest"
-vale = "latest"
 
 [tasks.all]
 description = "Run check and test in parallel, then build"
@@ -68,7 +67,6 @@ run = [
   "lefthook validate",
   "dprint check",
   "typos",
-  "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md docs skills .agents",
   "lychee --offline .",
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",

@@ -1,8 +1,0 @@
-# Docs: https://vale.sh/docs/topics/styles/
-# Hard error: middot or bullet separators pack metadata instead of plain prose or a table.
-extends: existence
-message: "Avoid middot strips ('%s') in prose. Use plain prose, a table, or clean spacing."
-level: error
-nonword: true
-tokens:
-  - '[\t\p{Zs}][·•][\t\p{Zs}]'

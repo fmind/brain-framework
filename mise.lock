@@ -222,26 +222,3 @@ checksum = "sha256:a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92
 checksum_source = "mise-versions"
 url = "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/crate-ci/typos/releases/assets/815617361"
-
-[[tools.vale]]
-version = "3.33.2"
-backend = "aqua:vale-cli/vale"
-specifiers = ["latest"]
-
-[tools.vale."platforms.linux-arm64"]
-checksum = "sha256:d2f15f127f6d495267775ca8ae86911adedff5f55792d53711470132ed933e69"
-checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049225"
-
-[tools.vale."platforms.linux-x64"]
-checksum = "sha256:ef04b950da574cc8eda6bc51293e49efae84026a6a8df7928a7f8ca0333af706"
-checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_Linux_64-bit.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049215"
-
-[tools.vale."platforms.macos-arm64"]
-checksum = "sha256:a233d15282f7853ec3ffe6803ba6343e9c1278446e899a755cc4b01fe44b017e"
-checksum_source = "mise-versions"
-url = "https://github.com/vale-cli/vale/releases/download/v3.33.2/vale_3.33.2_macOS_arm64.tar.gz"
-url_api = "https://api.github.com/repos/vale-cli/vale/releases/assets/947049227"
