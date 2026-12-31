@@ -102,6 +102,7 @@ loops:
 
 	wctx, cancel := context.WithCancel(ctx)
 	snapCh := make(chan runtime.WatchSnapshot, 4)
+	snapNotify := make(chan struct{}, 1)
 	doneCh := make(chan int, 1)
 	go func() {
 		code, _ := runtime.Watch(wctx, store, cfg, runtime.WatchOptions{
@@ -110,6 +111,10 @@ loops:
 			OnSnapshot: func(s runtime.WatchSnapshot) {
 				select {
 				case snapCh <- s:
+				default:
+				}
+				select {
+				case snapNotify <- struct{}{}:
 				default:
 				}
 			},
@@ -127,14 +132,20 @@ loops:
 	if _, _, err := bus.EmitBatch("em", []state.EventEntry{{Kind: "em.done", Data: map[string]any{"id": "w1"}}}, state.EmitOptions{}); err != nil {
 		t.Fatalf("EmitBatch: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	waitTimer := time.NewTimer(3 * time.Second)
+	defer waitTimer.Stop()
 	built := false
-	for time.Now().Before(deadline) {
+waitBuild:
+	for {
 		if raw, err := os.ReadFile(store.Abs(model.NotesFile)); err == nil && strings.Contains(string(raw), "concepts/watchme.md") {
 			built = true
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		select {
+		case <-snapNotify:
+		case <-waitTimer.C:
+			break waitBuild
+		}
 	}
 	cancel()
 	<-doneCh

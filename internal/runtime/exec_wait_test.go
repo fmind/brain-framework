@@ -1,8 +1,10 @@
 package runtime
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,8 +27,8 @@ func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	// Script ignores SIGTERM, closes stdout/stderr immediately, and sleeps.
-	script := "#!/bin/sh\ntrap '' TERM\nexec >/dev/null 2>&1\nsleep 30\n"
+	// Script ignores SIGTERM, closes stdout/stderr immediately, optionally signals a ready FIFO, and sleeps.
+	script := "#!/bin/sh\ntrap '' TERM\nexec >/dev/null 2>&1\nif [ -n \"${1:-}\" ]; then printf ok > \"$1\"; fi\nsleep 30\n"
 	scriptPath := filepath.Join(dir, "sensors", "hang.sh")
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -44,6 +46,16 @@ func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 		t.Fatalf("runSubprocess hung past grace window: %v", elapsed)
 	}
 
+	readyFIFO := filepath.Join(dir, "ready.fifo")
+	if err := syscall.Mkfifo(readyFIFO, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifo, err := os.OpenFile(readyFIFO, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fifo.Close() }()
+
 	cfg := &config.Config{
 		Version:  24,
 		Name:     "hangbrain",
@@ -54,14 +66,32 @@ func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 				Name:    "hangd",
 				Enabled: true,
 				Mode:    "daemon",
-				Run:     []string{scriptPath},
+				Run:     []string{scriptPath, readyFIFO},
 				Pool:    "default",
 			},
 		},
 	}
 	sup := NewDaemonSupervisor(store, state.NewEventBus(store), nil)
 	sup.Reconcile(ctx, cfg, time.Now().UTC())
-	time.Sleep(150 * time.Millisecond)
+	readDone := make(chan error, 1)
+	go func() {
+		var ready [2]byte
+		_, rerr := io.ReadFull(fifo, ready[:])
+		readDone <- rerr
+	}()
+	waitTimer := time.NewTimer(3 * time.Second)
+	defer waitTimer.Stop()
+	select {
+	case rerr := <-readDone:
+		if rerr != nil {
+			sup.StopAll()
+			t.Fatalf("daemon never signaled ready after closing pipes: %v", rerr)
+		}
+	case <-waitTimer.C:
+		_ = fifo.Close()
+		sup.StopAll()
+		t.Fatal("daemon never signaled ready after closing pipes: timed out waiting for fifo")
+	}
 
 	stopStart := time.Now()
 	sup.StopAll()

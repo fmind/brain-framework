@@ -1,12 +1,11 @@
 package bf_test
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -50,42 +49,48 @@ func TestClaimWatchEventsAndCleanShutdown(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, "watch", "--brain", dir, "--jsonl")
 			cmd.Env = []string{"TZ=UTC", "PATH=" + os.Getenv("PATH"), "HOME=" + c.TempDir()}
-			var out syncBuffer
-			cmd.Stdout = &out
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				c.Fatalf("stdout pipe: %v", err)
+			}
 			if err := cmd.Start(); err != nil {
 				c.Fatalf("start watch: %v", err)
 			}
-			deadline := time.Now().Add(4 * time.Second)
-			for time.Now().Before(deadline) && !strings.Contains(out.String(), `"brain":"specbrain"`) {
-				time.Sleep(50 * time.Millisecond)
-			}
-			if !strings.Contains(out.String(), `"brain":"specbrain"`) {
+			readyCh := make(chan struct{})
+			scanDone := make(chan string, 1)
+			go func() {
+				var buf strings.Builder
+				sc := bufio.NewScanner(stdout)
+				signaled := false
+				for sc.Scan() {
+					line := sc.Text()
+					buf.WriteString(line)
+					buf.WriteByte('\n')
+					if !signaled && strings.Contains(line, `"brain":"specbrain"`) {
+						signaled = true
+						close(readyCh)
+					}
+				}
+				scanDone <- buf.String()
+			}()
+			waitTimer := time.NewTimer(4 * time.Second)
+			defer waitTimer.Stop()
+			select {
+			case <-readyCh:
+			case out := <-scanDone:
+				_ = cmd.Wait()
+				c.Fatalf("watch exited before snapshot: %q", out)
+			case <-waitTimer.C:
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
-				c.Fatalf("watch emitted no snapshot: %q", out.String())
+				c.Fatalf("watch emitted no snapshot: %q", <-scanDone)
 			}
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			_ = cmd.Wait()
+			<-scanDone
 			if cmd.ProcessState.ExitCode() != 143 {
 				c.Fatalf("watch SIGTERM exit = %d, want 143", cmd.ProcessState.ExitCode())
 			}
 		})
 	})
-}
-
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

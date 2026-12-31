@@ -64,14 +64,23 @@ func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup := runtime.NewDaemonSupervisor(store, state.NewEventBus(store), nil)
-	sup.Reconcile(ctx, cfg, time.Now().UTC())
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if st, _ := state.ReadLoopState(store, "df"); st != nil && st.Status == "deferred" {
-			break
+	deferredCh := make(chan struct{}, 1)
+	sup := runtime.NewDaemonSupervisor(store, state.NewEventBus(store), func(name, status string) {
+		if name == "df" && status == "deferred" {
+			select {
+			case deferredCh <- struct{}{}:
+			default:
+			}
 		}
-		time.Sleep(50 * time.Millisecond)
+	})
+	sup.Reconcile(ctx, cfg, time.Now().UTC())
+	waitTimer := time.NewTimer(3 * time.Second)
+	defer waitTimer.Stop()
+	select {
+	case <-deferredCh:
+	case <-waitTimer.C:
+		sup.StopAll()
+		t.Fatal("timed out waiting for daemon deferred status")
 	}
 	sup.StopAll()
 	if st, err := state.ReadLoopState(store, "df"); err != nil || st == nil || st.Status != "deferred" {

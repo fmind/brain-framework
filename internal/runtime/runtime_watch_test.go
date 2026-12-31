@@ -277,6 +277,14 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fsw.Close() }()
+	if err := fsw.Add(dir); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan int, 1)
@@ -287,16 +295,22 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 
 	waitFor := func(want string) {
 		t.Helper()
-		deadline := time.Now().Add(4 * time.Second)
-		for time.Now().Before(deadline) {
+		timer := time.NewTimer(4 * time.Second)
+		defer timer.Stop()
+		for {
 			raw, _ := os.ReadFile(marker)
 			if strings.Contains(string(raw), want) {
 				return
 			}
-			time.Sleep(25 * time.Millisecond)
+			select {
+			case <-fsw.Events:
+			case err := <-fsw.Errors:
+				t.Fatalf("fsnotify error: %v", err)
+			case <-timer.C:
+				raw, _ = os.ReadFile(marker)
+				t.Fatalf("timed out waiting for %q in %q", want, string(raw))
+			}
 		}
-		raw, _ := os.ReadFile(marker)
-		t.Fatalf("timed out waiting for %q in %q", want, string(raw))
 	}
 	waitFor("v1")
 	writeDaemon("v2")
@@ -378,7 +392,15 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 		watchedDirs: map[string]bool{},
 	}
 	dmCtx, dmCancel := context.WithCancel(ctx)
-	eng.daemons = NewDaemonSupervisor(store, eng.bus, nil)
+	dmDeferred := make(chan struct{}, 8)
+	eng.daemons = NewDaemonSupervisor(store, eng.bus, func(name, status string) {
+		if name == "dm" && status == "deferred" {
+			select {
+			case dmDeferred <- struct{}{}:
+			default:
+			}
+		}
+	})
 	defer func() {
 		dmCancel()
 		eng.daemons.StopAll()
@@ -393,13 +415,20 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 		t.Fatalf("expected deferred cyc held by backoff (2 total runs), got %d (%q)", lines, string(rawRuns))
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		rawDM, _ := os.ReadFile(daemonFile)
-		if strings.Count(string(rawDM), "dm") >= 1 {
-			break
+	initTimer := time.NewTimer(3 * time.Second)
+	defer initTimer.Stop()
+	select {
+	case <-dmDeferred:
+	case <-initTimer.C:
+		t.Fatal("daemon never ran initially")
+	}
+drainInit:
+	for {
+		select {
+		case <-dmDeferred:
+		default:
+			break drainInit
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 	rawDMBefore, _ := os.ReadFile(daemonFile)
 	dmBefore := strings.Count(string(rawDMBefore), "dm")
@@ -413,15 +442,19 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 	if lines := strings.Count(string(rawRunsAfter), "run"); lines < 3 {
 		t.Fatalf("expected recoverySweep to retry deferred cyc immediately, got %d runs", lines)
 	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	wakeTimer := time.NewTimer(3 * time.Second)
+	defer wakeTimer.Stop()
+	for {
 		rawDMAfter, _ := os.ReadFile(daemonFile)
 		if strings.Count(string(rawDMAfter), "dm") > dmBefore {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-dmDeferred:
+		case <-wakeTimer.C:
+			t.Fatal("expected recoverySweep to wake backed-off daemon immediately")
+		}
 	}
-	t.Fatal("expected recoverySweep to wake backed-off daemon immediately")
 }
 
 func TestNextWakeDelayAndDetectWakeJump(t *testing.T) {
@@ -660,14 +693,24 @@ loops:
 	}
 
 	dctx, dcancel := context.WithCancel(ctx)
-	sup := NewDaemonSupervisor(store, state.NewEventBus(store), nil)
-	sup.Reconcile(dctx, cfg, time.Now().UTC())
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if st, _ := state.ReadLoopState(store, "bad-daemon"); st != nil && st.Status == "failed" {
-			break
+	failedCh := make(chan struct{}, 1)
+	sup := NewDaemonSupervisor(store, state.NewEventBus(store), func(name, status string) {
+		if name == "bad-daemon" && status == "failed" {
+			select {
+			case failedCh <- struct{}{}:
+			default:
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
+	})
+	sup.Reconcile(dctx, cfg, time.Now().UTC())
+	failTimer := time.NewTimer(2 * time.Second)
+	defer failTimer.Stop()
+	select {
+	case <-failedCh:
+	case <-failTimer.C:
+		dcancel()
+		sup.StopAll()
+		t.Fatal("timed out waiting for bad-daemon failed status")
 	}
 	dcancel()
 	sup.StopAll()

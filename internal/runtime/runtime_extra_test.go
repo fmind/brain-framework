@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
+
 	"github.com/fmind/brain-framework/v45/internal/config"
 	"github.com/fmind/brain-framework/v45/internal/cronexpr"
 	"github.com/fmind/brain-framework/v45/internal/fsx"
@@ -84,15 +86,34 @@ func TestRuntimeCronBackoffDueAndDaemonSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	bus := state.NewEventBus(store)
+	stateDir := store.Abs(".bf/state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fsw.Close() }()
+	if err := fsw.Add(stateDir); err != nil {
+		t.Fatal(err)
+	}
 	sup := runtime.NewDaemonSupervisor(store, bus, nil)
 	sup.Reconcile(ctx, cfg, time.Now().UTC())
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		seq, err := state.LatestEventSeq(store)
-		if err == nil && seq > 0 {
+	waitTimer := time.NewTimer(3 * time.Second)
+	defer waitTimer.Stop()
+waitEvent:
+	for {
+		if seq, err := state.LatestEventSeq(store); err == nil && seq > 0 {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-fsw.Events:
+		case err := <-fsw.Errors:
+			t.Fatalf("fsnotify error: %v", err)
+		case <-waitTimer.C:
+			break waitEvent
+		}
 	}
 	sup.StopAll()
 	if seq, err := state.LatestEventSeq(store); err != nil || seq < 1 {
