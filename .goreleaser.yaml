@@ -4,7 +4,11 @@ version: 2
 project_name: bf
 before:
   hooks:
-    - sh -c 'set -e; rm -rf tmp/completions; mkdir -p tmp/completions; for sh in bash zsh fish; do go run ./cmd/bf completion "$sh" > "tmp/completions/bf.$sh"; done'
+    - rm -rf tmp/completions
+    - mkdir -p tmp/completions
+    - sh -c 'go run ./cmd/bf completion bash > tmp/completions/bf.bash'
+    - sh -c 'go run ./cmd/bf completion zsh > tmp/completions/bf.zsh'
+    - sh -c 'go run ./cmd/bf completion fish > tmp/completions/bf.fish'
 builds:
   - main: ./cmd/bf
     binary: bf
@@ -108,5 +112,6 @@ changelog:
       - "^style:"
       - "^test:"
 release:
+  draft: true
   prerelease: auto
   replace_existing_draft: true

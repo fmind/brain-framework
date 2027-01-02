@@ -1,16 +1,14 @@
 # :schema https://mise.jdx.dev/schema/mise.json
 # Docs: https://mise.jdx.dev/configuration.html
 
-# Fail early on a mise older than the baseline this repo requires.
-min_version = "2026.12.12"
-
 [settings]
 disable_backends = ["asdf"]
+locked_require_checksum = true
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
-locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
+minimum_release_age_excludes = ["github:fmind/theme"]
 task.quiet = true
 task.run_auto_install = false
 
@@ -27,6 +25,7 @@ GOTOOLCHAIN = "local"
 arbitre = "latest"
 betterleaks = "latest"
 dprint = "latest"
+"github:fmind/theme" = "latest"
 go = "1.27"
 golangci-lint = "latest"
 goreleaser = "latest"
@@ -44,33 +43,36 @@ run = [{ task = "build" }]
 
 [tasks.bench]
 description = "Run scale and latency benchmarks against synthetic disk corpora"
-env = { CGO_ENABLED = "0" }
+env.CGO_ENABLED = "0"
 run = "go run ./cmd/bf-bench --records 2000 --notes 100 --repeats 3 --batch 100 && go run ./cmd/bf-bench --records 10000 --notes 300 --repeats 3 --batch 100"
 
 [tasks.build]
 description = "Compile all Go packages"
-env = { CGO_ENABLED = "0" }
+env.CGO_ENABLED = "0"
 run = "go build -trimpath ./..."
 
 [tasks.check]
 description = "Run all offline static checks"
 output = "summary"
+env.BETTERLEAKS_CONFIG = ".betterleaks.toml"
 run = [
   "golangci-lint config verify",
   "golangci-lint fmt --diff",
   "golangci-lint run ./...",
   "go mod tidy -diff",
   "go mod verify",
+  "go mod verify -modfile=tools/govulncheck.mod",
   "goreleaser check",
   "mise lock --check",
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
+  "theme check --file themes/vhs/fmind.tape=docs/assets/theme.tape --audit docs/assets/banner.svg",
   "typos",
   "lychee --offline .",
   "arbitre",
-  "betterleaks config check --config .betterleaks.toml",
-  "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
+  "betterleaks config check",
+  "betterleaks fs . --redact=100 --no-banner",
 ]
 
 [tasks.claims]
@@ -85,6 +87,7 @@ run = "rm -rf bin dist tmp coverage.out"
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
+  "theme sync --file themes/vhs/fmind.tape=docs/assets/theme.tape",
   "golangci-lint fmt",
   "dprint fmt --allow-no-files",
 ]
@@ -95,11 +98,13 @@ run = ["go mod download", "lefthook install"]
 
 [tasks.secure]
 description = "Run online security audits (weekly in security.yml)"
+depends = ["vuln"]
 output = "summary"
 run = [
-  { task = "vuln" },
-  "arbitre --online=strict --strict-exit",
-  "lychee .",
+  { parallel = [
+    "arbitre --online=strict --strict-exit",
+    "lychee .",
+  ] },
 ]
 
 [tasks.test]

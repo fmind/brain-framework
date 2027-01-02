@@ -1,6 +1,3 @@
 # Docs: https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md#automatic-filtering
-
-# Low-value search targets for editor search (ripgrep/fd).
 *.lock
-*.min.*
-go.sum
+*.sum

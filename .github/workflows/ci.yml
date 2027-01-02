@@ -44,7 +44,6 @@ jobs:
       - name: Install toolchain
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          min_version: "2026.12.12"
           minimum_release_age: 2d
           install_args: ${{ matrix.install_args }}
           cache: true
@@ -63,7 +62,7 @@ jobs:
             ${{ runner.temp }}/go-build
             ${{ runner.temp }}/go-mod
             ${{ runner.temp }}/golangci-lint
-          key: ${{ runner.os }}-go-${{ hashFiles('go.sum', '.golangci.yml') }}
+          key: ${{ runner.os }}-go-${{ hashFiles('go.mod', 'go.sum', '.golangci.yml') }}
           restore-keys: |
             ${{ runner.os }}-go-
       - name: Download Go modules

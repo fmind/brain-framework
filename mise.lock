@@ -68,6 +68,29 @@ url = "https://github.com/dprint/dprint/releases/download/0.67.2/dprint-aarch64-
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/917321778"
 provenance = "github-attestations"
 
+[[tools."github:fmind/theme"]]
+version = "16.0.0"
+backend = "github:fmind/theme"
+specifiers = ["latest"]
+
+[tools."github:fmind/theme"."platforms.linux-arm64"]
+checksum = "sha256:92d12386362e8152fe0957fe6081ed125fc9e1cdb0885bf8068572ae3fdc4761"
+url = "https://github.com/fmind/theme/releases/download/v16.0.0/theme_16.0.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/fmind/theme/releases/assets/988407740"
+provenance = "github-attestations"
+
+[tools."github:fmind/theme"."platforms.linux-x64"]
+checksum = "sha256:66141313d6991de70b430987aa526e0f84a752517b8884f60ff3b270865f6b87"
+url = "https://github.com/fmind/theme/releases/download/v16.0.0/theme_16.0.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/fmind/theme/releases/assets/988407747"
+provenance = "github-attestations"
+
+[tools."github:fmind/theme"."platforms.macos-arm64"]
+checksum = "sha256:9da8f1a07997fb9530bbf395f6fe2ba03f73c75a790ebd6596424ebc77a13ce7"
+url = "https://github.com/fmind/theme/releases/download/v16.0.0/theme_16.0.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/fmind/theme/releases/assets/988407742"
+provenance = "github-attestations"
+
 [[tools.go]]
 version = "1.27.5"
 backend = "core:go"
