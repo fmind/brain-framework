@@ -8,9 +8,9 @@ FTS5 BM25 search with diacritic folding and section anchors, strict --budget bat
 
 ## Overview
 
-| Status        | ID                                                                                                                          | Title                                                                               | Source                                                  |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [implemented] | [RET-SEARCH-BUDGET](#ret-search-budget-bf-query-folds-diacritics-with-section-anchors-and-bf-read---budget-never-overflows) | bf query folds diacritics with section anchors and bf read --budget never overflows | [`claim_retrieval_test.go`](../claim_retrieval_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [RET-SEARCH-BUDGET](#ret-search-budget-bf-query-folds-diacritics-with-section-anchors-and-bf-read---budget-never-overflows) | bf query folds diacritics with section anchors and bf read --budget never overflows | [`claim_retrieval_test.go`](../claim_retrieval_test.go) (`TestClaimRetrievalFTSViewsAndBudget`) |
 
 ## RET-SEARCH-BUDGET: bf query folds diacritics with section anchors and bf read --budget never overflows
 
@@ -24,4 +24,8 @@ Steps:
 - [x] bf export scrubs private notes/sections and omits search: exclude
 - [x] Native bf eval evaluates query, read, export_view, and MRR in-process
 
-Status: [implemented] | Source: [`claim_retrieval_test.go`](../claim_retrieval_test.go) | Tags: `retrieval` `security`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_retrieval_test.go`](../claim_retrieval_test.go) (`TestClaimRetrievalFTSViewsAndBudget`)
+- Tags: `retrieval` `security`

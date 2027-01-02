@@ -8,10 +8,10 @@ Confinement via os.Root, symlink rejection, private 0700/0600 permissions, and r
 
 ## Overview
 
-| Status        | ID                                                                                                     | Title                                                            | Source                                              |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | --------------------------------------------------- |
-| [implemented] | [STOR-CONFINEMENT](#stor-confinement-symlinks-inside-note-folders-and-sqlite-wal-sidecars-fail-closed) | Symlinks inside note folders and SQLite WAL sidecars fail closed | [`claim_storage_test.go`](../claim_storage_test.go) |
-| [implemented] | [STOR-V41-REGRESSIONS](#stor-v41-regressions-view-export-scrubbing-table-search-citations-and-logs--n) | View export scrubbing, table search, citations, and logs -n      | [`claim_storage_test.go`](../claim_storage_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [STOR-CONFINEMENT](#stor-confinement-symlinks-inside-note-folders-and-sqlite-wal-sidecars-fail-closed) | Symlinks inside note folders and SQLite WAL sidecars fail closed | [`claim_storage_test.go`](../claim_storage_test.go) (`TestClaimStorageSymlinkAndSidecarRejection`) |
+| [implemented] | [STOR-V41-REGRESSIONS](#stor-v41-regressions-view-export-scrubbing-table-search-citations-and-logs--n) | View export scrubbing, table search, citations, and logs -n | [`claim_storage_test.go`](../claim_storage_test.go) (`TestClaimV41SafetyAndParityRegressions`) |
 
 ## STOR-CONFINEMENT: Symlinks inside note folders and SQLite WAL sidecars fail closed
 
@@ -22,7 +22,11 @@ Steps:
 - [x] Inject -wal sidecar and confirm query falls back to scan with warning
 - [x] Plant symlink inside concepts/ and verify bf build fails closed
 
-Status: [implemented] | Source: [`claim_storage_test.go`](../claim_storage_test.go) | Tags: `security` `storage`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_storage_test.go`](../claim_storage_test.go) (`TestClaimStorageSymlinkAndSidecarRejection`)
+- Tags: `security` `storage`
 
 ## STOR-V41-REGRESSIONS: View export scrubbing, table search, citations, and logs -n
 
@@ -34,4 +38,8 @@ Steps:
 - [x] Verify bf export drops private section below ../ link
 - [x] Verify bf logs -n 2 returns at most 2 entries
 
-Status: [implemented] | Source: [`claim_storage_test.go`](../claim_storage_test.go) | Tags: `regression` `security` `storage`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_storage_test.go`](../claim_storage_test.go) (`TestClaimV41SafetyAndParityRegressions`)
+- Tags: `regression` `security` `storage`

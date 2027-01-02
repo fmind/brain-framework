@@ -8,11 +8,11 @@ Plain text default output, global --json structured envelopes, command-scoped --
 
 ## Overview
 
-| Status        | ID                                                                                                                                                   | Title                                                                                                                    | Source                                      |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| [implemented] | [CLI-COLOR](#cli-color-color-flags-and-no_color-disable-ansi-escapes-reliably)                                                                       | Color flags and NO_COLOR disable ANSI escapes reliably                                                                   | [`claim_cli_test.go`](../claim_cli_test.go) |
-| [implemented] | [CLI-DOCTOR](#cli-doctor-bf-doctor-unifies-status-check-orphan-and-optional-eval-auditing-strictly-read-only)                                        | bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only                                   | [`claim_cli_test.go`](../claim_cli_test.go) |
-| [implemented] | [CLI-ENVELOPE](#cli-envelope-plain-text-is-default-on-stdout---json-emits-structured-envelopes-and-pre-report-errors-emit-structured-json-to-stderr) | Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr | [`claim_cli_test.go`](../claim_cli_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [CLI-COLOR](#cli-color-color-flags-and-no_color-disable-ansi-escapes-reliably) | Color flags and NO_COLOR disable ANSI escapes reliably | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIColorControl`) |
+| [implemented] | [CLI-DOCTOR](#cli-doctor-bf-doctor-unifies-status-check-orphan-and-optional-eval-auditing-strictly-read-only) | bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIDoctor`) |
+| [implemented] | [CLI-ENVELOPE](#cli-envelope-plain-text-is-default-on-stdout---json-emits-structured-envelopes-and-pre-report-errors-emit-structured-json-to-stderr) | Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIDefaultsAndErrors`) |
 
 ## CLI-COLOR: Color flags and NO_COLOR disable ANSI escapes reliably
 
@@ -23,7 +23,11 @@ Steps:
 - [x] Verify NO_COLOR suppresses ANSI escapes
 - [x] Verify --no-color overrides --color=always
 
-Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIColorControl`)
+- Tags: `cli`
 
 ## CLI-DOCTOR: bf doctor unifies status, check, orphan, and optional eval auditing strictly read-only
 
@@ -34,7 +38,11 @@ Steps:
 - [x] Healthy brain passes bf doctor --json
 - [x] Orphan warning passes default doctor and fails --strict
 
-Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `health`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIDoctor`)
+- Tags: `cli` `health`
 
 ## CLI-ENVELOPE: Plain text is default on stdout, --json emits structured envelopes, and pre-report errors emit structured JSON to stderr
 
@@ -48,4 +56,8 @@ Steps:
 - [x] Verify cut v40 commands timers and intent are absent
 - [x] Verify version, help, completion, and schema commands
 
-Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `contract`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIDefaultsAndErrors`)
+- Tags: `cli` `contract`

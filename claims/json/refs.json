@@ -48,7 +48,7 @@
     "total": 1
   },
   "description": "Bidirectional link queries (--links-to and --links-from), anchor validation, and link-ID readouts.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "refs",
   "title": "Links & References"
 }

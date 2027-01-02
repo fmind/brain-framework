@@ -52,7 +52,7 @@
     "total": 1
   },
   "description": "Nested .bf/state/loops/<name>.json state, isolated execution, exit 10/75 handling, pause/resume/reset/prune, and log filtering.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "loops",
   "title": "Loops & State"
 }

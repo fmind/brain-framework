@@ -8,9 +8,9 @@ Event bus emission, dedupe, default hiding of notes.built, and clean SIGTERM shu
 
 ## Overview
 
-| Status        | ID                                                                                                                                      | Title                                                                                        | Source                                          |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| [implemented] | [WATCH-EVENTS-SIGTERM](#watch-events-sigterm-bf-emit-deduplicates-events-hides-notesbuilt-by-default-and-bf-watch-exits-143-on-sigterm) | bf emit deduplicates events, hides notes.built by default, and bf watch exits 143 on SIGTERM | [`claim_watch_test.go`](../claim_watch_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [WATCH-EVENTS-SIGTERM](#watch-events-sigterm-bf-emit-deduplicates-events-hides-notesbuilt-by-default-and-bf-watch-exits-143-on-sigterm) | bf emit deduplicates events, hides notes.built by default, and bf watch exits 143 on SIGTERM | [`claim_watch_test.go`](../claim_watch_test.go) (`TestClaimWatchEventsAndCleanShutdown`) |
 
 ## WATCH-EVENTS-SIGTERM: bf emit deduplicates events, hides notes.built by default, and bf watch exits 143 on SIGTERM
 
@@ -21,4 +21,8 @@ Steps:
 - [x] Emit duplicate event and confirm dedupe plus internal event hiding
 - [x] Start headless bf watch --jsonl and stop via SIGTERM
 
-Status: [implemented] | Source: [`claim_watch_test.go`](../claim_watch_test.go) | Tags: `events` `watch`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_watch_test.go`](../claim_watch_test.go) (`TestClaimWatchEventsAndCleanShutdown`)
+- Tags: `events` `watch`

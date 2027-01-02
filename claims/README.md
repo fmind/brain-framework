@@ -1,5 +1,7 @@
 # Claims
 
+Agreed defaults, non-goals, and operational budgets for Brain Framework (`bf` v0.45) that sit alongside the executable specs in README.md.
+
 See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions.
 
 | Total | Implemented | Todo | Skipped | Broken |

@@ -8,11 +8,11 @@ Strict YAML 1.2 bf.yaml 0.45 validation, view discovery locks, group inheritance
 
 ## Overview
 
-| Status        | ID                                                                                                                                               | Title                                                                                                             | Source                                            |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| [implemented] | [CFG-045-FEATURES](#cfg-045-features-bf-045-supports-group-extends-partial-ingest-loop-timing-exportsource_filters-eval-schema-and-status-grace) | bf 0.45 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace | [`claim_config_test.go`](../claim_config_test.go) |
-| [implemented] | [CFG-045-STRICT](#cfg-045-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-fields)                                         | bf rejects unsupported versions, YAML anchors/aliases, and removed fields                                         | [`claim_config_test.go`](../claim_config_test.go) |
-| [implemented] | [CFG-VIEW-LOCK](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed)                                                                        | BF_VIEW locks brain discovery fail-closed                                                                         | [`claim_config_test.go`](../claim_config_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [CFG-045-FEATURES](#cfg-045-features-bf-045-supports-group-extends-partial-ingest-loop-timing-exportsource_filters-eval-schema-and-status-grace) | bf 0.45 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace | [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigV26FeaturesAndEvalSchema`) |
+| [implemented] | [CFG-045-STRICT](#cfg-045-strict-bf-rejects-unsupported-versions-yaml-anchorsaliases-and-removed-fields) | bf rejects unsupported versions, YAML anchors/aliases, and removed fields | [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigVersion24AndStrictYAML`) |
+| [implemented] | [CFG-VIEW-LOCK](#cfg-view-lock-bf_view-locks-brain-discovery-fail-closed) | BF_VIEW locks brain discovery fail-closed | [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigViewDiscoveryLock`) |
 
 ## CFG-045-FEATURES: bf 0.45 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace
 
@@ -25,7 +25,11 @@ Steps:
 - [x] Block live query on export.source_filters view and export scrubbed copy
 - [x] Accept bf status and bf doctor grace flags
 
-Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `loops` `retrieval`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigV26FeaturesAndEvalSchema`)
+- Tags: `config` `loops` `retrieval`
 
 ## CFG-045-STRICT: bf rejects unsupported versions, YAML anchors/aliases, and removed fields
 
@@ -43,10 +47,18 @@ Steps:
 - [x] Reject removed_top_level_exclude_attrs
 - [x] Accept valid 0.45 group run, require_network, and debounce inheritance
 
-Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `security`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigVersion24AndStrictYAML`)
+- Tags: `config` `security`
 
 ## CFG-VIEW-LOCK: BF_VIEW locks brain discovery fail-closed
 
 When BF_VIEW is set, attempting to override to a different brain root via --brain fails closed.
 
-Status: [implemented] | Source: [`claim_config_test.go`](../claim_config_test.go) | Tags: `config` `security`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_config_test.go`](../claim_config_test.go) (`TestClaimConfigViewDiscoveryLock`)
+- Tags: `config` `security`

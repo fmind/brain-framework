@@ -125,7 +125,7 @@
     "total": 3
   },
   "description": "Plain text default output, global --json structured envelopes, command-scoped --jsonl and --raw, flag interleaving, color precedence, shell completion, and removed v40 commands.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "cli",
   "title": "CLI"
 }

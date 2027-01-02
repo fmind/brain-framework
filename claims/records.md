@@ -8,9 +8,9 @@ Upsert/snapshot ingestion, removal guards, forgotten tombstones, and duplicate r
 
 ## Overview
 
-| Status        | ID                                                                                            | Title                                                               | Source                                              |
-| ------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------- |
-| [implemented] | [REC-INGEST](#rec-ingest-bf-ingest-enforces-snapshot-removal-guards-and-forgotten-tombstones) | bf ingest enforces snapshot removal guards and forgotten tombstones | [`claim_records_test.go`](../claim_records_test.go) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [REC-INGEST](#rec-ingest-bf-ingest-enforces-snapshot-removal-guards-and-forgotten-tombstones) | bf ingest enforces snapshot removal guards and forgotten tombstones | [`claim_records_test.go`](../claim_records_test.go) (`TestClaimRecordsIngestSnapshotAndForgotten`) |
 
 ## REC-INGEST: bf ingest enforces snapshot removal guards and forgotten tombstones
 
@@ -22,4 +22,8 @@ Steps:
 - [x] Snapshot removing \>50% refuses without --allow-removal
 - [x] Pure-append fast path does not bypass .forgotten tombstones
 
-Status: [implemented] | Source: [`claim_records_test.go`](../claim_records_test.go) | Tags: `records`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_records_test.go`](../claim_records_test.go) (`TestClaimRecordsIngestSnapshotAndForgotten`)
+- Tags: `records`
