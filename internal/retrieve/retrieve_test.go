@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/retrieve"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/retrieve"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -23,7 +23,7 @@ func setupTestBrain(t *testing.T) (*fsx.Store, *config.Config) {
 	if _, err := records.InitBrain(ctx, dir, "testbrain", "Retrieve tests.", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: testbrain
 timezone: UTC
 sources:

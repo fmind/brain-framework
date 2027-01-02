@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/eval"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/eval"
+	"github.com/fmind/brain-framework/internal/fsx"
 )
 
 // DoctorOptions configures bf doctor.

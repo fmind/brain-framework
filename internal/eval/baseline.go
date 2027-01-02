@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 type baselineTarget struct {

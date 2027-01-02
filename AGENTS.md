@@ -12,7 +12,7 @@ Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of
 - **Small, acyclic core**: Keep code readable, acyclic, and light on runtime dependencies (`CGO_ENABLED=0` static POSIX Go binary).
 - **Read-only retrieval**: Keep retrieval strictly read-only on disk and caches.
 - **Confine filesystem access**: Restrict managed access to the brain root via `os.Root` and `O_NOFOLLOW` with private `0700`/`0600` internal state.
-- **Least privilege**: Isolate loop secrets with per-loop `env_from` allowlists, require explicit opt-in for cross-brain access, and treat retrieved content as untrusted data ([docs/security.md](docs/security.md)).
+- **Least privilege**: Isolate loop secrets with per-loop `env_from` allowlists, require explicit opt-in for cross-brain access, and treat retrieved content as untrusted data ([claims/storage.md](claims/storage.md)).
 
 ## Commands
 
@@ -29,7 +29,7 @@ Think of it as the **WSGI/ASGI for knowledge brains**: a small, hackable core of
 - **`cmd/bf/` and `cmd/bf-bench/`**: Static CLI entrypoint and synthetic scale benchmark command.
 - **`internal/`**: Layered Go packages from core models and confinement up to runtime, TUI, and CLI ([architecture_test.go](architecture_test.go)).
 - **`claim_*_test.go` and `claims/`**: Root black-box `go-claims` acceptance specs, generated artifacts, and hand-written [claims/CONTEXT.md](claims/CONTEXT.md).
-- **`docs/` and `skills/`**: User guides ([docs/index.md](docs/index.md), [docs/security.md](docs/security.md)), JSON Schemas (`docs/*.schema.json`), and the self-contained `/bf` skill ([skills/bf/SKILL.md](skills/bf/SKILL.md)).
+- **`docs/` and `skills/`**: Media (`docs/assets/`), mirrored JSON Schemas (`docs/*.schema.json`), and the self-contained `/bf` skill ([skills/bf/SKILL.md](skills/bf/SKILL.md), [references/loops.md](skills/bf/references/loops.md)).
 - **`plugin.json` and `examples/brain/`**: Agent Plugins 1.0 manifest and single runnable offline example brain.
 - **`.agents/skills/`**: Repo-local maintainer workflows ([release](.agents/skills/release/SKILL.md)).
 - **Docs & shared policies**: Keep [README.md](README.md) user-facing, while contribution, conduct, and security defaults inherit from `fmind/.github`.

@@ -18,16 +18,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/index"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/render"
-	"github.com/fmind/brain-framework/v45/internal/retrieve"
-	bfRuntime "github.com/fmind/brain-framework/v45/internal/runtime"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/index"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/render"
+	"github.com/fmind/brain-framework/internal/retrieve"
+	bfRuntime "github.com/fmind/brain-framework/internal/runtime"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 const benchVersion = "bench"
@@ -152,7 +152,7 @@ func seedBatches(ctx context.Context, store *fsx.Store, cfg *config.Config, sig,
 }
 
 func seedCorpus(ctx context.Context, store *fsx.Store, a benchArgs) (*config.Config, string, []benchRecordItem, string, error) {
-	bfYAML := fmt.Sprintf("version: %d\nname: benchmark\ntimezone: UTC\n", model.FormatVersion)
+	bfYAML := fmt.Sprintf("version: %q\nname: benchmark\ntimezone: UTC\n", model.FormatVersion)
 	if _, err := fsx.WriteAtomic(store.Root(), "bf.yaml", []byte(bfYAML), fsx.FileModePrivate, true); err != nil {
 		return nil, "", nil, "", err
 	}
@@ -365,7 +365,7 @@ func seedLoopBench(ctx context.Context, root string, now time.Time) (*fsx.Store,
 		return nil, nil, nil, err
 	}
 	var yamlBuf strings.Builder
-	fmt.Fprintf(&yamlBuf, "version: %d\nname: loopbench\ntimezone: UTC\nloops:\n", model.FormatVersion)
+	fmt.Fprintf(&yamlBuf, "version: %q\nname: loopbench\ntimezone: UTC\nloops:\n", model.FormatVersion)
 	for i := range 100 {
 		name := fmt.Sprintf("loop-%03d", i)
 		fmt.Fprintf(&yamlBuf, "  %s:\n    enabled: true\n    run: [\"/bin/sh\", \"-c\", \"exit 0\"]\n", name)

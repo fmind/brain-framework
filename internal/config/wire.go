@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 type wireConfig struct {
-	Version     int                    `json:"version"`
+	Version     string                 `json:"version"`
 	Name        string                 `json:"name"`
 	Description string                 `json:"description"`
 	Timezone    string                 `json:"timezone"`

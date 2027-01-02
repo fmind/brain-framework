@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/index"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/index"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 func TestIndexV8SchemaAndLegacyV7Rebuild(t *testing.T) {

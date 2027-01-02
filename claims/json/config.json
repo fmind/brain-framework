@@ -10,7 +10,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Validate v27 config and loops"
+              "title": "Validate 0.45 config and loops"
             },
             {
               "status": "passed",
@@ -28,7 +28,7 @@
         }
       ],
       "declared_status": "implemented",
-      "id": "CFG-V27-FEATURES",
+      "id": "CFG-045-FEATURES",
       "id_explicit": true,
       "qualname": "TestClaimConfigV26FeaturesAndEvalSchema",
       "section": null,
@@ -36,13 +36,13 @@
         "path": "claim_config_test.go"
       },
       "status": "implemented",
-      "summary": "Version 27 configs inherit group defaults via extends, merge partial ingest overrides, accept loop active_hours/debounce, export views with export.source_filters, expose bf schema eval, and support bf status/doctor --min-failures/--failure-grace.",
+      "summary": "Version \"0.45\" configs inherit group defaults via extends, merge partial ingest overrides, accept loop active_hours/debounce, export views with export.source_filters, expose bf schema eval, and support bf status/doctor --min-failures/--failure-grace.",
       "tags": [
         "config",
         "loops",
         "retrieval"
       ],
-      "title": "bf v27 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace"
+      "title": "bf 0.45 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace"
     },
     {
       "cases": [
@@ -54,7 +54,15 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Reject wrong_version_26"
+              "title": "Reject legacy_integer_version"
+            },
+            {
+              "status": "passed",
+              "title": "Reject unquoted_float_version"
+            },
+            {
+              "status": "passed",
+              "title": "Reject wrong_string_version"
             },
             {
               "status": "passed",
@@ -78,13 +86,13 @@
             },
             {
               "status": "passed",
-              "title": "Accept valid v27 group run, require_network, and debounce inheritance"
+              "title": "Accept valid 0.45 group run, require_network, and debounce inheritance"
             }
           ]
         }
       ],
       "declared_status": "implemented",
-      "id": "CFG-V27-STRICT",
+      "id": "CFG-045-STRICT",
       "id_explicit": true,
       "qualname": "TestClaimConfigVersion24AndStrictYAML",
       "section": null,
@@ -92,7 +100,7 @@
         "path": "claim_config_test.go"
       },
       "status": "implemented",
-      "summary": "bf.yaml must be version 27 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, allow_intents, network, or top-level view export rules.",
+      "summary": "bf.yaml must be version \"0.45\" strict YAML 1.2 without anchors, aliases, duplicate keys, gate, allow_intents, network, or top-level view export rules.",
       "tags": [
         "config",
         "security"
@@ -133,7 +141,7 @@
     "todo": 0,
     "total": 3
   },
-  "description": "Strict YAML 1.2 bf.yaml v27 validation, view discovery locks, group inheritance, and removed fields.",
+  "description": "Strict YAML 1.2 bf.yaml 0.45 validation, view discovery locks, group inheritance, and removed fields.",
   "schema_version": 2,
   "slug": "config",
   "title": "Configuration"

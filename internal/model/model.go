@@ -13,7 +13,7 @@ import (
 
 const (
 	// FormatVersion is the current bf.yaml format version.
-	FormatVersion = 27
+	FormatVersion = "0.45"
 	// IndexSchemaVersion is the current disposable SQLite FTS5 cache version.
 	IndexSchemaVersion = 8
 	// NotesFile is the canonical compiled notes JSONL file relative to the brain root.

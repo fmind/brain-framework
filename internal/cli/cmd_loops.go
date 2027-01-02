@@ -12,13 +12,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/render"
-	"github.com/fmind/brain-framework/v45/internal/runtime"
-	"github.com/fmind/brain-framework/v45/internal/state"
-	"github.com/fmind/brain-framework/v45/internal/tui"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/render"
+	"github.com/fmind/brain-framework/internal/runtime"
+	"github.com/fmind/brain-framework/internal/state"
+	"github.com/fmind/brain-framework/internal/tui"
 )
 
 func (e *runtimeEnv) cmdRun() *cli.Command {

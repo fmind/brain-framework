@@ -1,53 +1,41 @@
 ---
 name: release
-description: "Release brain-framework Go binaries to GitHub Releases, Linux packages, and Homebrew when the owner authorizes a release or vX.Y.Z tag."
-license: MIT
-metadata:
-  kind: task
-  author: Médéric HURIER (Fmind)
-  source: github.com/fmind/brain-framework/tree/main/.agents/skills/release
-  created: "2026-11-29"
-  updated: "2026-12-24"
+description: "Prepare and verify brain-framework manifest, schema, and skill deltas for an authorized Go release."
 ---
 
 # Release
 
-Maintainer checklist for **explicitly authorized** releases from a clean `main` checkout.
+Repo-specific delta checklist for explicitly authorized `brain-framework` releases.
 
-[CD](../../../.github/workflows/cd.yml) runs CI, builds static POSIX Go binaries with GoReleaser v2 (`linux`/`darwin`, `amd64`/`arm64`), packages `apk`/`archlinux`/`deb`/`rpm` with shell completions, attests artifacts with `actions/attest`, publishes GitHub Releases, and updates `fmind/homebrew-tap`.
+Follow the global `git-delivery/release` and `go/release` skills for signed tagging, CI/CD watching, immutable release checks, SLSA attestations, Homebrew tap verification, and Go proxy checks.
 
-Never move a published tag or publish manually.
+## Repo deltas
 
-## Workflow
+### 1. Bump version metadata
 
-### 1. Check version metadata
+- Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json) and update the pinned version check in [metadata_test.go](../../../metadata_test.go).
+- Confirm `compatibility:` in [skills/bf/SKILL.md](../../../skills/bf/SKILL.md) matches series `0.Y` (for `v0.*`) or major `X` (for `v1+`), and keep `model.FormatVersion` synced to `0.Y` on breaking `bf.yaml` changes.
+- Confirm `docs/*.schema.json` stays byte-identical to `internal/config/schemas/` on any schema bump.
 
-- Confirm `version` in [plugin.json](../../../plugin.json) matches target release `X.Y.Z`.
-- Confirm `compatibility:` in [skills/bf/SKILL.md](../../../skills/bf/SKILL.md) matches major `X`.
-- Confirm `docs/bf.schema.json` matches any breaking `bf.yaml` version bump.
-- Confirm `WORKFLOW_DISPATCH_TOKEN` exists in the `release` GitHub environment (`gh secret list --env release`).
+### 2. Run repo-specific qualification checks
 
-### 2. Verify locally
-
-- Run `mise run format && mise run all && mise run vuln` and inspect `git diff`.
-
-### 3. Commit and push `main`
-
-- Commit `chore(release): release vX.Y.Z` and push `origin main`.
-- Wait for [CI](../../../.github/workflows/ci.yml) to pass on that commit.
-
-### 4. Tag to publish
-
-- Create and push a signed annotated tag carrying the release notes (`--cleanup=verbatim` preserves `#` headings).
-- For major releases, list manual migration steps under `### Breaking changes`.
+- Run the manifest contract test, full offline gate, vulnerability scan, and GoReleaser snapshot build before committing `chore(release): vX.Y.Z` and pushing `main`.
 
 ```bash
-git tag -s --cleanup=verbatim vX.Y.Z -m vX.Y.Z
-git push origin refs/tags/vX.Y.Z
+BF_RELEASE_TAG="vX.Y.Z" go test -count=1 -run '^TestPluginManifestAndSkillContract$' .
+mise run format
+mise run all
+mise run vuln
+goreleaser release --snapshot --clean
+mise run clean
 ```
 
-### 5. Confirm publication
+### 3. Tag and verify via global release skills
 
-- Verify the [CD](../../../.github/workflows/cd.yml) run succeeded.
-- Verify GitHub Release archives, checksums, packages, artifact attestations, and `fmind/homebrew-tap` cask update (`Casks/bf.rb`).
-- Confirm `bf` is listed accurately in the `fmind/homebrew-tap` `README.md` table when onboarding or changing its description.
+- Push `main`, wait for exact-HEAD CI, and push signed tag `refs/tags/vX.Y.Z` (`--cleanup=verbatim` when carrying Markdown release notes, listing migration steps under `### Breaking changes` on major releases).
+- Run the global `verify_release.py` verifier (`--commit`, `--wait 120`) to verify release immutability, checksums, SLSA attestations, `Casks/bf.rb`, and `proxy.golang.org`.
+
+## Documentation
+
+- [CD workflow](../../../.github/workflows/cd.yml)
+- [GoReleaser config](../../../.goreleaser.yaml)

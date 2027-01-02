@@ -11,7 +11,7 @@ import (
 	"github.com/yuin/goldmark/util"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 const maxInlineScrubDepth = 64

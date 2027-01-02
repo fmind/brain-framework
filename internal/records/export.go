@@ -19,10 +19,10 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/markdown"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/markdown"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 const (
@@ -54,7 +54,7 @@ type ExportViewResult struct {
 }
 
 // ExportView materializes a declared view allowlist as a standalone, scrubbed,
-// indexed brain (version 27, omitting search: exclude on view-allowlisted sources),
+// indexed brain (version "0.45", omitting search: exclude on view-allowlisted sources),
 // locking .bf/locks/view-<viewName>.lock before validation or reuse checks.
 func ExportView(ctx context.Context, store *fsx.Store, cfg *config.Config, version string, opts ExportViewOptions) (ExportViewResult, error) {
 	viewName := strings.TrimSpace(opts.ViewName)
@@ -459,7 +459,7 @@ func writeStagedExport(store, stage *fsx.Store, cfg *config.Config, view config.
 		Sources     []string `yaml:"sources,omitempty"`
 	}
 	type exportConfigDoc struct {
-		Version     int                        `yaml:"version"`
+		Version     string                     `yaml:"version"`
 		Name        string                     `yaml:"name"`
 		Timezone    string                     `yaml:"timezone"`
 		Description string                     `yaml:"description,omitempty"`

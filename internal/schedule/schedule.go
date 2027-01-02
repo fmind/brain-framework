@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/cronexpr"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/cronexpr"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 const (

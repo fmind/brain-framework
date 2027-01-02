@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/yaml12"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/yaml12"
 )
 
 func TestParseYAML12Strict(t *testing.T) {
@@ -48,7 +48,7 @@ func TestParseYAML12Strict(t *testing.T) {
 func TestConfigV24GroupInheritanceAndCuts(t *testing.T) {
 	t.Parallel()
 	raw := `
-version: 27
+version: "0.45"
 name: demo
 timezone: Europe/Paris
 concurrency:
@@ -101,26 +101,29 @@ loops:
 	if chat.Mode != "daemon" || len(chat.Run) != 2 || chat.Pool != "" || chat.Timeout != 0 {
 		t.Fatalf("unexpected daemon inheritance: %+v", chat)
 	}
-	// Removed v40/v41 fields, missing run:, dual source declarations, invalid cron, and version 24 must fail closed.
+	// Removed fields, missing run:, dual source declarations, invalid cron, and unsupported/unquoted versions must fail closed.
 	rejected := []string{
 		"version: 26\nname: demo\n",
-		"version: 27\nname: demo\nwatch:\n  network_probe: [true]\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    network: true\n",
-		"version: 27\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    exclude_attrs:\n      scope: private\n",
-		"version: 27\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    run: [/bin/true]\n    ingest: upsert\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"0 25 * * *\"\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"@dayly\"\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 5m\n        max_delay: 1m\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    gate: [echo, hi]\n",
-		"version: 27\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
-		"version: 27\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
-		"version: 27\nname: demo\nenv:\n  BF_BRAIN: /x\n",
-		"version: 27\nname: demo\nloops:\n  notes:\n    run: [/bin/true]\n    ingest: upsert\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    ingest: {}\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    window: {}\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    ingest: upsert\n",
+		"version: 27\nname: demo\n",
+		"version: 0.45\nname: demo\n",
+		"version: \"0.44\"\nname: demo\n",
+		"version: \"0.45\"\nname: demo\nwatch:\n  network_probe: [true]\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    network: true\n",
+		"version: \"0.45\"\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    exclude_attrs:\n      scope: private\n",
+		"version: \"0.45\"\nname: demo\nsources:\n  dup:\n    search: include\nloops:\n  dup:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"0 25 * * *\"\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when: \"@dayly\"\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 5m\n        max_delay: 1m\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    gate: [echo, hi]\n",
+		"version: \"0.45\"\nname: demo\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: [x.y]\n",
+		"version: \"0.45\"\nname: demo\nenv:\n  LD_PRELOAD: /x\n",
+		"version: \"0.45\"\nname: demo\nenv:\n  BF_BRAIN: /x\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  notes:\n    run: [/bin/true]\n    ingest: upsert\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    ingest: {}\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    window: {}\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            \"bad key\": 1\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - event:\n          where:\n            source:\n              in: [[nested]]\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    ingest: upsert\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -129,7 +132,7 @@ loops:
 	}
 	// ingest: false is allowed alongside emit: so loops can opt out of group ingest.
 	optOutYAML := `
-version: 27
+version: "0.45"
 name: demo
 groups:
   g:
@@ -218,7 +221,7 @@ func TestBlockedEnvKeys(t *testing.T) {
 	if config.IsBlockedEnvKey("GH_TOKEN") {
 		t.Fatal("unexpected blocked allowed env key")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: demo\nenv:\n  HTTP_PROXY: http://evil\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: demo\nenv:\n  HTTP_PROXY: http://evil\n")); err == nil {
 		t.Fatal("expected blocked proxy key error")
 	}
 }
@@ -226,7 +229,7 @@ func TestBlockedEnvKeys(t *testing.T) {
 func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: 27\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "bf.yaml"), []byte("version: \"0.45\"\nname: main\nviews:\n  pub:\n    notes: [concepts]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
@@ -256,7 +259,7 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 		if err := json.Unmarshal(emb, &sch); err != nil {
 			t.Fatalf("unmarshal %s schema: %v", name, err)
 		}
-		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/" + name + ".schema.json"}); err != nil {
+		if _, err := sch.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://raw.githubusercontent.com/fmind/brain-framework/v0.45.0/docs/" + name + ".schema.json"}); err != nil {
 			t.Fatalf("compile %s schema: %v", name, err)
 		}
 	}
@@ -265,10 +268,10 @@ func TestDiscoverBrainViewLockAndSchemas(t *testing.T) {
 func TestConfigRefactorHardening(t *testing.T) {
 	t.Parallel()
 	rejected := []string{
-		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
-		"version: 27\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n        max_delay: 10m\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    when:\n      - every: 1h\n        cron: \"0 * * * *\"\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    when: [\"1h\", \"60m\"]\n",
+		"version: \"0.45\"\nname: demo\nloops:\n  a:\n    when:\n      - event:\n          kind: x.y\n          where:\n            tag: \"bad\\u001bctrl\"\n",
 	}
 	for _, y := range rejected {
 		if _, err := config.ParseBytes([]byte(y)); err == nil {
@@ -277,7 +280,7 @@ func TestConfigRefactorHardening(t *testing.T) {
 	}
 	// Also confirm the raw JSON Schema itself rejects {every, cron} without max_delay.
 	if err := config.ValidateConfigDoc(map[string]any{
-		"version": 27,
+		"version": "0.45",
 		"name":    "demo",
 		"loops": map[string]any{
 			"a": map[string]any{
@@ -290,7 +293,7 @@ func TestConfigRefactorHardening(t *testing.T) {
 
 	// Case-colliding exclude_attrs keys merge deterministically in sorted order.
 	mergeYAML := `
-version: 27
+version: "0.45"
 name: demo
 views:
   pub:

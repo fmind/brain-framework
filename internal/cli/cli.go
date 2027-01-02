@@ -13,10 +13,10 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/render"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/render"
 )
 
 // ErrSIGINT signals exit code 130 when interrupted by os.Interrupt.

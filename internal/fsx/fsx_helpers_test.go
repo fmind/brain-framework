@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/internal/fsx"
 )
 
 func TestFSXAdditionalHelpersAndAbsGuards(t *testing.T) {

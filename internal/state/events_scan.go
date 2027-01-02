@@ -8,8 +8,8 @@ import (
 	"os"
 	"slices"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 func (b *EventBus) findDedupeHits(wanted map[dedupeKey]bool) (map[dedupeKey]Event, error) {

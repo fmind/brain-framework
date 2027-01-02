@@ -8,14 +8,14 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/eval"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/render"
-	"github.com/fmind/brain-framework/v45/internal/retrieve"
-	"github.com/fmind/brain-framework/v45/internal/tui"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/eval"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/render"
+	"github.com/fmind/brain-framework/internal/retrieve"
+	"github.com/fmind/brain-framework/internal/tui"
 )
 
 func (e *runtimeEnv) cmdQuery() *cli.Command {

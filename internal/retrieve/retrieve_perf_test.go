@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/eval"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/index"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/retrieve"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/eval"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/index"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/retrieve"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
@@ -25,7 +25,7 @@ func TestReviewSQLiteMatchesJSONLFallback(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "revpar", "Review parity", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: revpar
 timezone: UTC
 sources:
@@ -136,7 +136,7 @@ func TestLogsMtimeEarlyStop(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "logperf", "Log early stop", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: \"0.45\"\nname: logperf\ntimezone: UTC\nloops:\n  old:\n    run: [\"/bin/true\"]\n  new:\n    run: [\"/bin/true\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logsDir := filepath.Join(dir, "logs")
@@ -193,7 +193,7 @@ func TestScanFallbackParallelAndLazyScoring(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "scanperf", "Scan parallel", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: scanperf
 timezone: UTC
 sources:
@@ -285,7 +285,7 @@ func TestEvalWorkerPoolPrimaryAndExportView(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "pooltest", "Eval pool", "42.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: pooltest
 timezone: UTC
 sources:
@@ -334,7 +334,7 @@ views:
 	}
 	res, err := eval.Run(ctx, store, cfg, eval.Options{
 		Workers: 4,
-		Version: "45.0.0",
+		Version: "0.45.0",
 	})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)

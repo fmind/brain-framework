@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/records"
 )
 
 func TestExportViewSourceFiltersAndInvalidation(t *testing.T) {
@@ -27,7 +27,7 @@ func TestExportViewSourceFiltersAndInvalidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 27
+	write("bf.yaml", `version: "0.45"
 name: sfbrain
 timezone: UTC
 sources:
@@ -91,7 +91,7 @@ loops: {}
 	}
 
 	// Changing source_filters invalidates cache fingerprint.
-	write("bf.yaml", strings.ReplaceAll(`version: 27
+	write("bf.yaml", strings.ReplaceAll(`version: "0.45"
 name: sfbrain
 timezone: UTC
 sources:
@@ -126,24 +126,24 @@ loops: {}
 	}
 
 	// Empty string vs null in source_filters must invalidate export fingerprint.
-	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: \"\"\nloops: {}\n")
+	write("bf.yaml", "version: \"0.45\"\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: \"\"\nloops: {}\n")
 	cfgEmpty, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := records.ExportView(ctx, store, cfgEmpty, "45.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
+	if r, err := records.ExportView(ctx, store, cfgEmpty, "0.45.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
 		t.Fatalf("expected rebuild for empty string filter, got %+v err=%v", r, err)
 	}
-	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
+	write("bf.yaml", "version: \"0.45\"\nname: sfbrain\ntimezone: UTC\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
 	cfgNull, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := records.ExportView(ctx, store, cfgNull, "45.0.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
+	if r, err := records.ExportView(ctx, store, cfgNull, "0.45.0", records.ExportViewOptions{ViewName: "family", Dest: destDir}); err != nil || r.Reused {
 		t.Fatalf("expected rebuild for null vs empty-string filter, got %+v err=%v", r, err)
 	}
 	// Changing cfg.Brains must invalidate export fingerprint.
-	write("bf.yaml", "version: 27\nname: sfbrain\ntimezone: UTC\nbrains:\n  other: ../other\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
+	write("bf.yaml", "version: \"0.45\"\nname: sfbrain\ntimezone: UTC\nbrains:\n  other: ../other\nsources:\n  cal:\n    description: cal\n    search: exclude\nviews:\n  family:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.tag: null\nloops: {}\n")
 	cfgBrain, err := config.Load(store)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestExportViewScrubsMemoryLinksMultilineNoteLinksAndSkipLock(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 27
+	write("bf.yaml", `version: "0.45"
 name: scrubbrain
 timezone: UTC
 sources:
@@ -221,7 +221,7 @@ line](private.md), [filtered](cal:priv), [kept](cal:ok), and [q][qref].
 	}
 
 	// SkipLock must not create .bf/locks in the source brain.
-	if _, err := records.ExportView(ctx, store, cfg, "45.0.0", records.ExportViewOptions{
+	if _, err := records.ExportView(ctx, store, cfg, "0.45.0", records.ExportViewOptions{
 		ViewName: "pub",
 		Dest:     destDir,
 		SkipLock: true,

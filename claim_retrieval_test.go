@@ -24,7 +24,7 @@ func TestClaimRetrievalFTSViewsAndBudget(t *testing.T) {
 		Tags:        []string{"retrieval", "security"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", `version: 27
+		writeBrainFile(c, dir, "bf.yaml", `version: "0.45"
 name: specbrain
 timezone: UTC
 sources:

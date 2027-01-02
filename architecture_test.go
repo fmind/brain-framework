@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const archModulePath = "github.com/fmind/brain-framework/v45"
+const archModulePath = "github.com/fmind/brain-framework"
 
 var archSkipDirs = map[string]bool{
 	".git":     true,

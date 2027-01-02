@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/cli"
+	"github.com/fmind/brain-framework/internal/cli"
 )
 
 func runBF(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -117,7 +117,7 @@ func TestCLIStatusEveryAndViewGuards(t *testing.T) {
 	}
 	if err := os.WriteFile(
 		filepath.Join(dir, "bf.yaml"),
-		[]byte("version: 27\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
+		[]byte("version: \"0.45\"\nname: watchdemo\ntimezone: UTC\nviews:\n  pub:\n    notes: [concepts]\n    sources: []\nloops: {}\n"),
 		0o600,
 	); err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestCLIStatusEveryAndViewGuards(t *testing.T) {
 		{"status", "--every", "5s", "--brain", dir},
 	} {
 		var out, errBuf bytes.Buffer
-		c := cli.Run(ctx, append([]string{"bf"}, args...), &out, &errBuf, "45.0.0-test")
+		c := cli.Run(ctx, append([]string{"bf"}, args...), &out, &errBuf, "0.45.0-test")
 		if c != 0 || errBuf.String() != "" || !strings.Contains(out.String(), "watchdemo") {
 			t.Fatalf("%v: code=%d out=%q err=%q", args, c, out.String(), errBuf.String())
 		}

@@ -67,7 +67,7 @@ func TestClaimV41SafetyAndParityRegressions(t *testing.T) {
 		Tags:        []string{"storage", "security", "regression"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		cfg := `version: 27
+		cfg := `version: "0.45"
 name: specbrain
 timezone: UTC
 concurrency:

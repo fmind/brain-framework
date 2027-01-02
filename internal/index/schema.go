@@ -16,8 +16,8 @@ import (
 
 	_ "modernc.org/sqlite" // Register pure-Go SQLite driver (CGO_ENABLED=0).
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 const (

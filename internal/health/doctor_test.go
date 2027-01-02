@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestDoctorAggregatesStatusCheckOrphansAndEval(t *testing.T) {
@@ -24,7 +24,7 @@ func TestDoctorAggregatesStatusCheckOrphansAndEval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: docbrain\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    run: [\"./job.sh\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: \"0.45\"\nname: docbrain\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    run: [\"./job.sh\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "concepts/a.md"), []byte("---\ntype: concept\nstatus: stable\ncreated: 2026-12-01\nupdated: 2026-12-01\ndescription: Alpha note.\n---\n\n# Alpha\n\nSignal word.\n"), 0o600); err != nil {
@@ -43,11 +43,11 @@ func TestDoctorAggregatesStatusCheckOrphansAndEval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := records.BuildNotes(ctx, store, cfg, "45.0.0", false, nil); err != nil {
+	if _, err := records.BuildNotes(ctx, store, cfg, "0.45.0", false, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	clean, err := health.Doctor(ctx, store, cfg, health.DoctorOptions{RunEval: true, Version: "45.0.0"})
+	clean, err := health.Doctor(ctx, store, cfg, health.DoctorOptions{RunEval: true, Version: "0.45.0"})
 	if err != nil || !clean.OK || clean.ErrorCount != 0 || clean.WarningCount != 0 || clean.Eval == nil {
 		t.Fatalf("expected healthy doctor, got %+v err=%v", clean, err)
 	}
@@ -62,7 +62,7 @@ func TestDoctorAggregatesStatusCheckOrphansAndEval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "evals/cases.yaml"), []byte("cases:\n  - name: miss\n    engine: query\n    query: nonexistenttoken\n    expect_refs: [concepts/a.md]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := health.Doctor(ctx, store, cfg, health.DoctorOptions{RunEval: true, Strict: true, Version: "45.0.0"})
+	res, err := health.Doctor(ctx, store, cfg, health.DoctorOptions{RunEval: true, Strict: true, Version: "0.45.0"})
 	if err != nil || res.OK || res.ErrorCount < 2 || res.WarningCount < 1 {
 		t.Fatalf("expected failing doctor with warnings, got %+v err=%v", res, err)
 	}

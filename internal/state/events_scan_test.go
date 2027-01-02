@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/internal/fsx"
 )
 
 func TestEventsScanPropagatesPreadExactErrors(t *testing.T) {

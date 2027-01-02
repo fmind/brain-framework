@@ -40,7 +40,7 @@ Wait+Screen@10s /__M4__/
 Type@0ms `printf '%s\n' '#!/bin/sh' 'printf "OAuth token expired\n" >&2' 'exit 1' > bin/gmail-sync && chmod +x bin/gmail-sync && printf '__M''5__\n'`
 Enter
 Wait+Screen@10s /__M5__/
-Type@0ms `printf '%s\n' 'version: 27' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    run: [./bin/github-issues]' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    run: [./bin/gmail-sync]' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
+Type@0ms `printf '%s\n' 'version: "0.45"' 'name: demo' 'loops:' '  github-issues:' '    description: Sync open GitHub issues' '    run: [./bin/github-issues]' '    ingest: upsert' '    when: 5m' '  gmail-sync:' '    description: Sync Gmail threads' '    run: [./bin/gmail-sync]' '    ingest: upsert' '    when: 5m' '  nightly-review:' '    description: Check stale notes' '    run: [bf, review]' > bf.yaml && clear && printf '__M''6__\n'`
 Enter
 Wait+Screen@10s /__M6__/
 Type@0ms `printf '%s\n' '{"id":"brief","title":"Website brief","type":"doc","text":"Add a pricing table before signup.","created":"2026-11-10T09:00:00Z","updated":"2026-11-20T14:00:00Z"}' > ../brief-v2.json && bf build >/dev/null && bf check >/dev/null && printf '__M''7__\n'`

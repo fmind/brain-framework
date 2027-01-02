@@ -2,7 +2,7 @@
 name: bf
 description: "Work with a Brain Framework brain (bf, /bf): query and author Markdown notes, inspect JSONL memories, and run or debug loops, sensors, and daemons."
 license: MIT
-compatibility: Requires Brain Framework 45 (bf) on Linux or macOS.
+compatibility: Requires Brain Framework 0.45 (bf) on Linux or macOS.
 ---
 
 # Brain Framework (`/bf`)
@@ -24,7 +24,7 @@ Offline `bf` reads enter model context, so never leak private passages, refs, or
 
 ### Files and commands
 
-- **Config (`bf.yaml`, `version: 27`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
+- **Config (`bf.yaml`, `version: "0.45"`)**: Notes live in `concepts/`, `projects/`, and `actions/` (`bf build` -> `memories/_notes.jsonl`).
 - **Loops**: Standalone executables declared explicitly via `run:` (and optional `args:`) in `bf.yaml`, anywhere you prefer. Groups support `extends:`, loops accept `active_hours:`/`debounce:`/`require_network:`, and partial `ingest:` overrides inherit parent settings.
 - **Canonical data**: `memories/*.jsonl` (`0700`/`0600`, optional `schemas/<source>.json`) and private durable `logs/<loop>.jsonl`.
 - **Internal state**: Disposable `.bf/cache/index.sqlite3` (v8), `.bf/state/loops/<name>.json`, `.bf/state/events.jsonl`, and `.bf/locks/*.lock`.
@@ -32,6 +32,7 @@ Offline `bf` reads enter model context, so never leak private passages, refs, or
 - **Scoped views**: Global `--view NAME`, `BF_VIEW`, or loop/group `view:` confine `status`, `review`, `query`, and `read` fail-closed (`views.<name>.export` with `exclude_attrs` or `source_filters` requires `bf export`).
 - **Write and run commands**: `init`, `build`, `ingest`, `export`, `run`, `pause`, `resume`, `emit`, `watch`, `state reset|prune`, and `track seen|decide|cooldown`.
 - **Safety**: Preview with `--dry-run` and run loops only with authority, never on untrusted checkouts.
+- **Trust boundary**: `bf` is a single-OS-user CLI (`BF_VIEW`, `home: isolated`, and `require_network: false` are not OS sandboxes). For restricted agents, run `bf export <VIEW> <DIR>` outside and mount it read-only inside an OS sandbox (`bwrap` or container) with `env_from` empty.
 
 ## 1. Orient, Search, and Read
 

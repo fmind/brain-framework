@@ -201,7 +201,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v45.0.0/docs/eval.schema.json",
+  "$id": "https://raw.githubusercontent.com/fmind/brain-framework/v0.45.0/docs/eval.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Declarative retrieval evaluation cases for Brain Framework (evals/cases.yaml).",

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/yaml12"
+	"github.com/fmind/brain-framework/internal/yaml12"
 )
 
 func TestParseStrict_BooleansAndTypes(t *testing.T) {

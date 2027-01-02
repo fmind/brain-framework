@@ -1,4 +1,4 @@
-module github.com/fmind/brain-framework/v45/tools/govulncheck
+module github.com/fmind/brain-framework/tools/govulncheck
 
 go 1.27
 

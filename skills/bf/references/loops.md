@@ -1,6 +1,6 @@
 # Loops, Daemons, and Recovery
 
-Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: 27`).
+Reference for authoring, running, debugging, and recovering Brain Framework loops (`bf.yaml`, `version: "0.45"`).
 
 ## `bf.yaml` Loop Rules
 
@@ -35,7 +35,8 @@ Reference for authoring, running, debugging, and recovering Brain Framework loop
 - **Event triggers**: `event:` accepts `debounce:` (`1s..1h`) and `cooldown:` (`1s..7d`).
 - **Quiet hours**: Schedule and event triggers accept `active_hours: "HH:MM-HH:MM"` in brain `timezone:`.
 - **Secret allowlists**: Allowlist host environment variables in per-loop `env_from:` or `groups.<name>.env_from:` (no `.env` file loading).
-- **Blocked env keys**: Linker, proxy, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, and `BF_*` keys are blocked.
+- **Blocked env keys**: Linker, proxy, TLS, git, `UV_*`, `PIP_*`, `PATH`, `HOME`, and `BF_*` keys are blocked.
+- **Resource limits**: `bf.yaml`/`schemas/*.json` `1 MiB`, Markdown note `4 MiB`, ingest batch `16 MiB`, single JSONL `256 MiB` (`<= 20k` records sweet spot). Snapshot ingests block emptying or dropping >50% of 10+ records unless `--allow-removal` is passed.
 
 ## Streams and Environment
 

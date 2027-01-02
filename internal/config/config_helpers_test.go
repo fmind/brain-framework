@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 func TestConfigBrainsSiblingsWindowsAndViewHelpers(t *testing.T) {
@@ -21,10 +21,10 @@ func TestConfigBrainsSiblingsWindowsAndViewHelpers(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(main, "concepts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sib, "bf.yaml"), []byte("version: 27\nname: sib\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(sib, "bf.yaml"), []byte("version: \"0.45\"\nname: sib\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mainYAML := `version: 27
+	mainYAML := `version: "0.45"
 name: main
 timezone: UTC
 brains:
@@ -117,7 +117,7 @@ loops:
 		t.Fatalf("DiscoverBrain envBrain: %v", err)
 	}
 	// Check citations boolean form too.
-	if _, err := config.ParseBytes([]byte("version: 27\nname: ok\ncheck:\n  citations: true\n")); err != nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: ok\ncheck:\n  citations: true\n")); err != nil {
 		t.Fatalf("citations true failed: %v", err)
 	}
 	if _, err := config.ExpandHome("~nobody/x"); err == nil {
@@ -129,32 +129,32 @@ loops:
 	if got, err := config.ExpandHome("~/sub"); err != nil || got == "~/sub" {
 		t.Fatalf("ExpandHome ~/: %q %v", got, err)
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nloops:\n  a:\n    pool: missing\n    run: [/bin/true]\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nloops:\n  a:\n    pool: missing\n    run: [/bin/true]\n")); err == nil {
 		t.Fatal("expected unknown pool rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nviews:\n  v:\n    notes: [../escape.md]\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nviews:\n  v:\n    notes: [../escape.md]\n")); err == nil {
 		t.Fatal("expected bad view note rejection")
 	}
 	// Check group ingest false opt-out and validation rejections.
-	if _, err := config.ParseBytes([]byte("version: 27\nname: ok\ngroups:\n  g:\n    ingest: upsert\nloops:\n  a:\n    group: g\n    run: [/bin/true]\n    ingest: false\n")); err != nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: ok\ngroups:\n  g:\n    ingest: upsert\nloops:\n  a:\n    group: g\n    run: [/bin/true]\n    ingest: false\n")); err != nil {
 		t.Fatalf("ingest opt-out failed: %v", err)
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 1m\n        name: bad\n        cron: '* * * * *'\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    when:\n      - every: 1m\n        name: bad\n        cron: '* * * * *'\n")); err == nil {
 		t.Fatal("expected conflicting every+cron rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nsources:\n  s:\n    description: x\n    search: bogus\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nsources:\n  s:\n    description: x\n    search: bogus\n")); err == nil {
 		t.Fatal("expected bad source search mode rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nconcurrency:\n  pools:\n    p: 0\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nconcurrency:\n  pools:\n    p: 0\n")); err == nil {
 		t.Fatal("expected invalid pool limit rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nwatch:\n  wake_settle: -1s\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nwatch:\n  wake_settle: -1s\n")); err == nil {
 		t.Fatal("expected negative wake_settle rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\ncheck:\n  max_section_lines: -1\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\ncheck:\n  max_section_lines: -1\n")); err == nil {
 		t.Fatal("expected negative max_section_lines rejection")
 	}
-	if _, err := config.ParseBytes([]byte("version: 27\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    mode: bogus\n")); err == nil {
+	if _, err := config.ParseBytes([]byte("version: \"0.45\"\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    mode: bogus\n")); err == nil {
 		t.Fatal("expected invalid mode rejection")
 	}
 }

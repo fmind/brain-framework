@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/internal/markdown"
 )
 
 func TestScrubOutOfViewLinks(t *testing.T) {

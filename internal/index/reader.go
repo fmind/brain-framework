@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 // QueryClause represents one parsed FTS search clause.

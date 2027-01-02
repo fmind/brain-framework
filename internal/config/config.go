@@ -1,4 +1,4 @@
-// Package config parses strict YAML 1.2 bf.yaml (version 27) configurations,
+// Package config parses strict YAML 1.2 bf.yaml (version "0.45") configurations,
 // manages blocked environment keys, discovers brain roots and views,
 // and serves embedded JSON Schemas.
 package config
@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/cronexpr"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/yaml12"
+	"github.com/fmind/brain-framework/internal/cronexpr"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/yaml12"
 )
 
 const (
@@ -30,9 +30,9 @@ const (
 	maxDelaySecs        = 7 * 86400
 )
 
-// Config represents a validated bf.yaml (version 27).
+// Config represents a validated bf.yaml (version "0.45").
 type Config struct {
-	Version     int                   `json:"version"`
+	Version     string                `json:"version"`
 	Name        string                `json:"name"`
 	Description string                `json:"description,omitempty"`
 	Timezone    string                `json:"timezone"`
@@ -269,7 +269,7 @@ func (l LoopSpec) HasSchedule() bool { return len(l.Schedules) > 0 }
 // HasEvents reports whether loop has at least one event trigger.
 func (l LoopSpec) HasEvents() bool { return len(l.Events) > 0 }
 
-// Load reads, strictly parses (YAML 1.2), and validates bf.yaml (version 27) inside store.
+// Load reads, strictly parses (YAML 1.2), and validates bf.yaml (version "0.45") inside store.
 func Load(store *fsx.Store) (*Config, error) {
 	raw, err := fsx.ReadRegular(store.Root(), "bf.yaml", model.MaxSchema, false)
 	if err != nil {
@@ -282,7 +282,7 @@ func Load(store *fsx.Store) (*Config, error) {
 	return ParseBytes(raw)
 }
 
-// ParseBytes parses and validates raw bf.yaml bytes (version 27).
+// ParseBytes parses and validates raw bf.yaml bytes (version "0.45").
 func ParseBytes(raw []byte) (*Config, error) {
 	obj, err := yaml12.ParseObjectStrict(raw, "bf.yaml")
 	if err != nil {
@@ -292,16 +292,16 @@ func ParseBytes(raw []byte) (*Config, error) {
 }
 
 func parseConfigMap(obj map[string]any) (*Config, error) { //allow:dynamic-map decodes dynamic bf.yaml configuration tree
-	ver, err := requireInt(obj, "version", "bf.yaml")
+	ver, err := requireString(obj, "version", "bf.yaml")
 	if err != nil {
 		return nil, err
 	}
 	if ver != model.FormatVersion {
 		return nil, model.NewRuntimeError(
 			"unsupported_version",
-			fmt.Sprintf("bf.yaml version %d is not supported (expected %d)", ver, model.FormatVersion),
+			fmt.Sprintf("bf.yaml version %q is not supported (expected %q)", ver, model.FormatVersion),
 			nil,
-		).WithHint(fmt.Sprintf("Update bf.yaml version to %d and review breaking changes.", model.FormatVersion))
+		).WithHint(fmt.Sprintf("Update bf.yaml version to %q and review breaking changes.", model.FormatVersion))
 	}
 	raw, err := validateConfigDocBytes(obj)
 	if err != nil {
@@ -321,22 +321,23 @@ func parseConfigMap(obj map[string]any) (*Config, error) { //allow:dynamic-map d
 	return cfg, nil
 }
 
-func requireInt(m map[string]any, key, label string) (int, error) { //allow:dynamic-map decodes dynamic bf.yaml configuration tree
+func requireString(m map[string]any, key, label string) (string, error) { //allow:dynamic-map decodes dynamic bf.yaml configuration tree
 	v, ok := m[key]
 	if !ok || v == nil {
-		return 0, model.NewRuntimeError("config_error", fmt.Sprintf("%s.%s is required", label, key), nil)
+		return "", model.NewRuntimeError("config_error", fmt.Sprintf("%s.%s is required", label, key), nil)
 	}
-	switch n := v.(type) {
-	case int64:
-		return int(n), nil
-	case int:
-		return n, nil
-	default:
-		return 0, model.NewRuntimeError("config_error", label+"."+key+" must be an integer", nil)
+	s, ok := v.(string)
+	if !ok {
+		return "", model.NewRuntimeError(
+			"config_error",
+			fmt.Sprintf("%s.%s must be a quoted string (expected %q)", label, key, model.FormatVersion),
+			nil,
+		).WithHint(fmt.Sprintf("Set %s: %q in %s.", key, model.FormatVersion, label))
 	}
+	return s, nil
 }
 
-func newDefaultConfig(ver int, name string) *Config {
+func newDefaultConfig(ver, name string) *Config {
 	return &Config{
 		Version:    ver,
 		Name:       name,

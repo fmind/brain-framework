@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/eval"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/eval"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/records"
 )
 
 func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
@@ -24,7 +24,7 @@ func setupEvalBrain(t *testing.T) (*fsx.Store, *config.Config) {
 			t.Fatal(err)
 		}
 	}
-	write("bf.yaml", `version: 27
+	write("bf.yaml", `version: "0.45"
 name: evalbrain
 timezone: UTC
 sources:
@@ -118,7 +118,7 @@ func TestEvalPassingCasesAndMRR(t *testing.T) {
 
 	res, err := eval.Run(t.Context(), store, cfg, eval.Options{
 		AllowMissingMemories: true,
-		Version:              "45.0.0",
+		Version:              "0.45.0",
 	})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)
@@ -150,7 +150,7 @@ func TestEvalFailuresAndMRRCountsMissedLexical(t *testing.T) {
 	if _, err := fsx.WriteAtomic(store.Root(), "evals/cases.yaml", []byte(casesYAML), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	res, err := eval.Run(t.Context(), store, cfg, eval.Options{Version: "45.0.0"})
+	res, err := eval.Run(t.Context(), store, cfg, eval.Options{Version: "0.45.0"})
 	if err != nil {
 		t.Fatalf("Eval error: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	}
 	baseRel := ".bf/state/eval-baseline.json"
 	res1, err := eval.Run(t.Context(), store, cfg, eval.Options{
-		Version:        "45.0.0",
+		Version:        "0.45.0",
 		BaselinePath:   baseRel,
 		UpdateBaseline: true,
 	})
@@ -233,7 +233,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 		t.Fatal(err)
 	}
 	resFail, err := eval.Run(t.Context(), store, cfg, eval.Options{
-		Version:        "45.0.0",
+		Version:        "0.45.0",
 		BaselinePath:   baseRel,
 		UpdateBaseline: true,
 	})
@@ -265,7 +265,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 		t.Fatal(err)
 	}
 	resClean, err := eval.Run(t.Context(), store, cfg, eval.Options{
-		Version:        "45.0.0",
+		Version:        "0.45.0",
 		BaselinePath:   absBase,
 		UpdateBaseline: true,
 	})
@@ -281,11 +281,11 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 	if _, err := fsx.WriteAtomic(store.Root(), "concepts/aaa-alpha.md", []byte(competing), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := records.BuildNotes(t.Context(), store, cfg, "45.0.0", false, nil); err != nil {
+	if _, err := records.BuildNotes(t.Context(), store, cfg, "0.45.0", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	resDrop, err := eval.Run(t.Context(), store, cfg, eval.Options{
-		Version:        "45.0.0",
+		Version:        "0.45.0",
 		BaselinePath:   absBase,
 		UpdateBaseline: true,
 	})
@@ -314,7 +314,7 @@ func TestEvalBaselineCreateRegressionRankDropAndCommonMRR(t *testing.T) {
 		t.Fatal(err)
 	}
 	resMissing, err := eval.Run(t.Context(), store, cfg, eval.Options{
-		Version:      "45.0.0",
+		Version:      "0.45.0",
 		BaselinePath: missingBase,
 	})
 	if err != nil || resMissing.OK || resMissing.Baseline == nil || resMissing.Baseline.Exists {

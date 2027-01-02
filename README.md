@@ -109,7 +109,7 @@ bf query "product page"
 bf review
 ```
 
-Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](docs/loops.md), or browse the [example brain](examples/brain/README.md).
+Next, browse the [example brain](examples/brain/README.md), run `bf --help` or `bf schema`, or install the bundled [`/bf` skill](skills/bf/SKILL.md).
 
 ### Architecture
 
@@ -123,7 +123,7 @@ Next, read [Getting started](docs/getting-started.md), wire loops in [Loops](doc
 
 ```text
 my-brain/
-├── bf.yaml         # Declarative config (version: 27) for search, checks, and loops
+├── bf.yaml         # Declarative config (version: "0.45") for search, checks, and loops
 ├── concepts/       # Durable knowledge, standards, and conventions
 ├── projects/       # Ongoing initiatives and decisions
 ├── actions/        # Scoped requests, deliverables, and attachments
@@ -132,13 +132,13 @@ my-brain/
 └── evals/          # Declarative retrieval eval cases (cases.yaml)
 ```
 
-See the full layout in the [reference](docs/reference.md#brain-layout).
+Run `bf init` to scaffold this layout, `bf schema` for JSON Schemas, and `bf --help` for every flag and exit code.
 
 ### Coding agents
 
 Works with Claude Code, Codex, Copilot, Antigravity, Gemini CLI, OpenCode, and any terminal agent without an MCP server.
 
-Export `BF_BRAIN` and optionally install the [`/bf` skill](docs/getting-started.md#5-connect-your-ai-coding-agent) pinned to your `bf` release tag.
+Export `BF_BRAIN` and optionally install the bundled [`/bf` skill](skills/bf/SKILL.md) (or load [plugin.json](plugin.json)).
 
 ```bash
 bf status                                  # Orient: counts, attention, and scope (--loops for all)
@@ -152,10 +152,10 @@ bf review                                   # Spot stale decisions and open task
 
 ### Continuous loops
 
-Declare plain executable scripts in `bf.yaml` (`version: 27`) and supervise them with `bf watch`:
+Declare plain executable scripts in `bf.yaml` (`version: "0.45"`) and supervise them with `bf watch`:
 
 ```yaml
-version: 27
+version: "0.45"
 name: my-brain
 concurrency:
   default: 4
@@ -213,9 +213,19 @@ Skip Brain Framework if you want turnkey SaaS connectors, semantic vector search
 | `mise run all`   | Check, test with coverage, and build                                            |
 | `mise run vuln`  | Scan Go dependencies and stdlib with `govulncheck` (requires network)           |
 
-Browse the [documentation](docs/index.md) and [CLI reference](docs/reference.md).
+Run `bf --help` for CLI flags, `bf schema` for `bf.yaml`/`record`/`eval` JSON Schemas, and check [GitHub Releases](https://github.com/fmind/brain-framework/releases) before major upgrades.
+
+## AI Agents
+
+- **Skill and plugin**: Install [skills/bf/SKILL.md](skills/bf/SKILL.md) via `gh skill install fmind/brain-framework bf`, or load [plugin.json](plugin.json) ([loops reference](skills/bf/references/loops.md)).
+- **CLI and schemas**: Use `bf --help` (`--json` / `--jsonl` / `--raw`) and `bf schema` for live contracts without an MCP server.
+- **Specs and rules**: Read [claims/README.md](claims/README.md) (`claims/json/`) and contributor [AGENTS.md](AGENTS.md).
 
 ## Security
+
+`bf` enforces read-only retrieval, `os.Root` + `O_NOFOLLOW` confinement, `0700`/`0600` private state, per-loop `env_from` allowlists, and redacted logs, treating retrieved content as untrusted evidence.
+
+It is a single-OS-user CLI (`BF_VIEW` and `home: isolated` are not OS sandboxes), so run restricted agents inside a container or `bwrap` mounting a `bf export` copy read-only.
 
 Report vulnerabilities via the [security policy](https://github.com/fmind/brain-framework/security/policy).
 

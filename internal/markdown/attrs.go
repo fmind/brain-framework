@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 // ParsedAttrs represents attributes parsed from trailing "{#id .cls key=val}" or "{: key=val}".

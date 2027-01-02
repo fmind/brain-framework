@@ -23,7 +23,7 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 		t.Fatalf("decode plugin.json: %v", err)
 	}
 	ver := doc.Version
-	if doc.Name != "brain-framework" || ver != "45.0.0" {
+	if doc.Name != "brain-framework" || ver != "0.45.0" {
 		t.Fatalf("unexpected plugin identity: %+v", doc)
 	}
 	if !strings.Contains(doc.Schema, "agent-plugins.org") {
@@ -38,9 +38,14 @@ func TestPluginManifestAndSkillContract(t *testing.T) {
 	if strings.Contains(skill, "]("+"../") {
 		t.Fatal("skills/bf/SKILL.md must stay self-contained without ../ links")
 	}
-	major, _, _ := strings.Cut(ver, ".")
-	if !strings.Contains(skill, "Brain Framework "+major) {
-		t.Fatalf("skills/bf/SKILL.md must reference Brain Framework %s", major)
+	major, rest, _ := strings.Cut(ver, ".")
+	series := major
+	if major == "0" {
+		minor, _, _ := strings.Cut(rest, ".")
+		series = major + "." + minor
+	}
+	if !strings.Contains(skill, "Brain Framework "+series) {
+		t.Fatalf("skills/bf/SKILL.md must reference Brain Framework %s", series)
 	}
 	if tag := strings.TrimSpace(os.Getenv("BF_RELEASE_TAG")); tag != "" {
 		want := strings.TrimPrefix(tag, "v")

@@ -27,7 +27,7 @@ func TestClaimLoopsExecutionStateAndLogs(t *testing.T) {
 		script := "#!/bin/sh\necho \"token=SECRET_LOOP_VALUE_12345\" >&2\nif [ \"$BF_LOOP\" = \"skipper\" ]; then exit 10; fi\nif [ \"$BF_LOOP\" = \"deferrer\" ]; then exit 75; fi\necho '{\"id\":\"l1\",\"title\":\"From loop\"}'\n"
 		writeBrainFile(c, dir, "routines/job.sh", script, 0o700)
 		jobPath := filepath.Join(dir, "routines/job.sh")
-		writeBrainFile(c, dir, "bf.yaml", `version: 27
+		writeBrainFile(c, dir, "bf.yaml", `version: "0.45"
 name: specbrain
 timezone: UTC
 loops:
@@ -84,7 +84,7 @@ loops:
 		c.Step("Verify bf run --due dispatches matching event-triggered loops", func() {
 			writeBrainFile(c, dir, "routines/on-ev.sh", "#!/bin/sh\necho '{\"id\":\"e1\",\"title\":\"Triggered\"}'\n", 0o700)
 			evScript := filepath.Join(dir, "routines/on-ev.sh")
-			writeBrainFile(c, dir, "bf.yaml", "version: 27\nname: specbrain\ntimezone: UTC\nloops:\n  on-ev:\n    enabled: true\n    run: [\""+evScript+"\"]\n    ingest:\n      mode: upsert\n    when:\n      event: custom.ping\n", 0o600)
+			writeBrainFile(c, dir, "bf.yaml", "version: \"0.45\"\nname: specbrain\ntimezone: UTC\nloops:\n  on-ev:\n    enabled: true\n    run: [\""+evScript+"\"]\n    ingest:\n      mode: upsert\n    when:\n      event: custom.ping\n", 0o600)
 			if r := runBF(c, "", "", nil, "run", "on-ev", "--brain", dir); r.code != 0 {
 				c.Fatalf("initial run failed: %s %s", r.stdout, r.stderr)
 			}

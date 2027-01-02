@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/schedule"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/schedule"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestScheduleDueOverdueActiveHoursAndBackoff(t *testing.T) {

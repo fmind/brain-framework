@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "hangbrain", "Hang regression.", "41.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "hangbrain", "Hang regression.", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := fsx.OpenStore(dir)
@@ -57,7 +57,7 @@ func TestRunSubprocessTimeoutAndDaemonStopWithClosedPipes(t *testing.T) {
 	defer func() { _ = fifo.Close() }()
 
 	cfg := &config.Config{
-		Version:  24,
+		Version:  "0.45",
 		Name:     "hangbrain",
 		Timezone: "UTC",
 		Pools:    map[string]int{"default": 2},

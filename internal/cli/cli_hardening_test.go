@@ -11,18 +11,18 @@ import (
 
 	urfave "github.com/urfave/cli/v3"
 
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/records"
 )
 
 func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(t.Context(), dir, "hardcli", "CLI hardening.", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(t.Context(), dir, "hardcli", "CLI hardening.", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 27\nname: hardcli\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops:\n  job:\n    run: [/bin/true]\n"
+	bfYAML := "version: \"0.45\"\nname: hardcli\ntimezone: UTC\nviews:\n  pub:\n    notes:\n      - concepts/welcome.md\nloops:\n  job:\n    run: [/bin/true]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 	}
 	for _, argv := range blocked {
 		var out, errBuf bytes.Buffer
-		code := Run(t.Context(), append([]string{"bf"}, argv...), &out, &errBuf, "45.0.0")
+		code := Run(t.Context(), append([]string{"bf"}, argv...), &out, &errBuf, "0.45.0")
 		if code != model.ExitUsage {
 			t.Errorf("argv=%v: got exit %d (stderr=%q), want %d", argv, code, errBuf.String(), model.ExitUsage)
 		}
@@ -70,17 +70,17 @@ func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 
 	// bf track --check distinguishes clean miss (exit 3) from hit (0) and corrupt file (1).
 	var out, errBuf bytes.Buffer
-	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:miss", "--brain", dir}, &out, &errBuf, "45.0.0"); code != model.ExitMiss {
+	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:miss", "--brain", dir}, &out, &errBuf, "0.45.0"); code != model.ExitMiss {
 		t.Fatalf("track seen miss = %d (stderr=%q), want %d", code, errBuf.String(), model.ExitMiss)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--add", "urn:hit", "--brain", dir}, &out, &errBuf, "45.0.0"); code != model.ExitOK {
+	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--add", "urn:hit", "--brain", dir}, &out, &errBuf, "0.45.0"); code != model.ExitOK {
 		t.Fatalf("track seen add = %d (stderr=%q), want 0", code, errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:hit", "--brain", dir}, &out, &errBuf, "45.0.0"); code != model.ExitOK {
+	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:hit", "--brain", dir}, &out, &errBuf, "0.45.0"); code != model.ExitOK {
 		t.Fatalf("track seen hit = %d (stderr=%q), want 0", code, errBuf.String())
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".bf/state/job/seen.json"), []byte("{corrupt"), 0o600); err != nil {
@@ -88,13 +88,13 @@ func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:hit", "--brain", dir}, &out, &errBuf, "45.0.0"); code != model.ExitFail {
+	if code := Run(t.Context(), []string{"bf", "track", "seen", "job", "--check", "urn:hit", "--brain", dir}, &out, &errBuf, "0.45.0"); code != model.ExitFail {
 		t.Fatalf("track seen corrupt = %d (stderr=%q), want %d", code, errBuf.String(), model.ExitFail)
 	}
 	// Bare --due before a positional note ref rewrites cleanly to --due=30d.
 	out.Reset()
 	errBuf.Reset()
-	if code := Run(t.Context(), []string{"bf", "review", "--due", "concepts/welcome.md", "--brain", dir}, &out, &errBuf, "45.0.0"); code != model.ExitOK {
+	if code := Run(t.Context(), []string{"bf", "review", "--due", "concepts/welcome.md", "--brain", dir}, &out, &errBuf, "0.45.0"); code != model.ExitOK {
 		t.Fatalf("review --due concepts/welcome.md = %d (stderr=%q), want 0", code, errBuf.String())
 	}
 }
@@ -102,7 +102,7 @@ func TestViewFlagAndInvalidStatusReadArgsFailClosed(t *testing.T) {
 func TestSignalExitCodesOnRunAndPollStatus(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(t.Context(), dir, "sigcli", "Signal exit.", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(t.Context(), dir, "sigcli", "Signal exit.", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -116,11 +116,11 @@ func TestSignalExitCodesOnRunAndPollStatus(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		cancel(tc.cause)
 		var out, errBuf bytes.Buffer
-		if got := Run(ctx, []string{"bf", "--version"}, &out, &errBuf, "45.0.0"); got != tc.want {
+		if got := Run(ctx, []string{"bf", "--version"}, &out, &errBuf, "0.45.0"); got != tc.want {
 			t.Errorf("Run %s = %d, want %d", tc.name, got, tc.want)
 		}
 
-		env := &runtimeEnv{version: "45.0.0", stdout: &out, stderr: &errBuf}
+		env := &runtimeEnv{version: "0.45.0", stdout: &out, stderr: &errBuf}
 		app := &urfave.Command{
 			Flags: []urfave.Flag{
 				&urfave.StringFlag{Name: "brain"},

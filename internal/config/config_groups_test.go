@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
+	"github.com/fmind/brain-framework/internal/config"
 )
 
 func TestConfigV26GroupExtendsPartialIngestAndLoopTiming(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 27
+	yamlDoc := `version: "0.45"
 name: v26demo
 timezone: Europe/Paris
 concurrency:
@@ -132,28 +132,38 @@ func TestConfigV26ValidationErrors(t *testing.T) {
 		want string
 	}{
 		{
-			name: "rejects version 26",
-			yaml: "version: 26\nname: old\n",
-			want: "expected 27",
+			name: "rejects legacy integer version",
+			yaml: "version: 27\nname: old\n",
+			want: "quoted string",
+		},
+		{
+			name: "rejects unquoted float version",
+			yaml: "version: 0.45\nname: old\n",
+			want: "quoted string",
+		},
+		{
+			name: "rejects wrong string version",
+			yaml: "version: \"0.44\"\nname: old\n",
+			want: "expected \"0.45\"",
 		},
 		{
 			name: "rejects unknown parent group",
-			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: missing\n",
+			yaml: "version: \"0.45\"\nname: bad\ngroups:\n  a:\n    extends: missing\n",
 			want: "unknown group",
 		},
 		{
 			name: "rejects self cycle",
-			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: a\n",
+			yaml: "version: \"0.45\"\nname: bad\ngroups:\n  a:\n    extends: a\n",
 			want: "inheritance cycle",
 		},
 		{
 			name: "rejects two-node cycle",
-			yaml: "version: 27\nname: bad\ngroups:\n  a:\n    extends: b\n  b:\n    extends: a\n",
+			yaml: "version: \"0.45\"\nname: bad\ngroups:\n  a:\n    extends: b\n  b:\n    extends: a\n",
 			want: "inheritance cycle",
 		},
 		{
 			name: "rejects depth exceeding 8",
-			yaml: `version: 27
+			yaml: `version: "0.45"
 name: deep
 groups:
   g0: { pool: default }
@@ -171,27 +181,27 @@ groups:
 		},
 		{
 			name: "rejects snapshot-only guards on upsert",
-			yaml: "version: 27\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    ingest:\n      mode: upsert\n      allow_empty: true\n",
+			yaml: "version: \"0.45\"\nname: bad\nloops:\n  a:\n    run: [/bin/true]\n    ingest:\n      mode: upsert\n      allow_empty: true\n",
 			want: "only when ingest.mode is snapshot",
 		},
 		{
 			name: "rejects daemon active_hours",
-			yaml: "version: 27\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    active_hours: \"08:00-18:00\"\n",
+			yaml: "version: \"0.45\"\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    active_hours: \"08:00-18:00\"\n",
 			want: "active_hours",
 		},
 		{
 			name: "rejects daemon debounce",
-			yaml: "version: 27\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    debounce: 10s\n",
+			yaml: "version: \"0.45\"\nname: bad\nloops:\n  d:\n    mode: daemon\n    run: [/bin/true]\n    debounce: 10s\n",
 			want: "debounce",
 		},
 		{
 			name: "rejects source_filters for unlisted source",
-			yaml: "version: 27\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        other:\n          attributes.public: true\n",
+			yaml: "version: \"0.45\"\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        other:\n          attributes.public: true\n",
 			want: "must also be listed",
 		},
 		{
 			name: "rejects loop view with export rules",
-			yaml: "version: 27\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.public: true\nloops:\n  a:\n    run: [/bin/true]\n    view: v\n",
+			yaml: "version: \"0.45\"\nname: bad\nviews:\n  v:\n    sources: [cal]\n    export:\n      source_filters:\n        cal:\n          attributes.public: true\nloops:\n  a:\n    run: [/bin/true]\n    view: v\n",
 			want: "bf export",
 		},
 	}
@@ -211,7 +221,7 @@ groups:
 
 func TestConfigV26SourceFiltersAndEvalSchema(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 27
+	yamlDoc := `version: "0.45"
 name: vf
 views:
   shared:
@@ -250,7 +260,7 @@ loops: {}
 
 func TestConfigV26SnapshotToUpsertOverrideAndExactPredicateScalars(t *testing.T) {
 	t.Parallel()
-	yamlDoc := `version: 27
+	yamlDoc := `version: "0.45"
 name: ovr
 groups:
   snap:

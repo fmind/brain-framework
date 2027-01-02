@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/runtime"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/runtime"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRuntimePendingStateDaemonDeferAndLegacyCleanup(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 75\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 27\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: \"0.45\"\nname: ddefer\ntimezone: UTC\nloops:\n  df:\n    enabled: true\n    mode: daemon\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +98,14 @@ func TestScheduleLastCanonicalKeyRecorded(t *testing.T) {
 	// Running a scheduled loop writes the canonical schedule key.
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "migsched", "Schedule key test.", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "migsched", "Schedule key test.", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "ok.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 27\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
+	bfYAML := "version: \"0.45\"\nname: migsched\ntimezone: UTC\nloops:\n  job:\n    enabled: true\n    when: 1h\n    run: [\"" + script + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestScheduleLastCanonicalKeyRecorded(t *testing.T) {
 	}
 	sc := cfg.Loops["job"].Schedules[0]
 	res := runtime.ExecuteLoop(ctx, store, cfg, cfg.Loops["job"], runtime.ExecOptions{
-		Trigger: "schedule", Schedule: &sc, Now: now, Version: "45.0.0",
+		Trigger: "schedule", Schedule: &sc, Now: now, Version: "0.45.0",
 	})
 	if !res.OK {
 		t.Fatalf("ExecuteLoop failed: %+v", res)

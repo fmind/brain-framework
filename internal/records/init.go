@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 // InitResult summarizes bf init output.
@@ -92,7 +92,7 @@ cases:
     max_rank: 1
 `
 
-// InitBrain scaffolds a new version 27 brain directory with starter folders,
+// InitBrain scaffolds a new version "0.45" brain directory with starter folders,
 // schemas, welcome note, starter eval cases, and initial cache build.
 func InitBrain(ctx context.Context, rawPath, name, description, version string) (InitResult, error) {
 	exp, err := config.ExpandHome(rawPath)
@@ -176,7 +176,7 @@ func writeStarterLayout(store *fsx.Store, name, description string) error {
 		}
 	}
 	bfYAML := fmt.Sprintf(
-		"# yaml-language-server: $schema=%s\nversion: %d\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
+		"# yaml-language-server: $schema=%s\nversion: %q\nname: %s\ndescription: %q\ntimezone: UTC\nconcurrency:\n  default: 4\nloops: {}\n",
 		config.BFSchemaURL, model.FormatVersion, name, description,
 	)
 	files := map[string]string{

@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/cronexpr"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/runtime"
-	"github.com/fmind/brain-framework/v45/internal/schedule"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/cronexpr"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/runtime"
+	"github.com/fmind/brain-framework/internal/schedule"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestCronDSTActiveHoursAndWindow(t *testing.T) {
@@ -108,7 +108,7 @@ echo '{"id":"r1","title":"Loop item","text":"hello"}'
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: rtbrain
 timezone: UTC
 loops:

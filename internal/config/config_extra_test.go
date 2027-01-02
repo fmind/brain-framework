@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
 )
 
 func TestConfigExtraValidationDiscoveryAndArgs(t *testing.T) {
@@ -22,7 +22,7 @@ func TestConfigExtraValidationDiscoveryAndArgs(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: ext
 timezone: Europe/Paris
 concurrency:
@@ -111,14 +111,14 @@ loops:
 	}
 	// Reject invalid configs.
 	for _, bad := range []string{
-		"version: 27\nname: BadName\n",
-		"version: 27\nname: ok\ntimezone: Invalid/Zone\n",
-		"version: 27\nname: ok\nconcurrency: 99\n",
-		"version: 27\nname: ok\nviews:\n  v:\n    description: empty\n",
-		"version: 27\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
-		"version: 27\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
-		"version: 27\nname: ok\nloops:\n  a:\n    when: 1m\n",
-		"version: 27\nname: ok\nloops:\n  a:\n    run: [\"{{brain}}/bin/x\"]\n",
+		"version: \"0.45\"\nname: BadName\n",
+		"version: \"0.45\"\nname: ok\ntimezone: Invalid/Zone\n",
+		"version: \"0.45\"\nname: ok\nconcurrency: 99\n",
+		"version: \"0.45\"\nname: ok\nviews:\n  v:\n    description: empty\n",
+		"version: \"0.45\"\nname: ok\nloops:\n  a:\n    run: [/bin/true]\n    pool: nope\n",
+		"version: \"0.45\"\nname: ok\nloops:\n  a:\n    mode: daemon\n    run: [/bin/true]\n    when: 1m\n",
+		"version: \"0.45\"\nname: ok\nloops:\n  a:\n    when: 1m\n",
+		"version: \"0.45\"\nname: ok\nloops:\n  a:\n    run: [\"{{brain}}/bin/x\"]\n",
 	} {
 		if _, err := config.ParseBytes([]byte(bad)); err == nil {
 			t.Fatalf("expected ParseBytes error for:\n%s", bad)

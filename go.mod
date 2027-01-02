@@ -1,14 +1,10 @@
-module github.com/fmind/brain-framework/v45
+module github.com/fmind/brain-framework
 
 go 1.27
 
 ignore (
-	claims
-	dist
-	docs
-	examples
-	skills
-	tmp
+	./dist
+	./tmp
 )
 
 tool github.com/fmind/go-claims/cmd/go-claims

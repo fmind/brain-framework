@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/fmind/brain-framework/v45/internal/runtime"
+	"github.com/fmind/brain-framework/internal/runtime"
 )
 
 func TestLoadErrAndWatchMsgRedactSanitizeAndResize(t *testing.T) {

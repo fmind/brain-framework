@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"unicode/utf8"
 
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 const (

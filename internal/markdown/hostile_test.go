@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/markdown"
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/markdown"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 func TestHostileNotesSizeInvalidUTF8AndNUL(t *testing.T) {

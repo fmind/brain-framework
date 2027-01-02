@@ -8,17 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestStatusSnapshotHealthAndFailureGrace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: healthbrain
 timezone: UTC
 loops:
@@ -159,7 +159,7 @@ func TestCheckLoopsDetectsLogAndEventsTailCorruption(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: logchk\ntimezone: UTC\nloops:\n  job:\n    run: [/bin/true]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: \"0.45\"\nname: logchk\ntimezone: UTC\nloops:\n  job:\n    run: [/bin/true]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{"logs", ".bf/state"} {

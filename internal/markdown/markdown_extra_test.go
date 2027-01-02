@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/markdown"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/markdown"
 )
 
 func TestMarkdownReadFiltersScrubbingAndBundleDiscovery(t *testing.T) {

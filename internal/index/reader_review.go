@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/fmind/brain-framework/v45/internal/model"
+	"github.com/fmind/brain-framework/internal/model"
 )
 
 const reviewQueryBatch = 400

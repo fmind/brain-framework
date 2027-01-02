@@ -12,12 +12,12 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
@@ -28,7 +28,7 @@ func TestWatcherEngineTicksRunawayProbeAndSweep(t *testing.T) {
 	if _, err := records.InitBrain(ctx, dir, "watchtest", "Watch tests", "41.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: watchtest
 timezone: UTC
 watch:
@@ -264,7 +264,7 @@ func TestWatchDaemonBinDirRestartOnRebuild(t *testing.T) {
 		}
 	}
 	writeDaemon("v1")
-	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: 27\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte("version: \"0.45\"\nname: dbin\ntimezone: UTC\nloops:\n  sock:\n    mode: daemon\n    run: [\"./bin/my-daemon\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -338,7 +338,7 @@ func TestDeferredBackoffAndRecoverySweep(t *testing.T) {
 	if err := os.WriteFile(daemonScript, []byte(dBody), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := "version: 27\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
+	bfYAML := "version: \"0.45\"\nname: recov\ntimezone: UTC\nloops:\n  cyc:\n    run: [\"" + script + "\"]\n    when: 1h\n  ev:\n    run: [\"" + script + "\"]\n    when:\n      - event:\n          kind: custom.ping\n  dm:\n    mode: daemon\n    run: [\"" + daemonScript + "\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +471,7 @@ func TestNextWakeDelayAndDetectWakeJump(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	bfYAML := "version: 27\nname: waketest\ntimezone: UTC\nloops:\n  idle:\n    run: [/bin/true]\n    when: 1h\n"
+	bfYAML := "version: \"0.45\"\nname: waketest\ntimezone: UTC\nloops:\n  idle:\n    run: [/bin/true]\n    when: 1h\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,7 @@ func TestRunDueRespectsEventDeferredBackoff(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: deferdue
 timezone: UTC
 loops:
@@ -583,7 +583,7 @@ loops:
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	res1, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now, Version: "45.0.0"})
+	res1, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now, Version: "0.45.0"})
 	if err != nil {
 		t.Fatalf("first RunLoops --due: %v", err)
 	}
@@ -591,7 +591,7 @@ loops:
 		t.Fatalf("first RunLoops --due = %+v, want deferred", res1)
 	}
 	// Immediate second --due must honor exponential deferred backoff and skip the loop.
-	res2, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now.Add(5 * time.Second), Version: "45.0.0"})
+	res2, err := RunLoops(t.Context(), store, cfg, RunOptions{Due: true, Now: now.Add(5 * time.Second), Version: "0.45.0"})
 	if err != nil {
 		t.Fatalf("second RunLoops --due: %v", err)
 	}
@@ -652,7 +652,7 @@ func TestRuntimeEnforcesValidateLoopExecutable(t *testing.T) {
 	if err := os.WriteFile(worldExe, []byte("#!/bin/sh\necho world >> '"+marker+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: exechard
 timezone: UTC
 loops:
@@ -686,7 +686,7 @@ loops:
 	}
 
 	for _, name := range []string{"sym", "abs-sym", "escape-sym", "dotdot-bypass", "world-dir", "writable"} {
-		res := ExecuteLoop(ctx, store, cfg, cfg.Loops[name], ExecOptions{Trigger: "manual", Version: "45.0.0"})
+		res := ExecuteLoop(ctx, store, cfg, cfg.Loops[name], ExecOptions{Trigger: "manual", Version: "0.45.0"})
 		if res.OK || res.Status != "failed" {
 			t.Fatalf("expected loop %q rejection, got %+v", name, res)
 		}
@@ -742,7 +742,7 @@ func TestRuntimeRejectsWritablePathExecutable(t *testing.T) {
 	}
 	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	bfYAML := "version: 27\nname: pathhard\ntimezone: UTC\nloops:\n  tool:\n    run: [bf-unsafe-tool]\n"
+	bfYAML := "version: \"0.45\"\nname: pathhard\ntimezone: UTC\nloops:\n  tool:\n    run: [bf-unsafe-tool]\n"
 	if err := os.WriteFile(filepath.Join(dir, "bf.yaml"), []byte(bfYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -755,7 +755,7 @@ func TestRuntimeRejectsWritablePathExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := ExecuteLoop(t.Context(), store, cfg, cfg.Loops["tool"], ExecOptions{Trigger: "manual", Version: "45.0.0"})
+	res := ExecuteLoop(t.Context(), store, cfg, cfg.Loops["tool"], ExecOptions{Trigger: "manual", Version: "0.45.0"})
 	if res.OK || res.Status != "failed" || !strings.Contains(res.Error, "writable") {
 		t.Fatalf("expected writable PATH executable rejection, got %+v", res)
 	}
@@ -768,7 +768,7 @@ func TestSnapshotCycleLoopHealthReasonsEndToEnd(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "snaphealth", "Snapshot health.", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "snaphealth", "Snapshot health.", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
 	binDir := filepath.Join(dir, "bin")
@@ -780,7 +780,7 @@ func TestSnapshotCycleLoopHealthReasonsEndToEnd(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat '"+payloadFile+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bfYAML := `version: 27
+	bfYAML := `version: "0.45"
 name: snaphealth
 timezone: UTC
 loops:
@@ -808,7 +808,7 @@ loops:
 	if err := os.WriteFile(payloadFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "0.45.0"}); !res.OK {
 		t.Fatalf("empty snapshot ExecuteLoop failed: %+v", res)
 	}
 	st1, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})
@@ -824,7 +824,7 @@ loops:
 	if err := os.WriteFile(payloadFile, []byte(seed.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "0.45.0"}); !res.OK {
 		t.Fatalf("seed snapshot ExecuteLoop failed: %+v", res)
 	}
 	var shrunk strings.Builder
@@ -834,7 +834,7 @@ loops:
 	if err := os.WriteFile(payloadFile, []byte(shrunk.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "45.0.0"}); !res.OK {
+	if res := ExecuteLoop(ctx, store, cfg, cfg.Loops["snap"], ExecOptions{Trigger: "manual", Version: "0.45.0"}); !res.OK {
 		t.Fatalf("shrunk snapshot ExecuteLoop failed: %+v", res)
 	}
 	st2, err := health.Status(ctx, store, cfg, health.StatusOptions{Loops: true})

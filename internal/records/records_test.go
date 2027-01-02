@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/model"
-	"github.com/fmind/brain-framework/v45/internal/records"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/model"
+	"github.com/fmind/brain-framework/internal/records"
 )
 
 func TestIngestForgottenSnapshotGuardAndIncomplete(t *testing.T) {
@@ -135,7 +135,7 @@ func TestIngestMultilineInvalidEnvelopePreservesSemanticError(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "brain")
-	if _, err := records.InitBrain(ctx, dir, "env-err", "", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(ctx, dir, "env-err", "", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := fsx.OpenStore(dir)

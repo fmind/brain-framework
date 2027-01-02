@@ -15,8 +15,8 @@ import (
 
 func TestEffectiveVersionFallback(t *testing.T) {
 	t.Parallel()
-	if got := effectiveVersionFrom("v45.0.0"); got != "45.0.0" {
-		t.Fatalf("effectiveVersionFrom(v45.0.0) = %q, want 45.0.0", got)
+	if got := effectiveVersionFrom("v0.45.0"); got != "0.45.0" {
+		t.Fatalf("effectiveVersionFrom(v0.45.0) = %q, want 0.45.0", got)
 	}
 	if got := effectiveVersionFrom(""); got == "" {
 		t.Fatal("expected non-empty fallback version")
@@ -26,14 +26,14 @@ func TestEffectiveVersionFallback(t *testing.T) {
 func TestBinaryEPIPEAndSignalExitCodes(t *testing.T) {
 	t.Parallel()
 	bin := filepath.Join(t.TempDir(), "bf")
-	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-X main.version=45.0.0", "-o", bin, ".")
+	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-X main.version=0.45.0", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build bf: %v\n%s", err, out)
 	}
 
 	// Verify --version and exit 2 on unknown command.
 	verOut, err := exec.CommandContext(t.Context(), bin, "--version").CombinedOutput()
-	if err != nil || strings.TrimSpace(string(verOut)) != "bf 45.0.0" {
+	if err != nil || strings.TrimSpace(string(verOut)) != "bf 0.45.0" {
 		t.Fatalf("--version = %q err=%v", string(verOut), err)
 	}
 	badCmd := exec.CommandContext(t.Context(), bin, "no-such-command")

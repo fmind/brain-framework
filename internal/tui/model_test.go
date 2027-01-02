@@ -16,13 +16,13 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/fmind/brain-framework/v45/internal/config"
-	"github.com/fmind/brain-framework/v45/internal/fsx"
-	"github.com/fmind/brain-framework/v45/internal/health"
-	"github.com/fmind/brain-framework/v45/internal/records"
-	"github.com/fmind/brain-framework/v45/internal/runtime"
-	"github.com/fmind/brain-framework/v45/internal/state"
-	"github.com/fmind/brain-framework/v45/internal/tui"
+	"github.com/fmind/brain-framework/internal/config"
+	"github.com/fmind/brain-framework/internal/fsx"
+	"github.com/fmind/brain-framework/internal/health"
+	"github.com/fmind/brain-framework/internal/records"
+	"github.com/fmind/brain-framework/internal/runtime"
+	"github.com/fmind/brain-framework/internal/state"
+	"github.com/fmind/brain-framework/internal/tui"
 )
 
 func syntheticCockpitSnapshot() tui.CockpitSnapshot {
@@ -379,10 +379,10 @@ func TestLoadersAndWatchChannel(t *testing.T) {
 
 	// Verify NewStatusSource forwards MinFailures and FailureGrace into health.Status.
 	graceDir := filepath.Join(t.TempDir(), "grace")
-	if _, err := records.InitBrain(t.Context(), graceDir, "gracebrain", "Grace test", "45.0.0"); err != nil {
+	if _, err := records.InitBrain(t.Context(), graceDir, "gracebrain", "Grace test", "0.45.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(graceDir, "bf.yaml"), []byte("version: 27\nname: gracebrain\ntimezone: UTC\nloops:\n  sync:\n    enabled: true\n    run: [/bin/true]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(graceDir, "bf.yaml"), []byte("version: \"0.45\"\nname: gracebrain\ntimezone: UTC\nloops:\n  sync:\n    enabled: true\n    run: [/bin/true]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gStore, err := fsx.OpenStore(graceDir)

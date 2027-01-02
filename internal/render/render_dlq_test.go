@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/brain-framework/v45/internal/render"
-	"github.com/fmind/brain-framework/v45/internal/state"
+	"github.com/fmind/brain-framework/internal/render"
+	"github.com/fmind/brain-framework/internal/state"
 )
 
 func TestFormatLogsDeadLetterIndicator(t *testing.T) {

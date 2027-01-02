@@ -10,15 +10,15 @@ import (
 var modConfig = claims.Module{
 	Slug:        "config",
 	Title:       "Configuration",
-	Description: "Strict YAML 1.2 bf.yaml v27 validation, view discovery locks, group inheritance, and removed fields.",
+	Description: "Strict YAML 1.2 bf.yaml 0.45 validation, view discovery locks, group inheritance, and removed fields.",
 }
 
 func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 	t.Parallel()
 	modConfig.Test(t, claims.Spec{
-		ID:          "CFG-V27-STRICT",
+		ID:          "CFG-045-STRICT",
 		Title:       "bf rejects unsupported versions, YAML anchors/aliases, and removed fields",
-		Description: "bf.yaml must be version 27 strict YAML 1.2 without anchors, aliases, duplicate keys, gate, allow_intents, network, or top-level view export rules.",
+		Description: "bf.yaml must be version \"0.45\" strict YAML 1.2 without anchors, aliases, duplicate keys, gate, allow_intents, network, or top-level view export rules.",
 		Tags:        []string{"config", "security"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
@@ -27,12 +27,14 @@ func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 			name string
 			yaml string
 		}{
-			{"wrong_version_26", "version: 26\nname: specbrain\n"},
-			{"yaml_alias", "version: 27\nname: &n specbrain\ndescription: *n\n"},
-			{"removed_gate", "version: 27\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    gate: [/bin/true]\n"},
-			{"removed_allow_intents", "version: 27\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: true\n"},
-			{"removed_network", "version: 27\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    network: true\n"},
-			{"removed_top_level_exclude_attrs", "version: 27\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    exclude_attrs:\n      scope: private\n"},
+			{"legacy_integer_version", "version: 27\nname: specbrain\n"},
+			{"unquoted_float_version", "version: 0.45\nname: specbrain\n"},
+			{"wrong_string_version", "version: \"0.44\"\nname: specbrain\n"},
+			{"yaml_alias", "version: \"0.45\"\nname: &n specbrain\ndescription: *n\n"},
+			{"removed_gate", "version: \"0.45\"\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    gate: [/bin/true]\n"},
+			{"removed_allow_intents", "version: \"0.45\"\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    allow_intents: true\n"},
+			{"removed_network", "version: \"0.45\"\nname: specbrain\nloops:\n  a:\n    run: [/bin/true]\n    network: true\n"},
+			{"removed_top_level_exclude_attrs", "version: \"0.45\"\nname: specbrain\nviews:\n  v:\n    notes: [concepts]\n    exclude_attrs:\n      scope: private\n"},
 		}
 		for _, tc := range cases {
 			c.Step("Reject "+tc.name, func() {
@@ -44,8 +46,8 @@ func TestClaimConfigVersion24AndStrictYAML(t *testing.T) {
 			})
 		}
 
-		c.Step("Accept valid v27 group run, require_network, and debounce inheritance", func() {
-			valid := `version: 27
+		c.Step("Accept valid 0.45 group run, require_network, and debounce inheritance", func() {
+			valid := `version: "0.45"
 name: specbrain
 timezone: UTC
 groups:
@@ -61,7 +63,7 @@ loops:
 			writeBrainFile(c, dir, "bf.yaml", valid, 0o600)
 			res := runBF(c, "", "", nil, "check", "--brain", dir, "--only", "config", "--only", "loops", "--json")
 			if res.code != 0 || !strings.Contains(res.stdout, `"ok":true`) {
-				c.Fatalf("expected valid v27 config: code=%d out=%q err=%q", res.code, res.stdout, res.stderr)
+				c.Fatalf("expected valid 0.45 config: code=%d out=%q err=%q", res.code, res.stdout, res.stderr)
 			}
 		})
 	})
@@ -87,14 +89,14 @@ func TestClaimConfigViewDiscoveryLock(t *testing.T) {
 func TestClaimConfigV26FeaturesAndEvalSchema(t *testing.T) {
 	t.Parallel()
 	modConfig.Test(t, claims.Spec{
-		ID:          "CFG-V27-FEATURES",
-		Title:       "bf v27 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace",
-		Description: "Version 27 configs inherit group defaults via extends, merge partial ingest overrides, accept loop active_hours/debounce, export views with export.source_filters, expose bf schema eval, and support bf status/doctor --min-failures/--failure-grace.",
+		ID:          "CFG-045-FEATURES",
+		Title:       "bf 0.45 supports group extends, partial ingest, loop timing, export.source_filters, eval schema, and status grace",
+		Description: "Version \"0.45\" configs inherit group defaults via extends, merge partial ingest overrides, accept loop active_hours/debounce, export views with export.source_filters, expose bf schema eval, and support bf status/doctor --min-failures/--failure-grace.",
 		Tags:        []string{"config", "retrieval", "loops"},
 	}, func(c *claims.C) {
 		dir := newClaimBrain(c)
-		writeBrainFile(c, dir, "bf.yaml", `version: 27
-name: v27claim
+		writeBrainFile(c, dir, "bf.yaml", `version: "0.45"
+name: bf045claim
 timezone: UTC
 sources:
   cal:
@@ -130,10 +132,10 @@ loops:
 			0o600,
 		)
 
-		c.Step("Validate v27 config and loops", func() {
+		c.Step("Validate 0.45 config and loops", func() {
 			res := runBF(c, "", "", nil, "check", "--brain", dir, "--only", "config", "--only", "loops", "--json")
 			if res.code != 0 || !strings.Contains(res.stdout, `"ok":true`) {
-				c.Fatalf("expected valid v27 config: code=%d out=%q err=%q", res.code, res.stdout, res.stderr)
+				c.Fatalf("expected valid 0.45 config: code=%d out=%q err=%q", res.code, res.stdout, res.stderr)
 			}
 		})
 		c.Step("Serve embedded eval JSON Schema", func() {
