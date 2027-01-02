@@ -15,6 +15,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.2
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/fmind/go-claims v0.7.0
+	github.com/fmind/theme/v17 v17.0.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/google/jsonschema-go v0.4.4
 	github.com/urfave/cli/v3 v3.17.1

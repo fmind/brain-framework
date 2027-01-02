@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/fmind/theme/v17/palette"
 )
 
 // Theme holds adaptive semantic colors and styles for light and dark terminals.
@@ -51,18 +52,18 @@ type Theme struct {
 func DefaultTheme(isDark bool) Theme {
 	ld := lipgloss.LightDark(isDark)
 
-	primary := ld(lipgloss.Color("#174EA6"), lipgloss.Color("#8AB4F8"))
-	focus := ld(lipgloss.Color("#4285F4"), lipgloss.Color("#669DF6"))
-	accentBG := ld(lipgloss.Color("#D2E3FC"), lipgloss.Color("#1F375B"))
-	accent2 := ld(lipgloss.Color("#681DA8"), lipgloss.Color("#D7AEFB"))
-	text := ld(lipgloss.Color("#202124"), lipgloss.Color("#E8EAED"))
-	muted := ld(lipgloss.Color("#595D62"), lipgloss.Color("#9AA0A6"))
-	border := ld(lipgloss.Color("#9AA0A6"), lipgloss.Color("#5F6368"))
-	okCol := ld(lipgloss.Color("#0D652D"), lipgloss.Color("#81C995"))
-	errCol := ld(lipgloss.Color("#A50E0E"), lipgloss.Color("#F28B82"))
-	errBG := ld(lipgloss.Color("#FAD2CF"), lipgloss.Color("#4A1D1B"))
-	warnCol := ld(lipgloss.Color("#934900"), lipgloss.Color("#FDD663"))
-	runCol := ld(lipgloss.Color("#00636D"), lipgloss.Color("#78D9EC"))
+	primary := ld(lipgloss.Color(palette.Primary), lipgloss.Color("#8AB4F8"))
+	focus := ld(lipgloss.Color(palette.Focus), lipgloss.Color("#669DF6"))
+	accentBG := ld(lipgloss.Color(palette.Selection), lipgloss.Color("#1F375B"))
+	accent2 := ld(lipgloss.Color(palette.Type), lipgloss.Color("#D7AEFB"))
+	text := ld(lipgloss.Color(palette.Foreground), lipgloss.Color("#E8EAED"))
+	muted := ld(lipgloss.Color(palette.Muted), lipgloss.Color("#9AA0A6"))
+	border := ld(lipgloss.Color(palette.Separator), lipgloss.Color("#5F6368"))
+	okCol := ld(lipgloss.Color(palette.Success), lipgloss.Color("#81C995"))
+	errCol := ld(lipgloss.Color(palette.Error), lipgloss.Color("#F28B82"))
+	errBG := ld(lipgloss.Color(palette.ErrorSurface), lipgloss.Color("#4A1D1B"))
+	warnCol := ld(lipgloss.Color(palette.Warning), lipgloss.Color("#FDD663"))
+	runCol := ld(lipgloss.Color(palette.Information), lipgloss.Color("#78D9EC"))
 
 	return Theme{
 		IsDark: isDark,
